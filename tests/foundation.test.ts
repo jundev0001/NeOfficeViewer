@@ -68,6 +68,9 @@ describe("Format classification across all 22 extensions", () => {
 			expect(getFormatFamily(unsupported)).toBeNull();
 		}
 		expect(normalizeExtension("  folder/FILE.DOCX#page=2 ")).toBe("docx");
+		expect(normalizeExtension("report.v2.docx")).toBe("docx");
+		expect(isOfficeExtension("report.v2.docx")).toBe(true);
+		expect(getFormatFamily("report.v2.docx")).toBe(getFormatFamily("docx"));
 	});
 
 	it("identifies macro-enabled extensions and sanitization activity", () => {
