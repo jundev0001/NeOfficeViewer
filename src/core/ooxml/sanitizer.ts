@@ -228,6 +228,11 @@ function stripExternalCssReferences(css: string): { css: string; blockedCount: n
 	return { css: sanitized, blockedCount };
 }
 
+const SVG_CSS_URL_ATTRIBUTES = new Set([
+	"style", "fill", "stroke", "filter", "clip-path", "mask", "cursor",
+	"marker", "marker-start", "marker-mid", "marker-end", "color-profile",
+]);
+
 function sanitizeSvgElementTree(svgEl: Element): number {
 	let externalRefsBlocked = 0;
 	const elements: Element[] = [svgEl];
@@ -271,13 +276,15 @@ function sanitizeSvgElementTree(svgEl: Element): number {
 			}
 		}
 
-		// Strip external url(...) references inside inline style attributes.
-		const inlineStyle = el.getAttribute("style");
-		if (inlineStyle) {
-			const { css, blockedCount } = stripExternalCssReferences(inlineStyle);
+		// Presentation attributes can load CSS resources even on hyperlinks.
+		for (const attr of Array.from(el.attributes)) {
+			if (!SVG_CSS_URL_ATTRIBUTES.has(attr.name.toLowerCase())) {
+				continue;
+			}
+			const { css, blockedCount } = stripExternalCssReferences(attr.value);
 			if (blockedCount > 0) {
 				externalRefsBlocked += blockedCount;
-				el.setAttribute("style", css);
+				attr.value = css;
 			}
 		}
 
