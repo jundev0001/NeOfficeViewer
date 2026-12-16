@@ -185,7 +185,12 @@ export function parseRtfBlocks(bytes: Uint8Array): LegacyDocBlock[] {
 	const src = decodeCompressedWordBytes(bytes);
 	const len = src.length;
 
-	const stack: RtfState[] = [createDefaultRtfState()];
+	const stack: Array<{
+		state: RtfState;
+		currentAlignment: LegacyDocAlignment | undefined;
+		currentHeadingLevel: number | undefined;
+		inTable: boolean;
+	}> = [];
 	let state: RtfState = createDefaultRtfState();
 	let codepage = 1252;
 
@@ -291,7 +296,7 @@ export function parseRtfBlocks(bytes: Uint8Array): LegacyDocBlock[] {
 
 		if (ch === "{") {
 			flushHexBytes();
-			stack.push({ ...state });
+			stack.push({ state: { ...state }, currentAlignment, currentHeadingLevel, inTable });
 			i += 1;
 			continue;
 		}
@@ -299,7 +304,15 @@ export function parseRtfBlocks(bytes: Uint8Array): LegacyDocBlock[] {
 		if (ch === "}") {
 			flushHexBytes();
 			const popped = stack.pop();
-			state = popped ?? createDefaultRtfState();
+			if (popped) {
+				if (stack.length === 0) {
+					// The document group may end without an explicit paragraph break.
+					pushParagraphBlock();
+				}
+				({ state, currentAlignment, currentHeadingLevel, inTable } = popped);
+			} else {
+				state = createDefaultRtfState();
+			}
 			i += 1;
 			continue;
 		}

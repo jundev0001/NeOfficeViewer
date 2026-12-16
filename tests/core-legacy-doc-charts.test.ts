@@ -1,4 +1,5 @@
 import * as CFB from "cfb";
+import { parseRtfBlocks } from "../src/core/legacy-doc/rtf-fallback";
 import { describe, expect, it } from "vitest";
 import { CorruptedDocumentError, PasswordRequiredError } from "../src/contracts/types";
 import {
@@ -392,6 +393,18 @@ function buildSyntheticMsDocBuffer(options?: {
 }
 
 describe("Legacy binary .doc parser (MS-DOC CFB, RTF, Encryption, Fallback)", () => {
+	it("restores paragraph formatting after nested RTF groups", () => {
+		const blocks = parseRtfBlocks(encodeAsciiBytes(
+			String.raw`{\rtf1\qr {\qc\s2 Center\par}Right\par{\trowd\intbl Cell\cell\row}Last}`
+		));
+		expect(blocks).toMatchObject([
+			{ kind: "heading", level: 2, alignment: "center", runs: [{ text: "Center" }] },
+			{ kind: "paragraph", alignment: "right", runs: [{ text: "Right" }] },
+			{ kind: "table" },
+			{ kind: "paragraph", alignment: "right", runs: [{ text: "Last" }] },
+		]);
+	});
+
 	it("parses mixed UTF-16LE Korean and compressed CP1252 pieces, Heading 1 PAPX, Bold CHPX, 2x2 Table, Image, Footnotes & Headers", () => {
 		const docBytes = buildSyntheticMsDocBuffer();
 		const parsed = parseLegacyDoc(docBytes);
@@ -596,6 +609,41 @@ describe("OOXML Theme Color Engine (theme1.xml & DrawingML modifiers)", () => {
 });
 
 describe("OOXML Chart Vector SVG Engine (Combo Bar+Line, Pie, Scatter, ChartEx)", () => {
+	it.each(["col", "bar", "line", "area"])("preserves signed percentages in %s charts", (kind) => {
+		const tag = kind === "col" || kind === "bar" ? "barChart" : `${kind}Chart`;
+		const direction = tag === "barChart" ? `<c:barDir val="${kind}"/>` : "";
+		const series = [10, -10].map((value, i) => `
+			<c:ser><c:idx val="${i}"/><c:order val="${i}"/>
+			<c:cat><c:strLit><c:pt idx="0"><c:v>A</c:v></c:pt></c:strLit></c:cat>
+			<c:val><c:numLit><c:pt idx="0"><c:v>${value}</c:v></c:pt></c:numLit></c:val>
+			</c:ser>`).join("");
+		const svg = renderOoxmlChartToSvg(`
+			<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">
+			<c:chart><c:plotArea><c:${tag}>${direction}<c:grouping val="percentStacked"/>
+			${series}</c:${tag}></c:plotArea></c:chart></c:chartSpace>`);
+		const ticks = Array.from(svg?.querySelectorAll(".ne-chart-grid text") ?? []);
+		const horizontal = kind === "bar";
+		const tickPosition = (label: string): number => {
+			const tick = ticks.find((el) => el.textContent === label);
+			expect(tick).toBeDefined();
+			return Number(tick?.getAttribute(horizontal ? "x" : "y")) - (horizontal ? 0 : 4);
+		};
+		const negative = tickPosition("-50%");
+		const positive = tickPosition("50%");
+		if (tag === "barChart") {
+			const bars = svg?.querySelectorAll(horizontal ? ".ne-chart-bars rect" : ".ne-chart-columns rect");
+			expect(bars).toHaveLength(2);
+			const position = horizontal ? "x" : "y";
+			expect(Number(bars?.[0]?.getAttribute(position))).toBeCloseTo(horizontal ? tickPosition("0%") : positive, 1);
+			expect(Number(bars?.[1]?.getAttribute(position))).toBeCloseTo(horizontal ? negative : tickPosition("0%"), 1);
+		} else {
+			const points = svg?.querySelectorAll(`.ne-chart-${kind}s circle`);
+			expect(points).toHaveLength(2);
+			expect(Number(points?.[0]?.getAttribute("cy"))).toBeCloseTo(positive, 1);
+			expect(Number(points?.[1]?.getAttribute("cy"))).toBeCloseTo(negative, 1);
+		}
+	});
+
 	it("renders a combo c:barChart + c:lineChart into responsive vector SVG with bars, path, markers, axes, and legend", () => {
 		const comboChartXml = `<?xml version="1.0" encoding="UTF-8"?>
 <c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
