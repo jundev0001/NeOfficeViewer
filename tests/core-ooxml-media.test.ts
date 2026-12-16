@@ -693,6 +693,37 @@ describe("MCE Compatibility Resolver (ISO/IEC 29500-3)", () => {
 });
 
 describe("OOXML Security Sanitizer & Package Preprocessor", () => {
+	it("blocks external SVG presentation resources while preserving local paint references", () => {
+		const result = sanitizeSvgWithReport(`<svg xmlns="http://www.w3.org/2000/svg">
+			<rect fill="url(https://example.com/paint.svg#gradient)" stroke="url(#local)"/>
+			<g filter="url('//example.com/filter.svg#effect')"><path d="M0 0L1 1"/></g>
+		</svg>`);
+		expect(result.externalRefsBlocked).toBe(2);
+		expect(result.svg).not.toContain("example.com");
+		expect(result.svg).toContain("url(#local)");
+	});
+
+	it.each(["le", "be"])("sanitizes UTF-16%s relationships and emits matching UTF-8 XML", async (order) => {
+		const xml = `<?xml version="1.0" encoding="UTF-16"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="https://example.com/pixel.png" TargetMode="External"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/café.png"/>
+</Relationships>`;
+		const bytes = new Uint8Array(2 + xml.length * 2);
+		const view = new DataView(bytes.buffer);
+		view.setUint16(0, 0xfeff, order === "le");
+		for (let i = 0; i < xml.length; i++) {
+			view.setUint16(2 + i * 2, xml.charCodeAt(i), order === "le");
+		}
+		const path = "word/_rels/document.xml.rels";
+		const result = await preprocessOoxmlPackage(zipSync({ [path]: bytes }), { format: "docx" });
+		const output = utf8Decoder.decode(unzipSync(result.data)[path]);
+		expect(result.sanitizationReport.externalTrackingBlocked).toBe(1);
+		expect(output).not.toContain("example.com");
+		expect(output).toContain("media/café.png");
+		expect(output).toContain('encoding="UTF-8"');
+	});
+
 	it("sanitizes .docm macros, ActiveX, tracking pixels, and SVG scripts while keeping hyperlinks and SVG shapes", async () => {
 		const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">

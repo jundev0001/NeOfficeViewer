@@ -26,6 +26,29 @@ import {
 	upgradeSvgBlipsInXml,
 } from "./sanitizer";
 
+const XML_ENCODING_PATTERN = /^(<\?xml\s+[^?]*?\bencoding\s*=\s*["'])([A-Za-z][A-Za-z0-9._-]*)(["'])/i;
+
+function normalizeXmlEncoding(data: Uint8Array, encoder: TextEncoder): Uint8Array {
+	let encoding: string | undefined;
+	if ((data[0] === 0xff && data[1] === 0xfe) || (data[0] === 0x3c && data[1] === 0)) {
+		encoding = "utf-16le";
+	} else if ((data[0] === 0xfe && data[1] === 0xff) || (data[0] === 0 && data[1] === 0x3c)) {
+		encoding = "utf-16be";
+	} else if (data[0] === 0x3c && data[1] === 0x3f) {
+		const end = data.indexOf(0x3e);
+		if (end !== -1) {
+			const declaration = new TextDecoder().decode(data.subarray(0, end + 1));
+			encoding = XML_ENCODING_PATTERN.exec(declaration)?.[2];
+		}
+	}
+	if (!encoding || /^utf-?8$/i.test(encoding)) {
+		return data;
+	}
+
+	const xml = new TextDecoder(encoding).decode(data);
+	return encoder.encode(xml.replace(XML_ENCODING_PATTERN, "$1UTF-8$3"));
+}
+
 const MCE_TARGET_PATTERNS: readonly RegExp[] = [
 	/^word\/[^/]+\.xml$/i,
 	/^ppt\/slides\/[^/]+\.xml$/i,
@@ -214,7 +237,9 @@ export async function preprocessOoxmlPackage(
 		if (!normalized || rawPath.endsWith("/")) {
 			continue;
 		}
-		files.set(normalized, content);
+		// Normalize XML before any pass reads or rewrites the entry as UTF-8.
+		const isXml = /\.(?:xml|rels|svg)$/i.test(normalized);
+		files.set(normalized, isXml ? normalizeXmlEncoding(content, encoder) : content);
 		lowerToPath.set(normalized.toLowerCase(), normalized);
 	}
 
