@@ -55,7 +55,7 @@ export function normalizeExtension(extOrPath: string): string {
 	const withoutQuery = trimmed.split(/[?#]/)[0] ?? "";
 	const lastSlash = Math.max(withoutQuery.lastIndexOf("/"), withoutQuery.lastIndexOf("\\"));
 	const baseName = lastSlash >= 0 ? withoutQuery.slice(lastSlash + 1) : withoutQuery;
-	const lastDot = baseName.lastIndexOf(".");
+	const lastDot = baseName.indexOf(".");
 	if (lastDot >= 0) {
 		return baseName.slice(lastDot + 1);
 	}
