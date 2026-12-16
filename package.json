@@ -1,0 +1,47 @@
+{
+	"name": "ne-office-viewer",
+	"version": "0.1.0",
+	"description": "View Word, PowerPoint, Excel, Hangul (HWP/HWPX), and TIFF files offline with LaTeX math, embeds, and full-text search.",
+	"main": "main.js",
+	"type": "module",
+	"license": "MIT",
+	"author": "jundev0001",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/jundev0001/NeOfficeViewer.git"
+	},
+	"scripts": {
+		"dev": "node esbuild.config.mjs",
+		"build": "npm run typecheck && node esbuild.config.mjs production",
+		"typecheck": "tsc --noEmit",
+		"lint": "eslint . --max-warnings 0",
+		"test": "vitest run",
+		"check": "npm run typecheck && npm run lint && npm test && npm run build"
+	},
+	"dependencies": {
+		"@aiden0z/pptx-renderer": "1.4.0",
+		"@e965/xlsx": "0.20.3",
+		"@file-viewer/ppt": "1.0.2",
+		"@rhwp/core": "0.9.2",
+		"cfb": "1.2.2",
+		"docx-preview": "0.4.1",
+		"dompurify": "3.5.1",
+		"fflate": "0.8.4",
+		"jszip": "3.10.2",
+		"rtf.js": "3.0.9",
+		"utif2": "4.1.0"
+	},
+	"devDependencies": {
+		"@codemirror/state": "^6.5.0",
+		"@codemirror/view": "^6.38.6",
+		"@types/node": "^22.13.0",
+		"esbuild": "^0.25.12",
+		"eslint": "^9.39.4",
+		"eslint-plugin-obsidianmd": "0.6.0",
+		"jsdom": "^26.0.0",
+		"obsidian": "1.16.0",
+		"typescript": "^5.9.3",
+		"typescript-eslint": "^8.70.1",
+		"vitest": "^3.2.4"
+	}
+}
