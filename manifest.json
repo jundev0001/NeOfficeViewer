@@ -1,0 +1,10 @@
+{
+	"id": "ne-office-viewer",
+	"name": "NeOfficeViewer",
+	"version": "0.1.0",
+	"minAppVersion": "1.5.0",
+	"description": "View Word, PowerPoint, Excel, Hangul (HWP/HWPX), and TIFF files offline with LaTeX math, embeds, and full-text search.",
+	"author": "jundev0001",
+	"authorUrl": "https://github.com/jundev0001",
+	"isDesktopOnly": false
+}

@@ -1,0 +1,463 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import {
+	ALL_SUPPORTED_EXTENSIONS,
+	CorruptedDocumentError,
+	createEmptySanitizationReport,
+	FAMILY_EXTENSIONS,
+	formatEmbedSubpath,
+	formatLocationLink,
+	getFormatBadgeLabel,
+	getFormatFamily,
+	hasSanitizationActivity,
+	isMacroEnabledExtension,
+	isOfficeExtension,
+	normalizeExtension,
+	parseEmbedSubpath,
+	PasswordRequiredError,
+	UnsupportedStructureError,
+	type FormatRendererAdapter,
+	type FormatRenderSession,
+	type IndexedDocumentRecord,
+	type OfficeExtension,
+	type OfficeFormatFamily,
+} from "../src/contracts/types";
+import { resolveLocale, t, TRANSLATIONS, type TranslationKey } from "../src/i18n";
+import { AdapterRegistry } from "../src/registry/adapter-registry";
+import {
+	DEFAULT_SETTINGS,
+	getEnabledExtensions,
+	mergeSettings,
+	sanitizeCompanionNoteFolder,
+} from "../src/settings";
+import { buildParsedCacheKey, NeOfficeCacheStore } from "../src/storage/indexeddb-cache";
+import { __setMockApiVersion, __setMockLanguage } from "./mocks/obsidian";
+
+describe("Format classification across all 22 extensions", () => {
+	const expectedByFamily: Record<OfficeFormatFamily, readonly OfficeExtension[]> = {
+		word: ["docx", "docm", "dotx", "dotm", "doc"],
+		ppt: ["pptx", "pptm", "ppsx", "potx", "potm", "ppt"],
+		excel: ["xlsx", "xlsm", "xltx", "xltm", "xls", "csv", "tsv"],
+		hwp: ["hwp", "hwpx"],
+		tiff: ["tif", "tiff"],
+	};
+
+	it("registers exactly 22 unique supported extensions across 5 families", () => {
+		expect(ALL_SUPPORTED_EXTENSIONS).toHaveLength(22);
+		expect(new Set(ALL_SUPPORTED_EXTENSIONS).size).toBe(22);
+		expect(FAMILY_EXTENSIONS).toEqual(expectedByFamily);
+	});
+
+	it("detects format family accurately for every supported extension and path form", () => {
+		for (const [family, extensions] of Object.entries(expectedByFamily) as Array<
+			[OfficeFormatFamily, readonly OfficeExtension[]]
+		>) {
+			for (const ext of extensions) {
+				expect(isOfficeExtension(ext)).toBe(true);
+				expect(getFormatFamily(ext)).toBe(family);
+				expect(getFormatFamily(`.${ext.toUpperCase()}`)).toBe(family);
+				expect(getFormatFamily(`folder/sub/report.${ext}`)).toBe(family);
+				expect(getFormatFamily(`C:\\vault\\file.${ext.toUpperCase()}`)).toBe(family);
+				expect(getFormatBadgeLabel(`vault/doc.${ext}`)).toBe(ext.toUpperCase());
+			}
+		}
+	});
+
+	it("rejects unsupported extensions cleanly", () => {
+		for (const unsupported of ["md", "pdf", "png", "jpg", "txt", "json", ""]) {
+			expect(isOfficeExtension(unsupported)).toBe(false);
+			expect(getFormatFamily(unsupported)).toBeNull();
+		}
+		expect(normalizeExtension("  folder/FILE.DOCX#page=2 ")).toBe("docx");
+	});
+
+	it("identifies macro-enabled extensions and sanitization activity", () => {
+		for (const macroExt of ["docm", "dotm", "pptm", "potm", "xlsm", "xltm"]) {
+			expect(isMacroEnabledExtension(macroExt)).toBe(true);
+		}
+		for (const safeExt of ["docx", "pptx", "xlsx", "hwp", "hwpx", "tiff"]) {
+			expect(isMacroEnabledExtension(safeExt)).toBe(false);
+		}
+
+		const clean = createEmptySanitizationReport();
+		expect(hasSanitizationActivity(clean)).toBe(false);
+		expect(hasSanitizationActivity({ ...clean, macrosStripped: true })).toBe(true);
+		expect(hasSanitizationActivity({ ...clean, externalTrackingBlocked: 2 })).toBe(true);
+	});
+
+	it("filters enabled extensions according to settings", () => {
+		expect(getEnabledExtensions({ ...DEFAULT_SETTINGS })).toHaveLength(22);
+		const withoutCsv = getEnabledExtensions({ ...DEFAULT_SETTINGS, enableCsvTsv: false });
+		expect(withoutCsv).not.toContain("csv");
+		expect(withoutCsv).not.toContain("tsv");
+		expect(withoutCsv).toContain("xlsx");
+		expect(withoutCsv).toHaveLength(20);
+	});
+});
+
+describe("parseEmbedSubpath & formatLocationLink", () => {
+	it("parses single slides and slide ranges", () => {
+		expect(parseEmbedSubpath("#slide=3")).toEqual({
+			kind: "slide",
+			slide: 3,
+			raw: "#slide=3",
+		});
+		expect(parseEmbedSubpath("SLIDE=12")).toEqual({
+			kind: "slide",
+			slide: 12,
+			raw: "SLIDE=12",
+		});
+		expect(parseEmbedSubpath("#slide=2-5")).toEqual({
+			kind: "slide-range",
+			startSlide: 2,
+			endSlide: 5,
+			raw: "#slide=2-5",
+		});
+		expect(parseEmbedSubpath("#slide=5-2")).toEqual({
+			kind: "slide-range",
+			startSlide: 2,
+			endSlide: 5,
+			raw: "#slide=5-2",
+		});
+	});
+
+	it("parses Excel sheets and cell ranges (plain and quoted)", () => {
+		expect(parseEmbedSubpath("#Sheet1")).toEqual({
+			kind: "sheet",
+			sheet: "Sheet1",
+			raw: "#Sheet1",
+		});
+		expect(parseEmbedSubpath("#Budget 2026", "excel")).toEqual({
+			kind: "sheet",
+			sheet: "Budget 2026",
+			raw: "#Budget 2026",
+		});
+		expect(parseEmbedSubpath("#Sheet1!A1:F20")).toEqual({
+			kind: "sheet-range",
+			sheet: "Sheet1",
+			range: "A1:F20",
+			raw: "#Sheet1!A1:F20",
+		});
+		expect(parseEmbedSubpath("#'Q1 Sales'!$b$2:$d$15")).toEqual({
+			kind: "sheet-range",
+			sheet: "Q1 Sales",
+			range: "$B$2:$D$15",
+			raw: "#'Q1 Sales'!$b$2:$d$15",
+		});
+		expect(parseEmbedSubpath("#Summary!c4")).toEqual({
+			kind: "sheet-range",
+			sheet: "Summary",
+			range: "C4",
+			raw: "#Summary!c4",
+		});
+	});
+
+	it("parses pages, headings, and empty subpaths", () => {
+		expect(parseEmbedSubpath("#page=2")).toEqual({
+			kind: "page",
+			page: 2,
+			raw: "#page=2",
+		});
+		expect(parseEmbedSubpath("#heading-slug")).toEqual({
+			kind: "heading",
+			heading: "heading-slug",
+			raw: "#heading-slug",
+		});
+		expect(parseEmbedSubpath("#2-핵심-요약")).toEqual({
+			kind: "heading",
+			heading: "2-핵심-요약",
+			raw: "#2-핵심-요약",
+		});
+		expect(parseEmbedSubpath("")).toEqual({ kind: "none", raw: "" });
+		expect(parseEmbedSubpath("   #  ")).toEqual({ kind: "none", raw: "#" });
+	});
+
+	it("formats Obsidian wikilinks with and without aliases and round-trips cleanly", () => {
+		expect(formatLocationLink("decks/q4.pptx", { kind: "slide", slide: 3 })).toBe(
+			"[[decks/q4.pptx#slide=3]]"
+		);
+		expect(
+			formatLocationLink(
+				"decks/q4.pptx",
+				{ kind: "slide-range", startSlide: 2, endSlide: 5 },
+				"Key Slides"
+			)
+		).toBe("[[decks/q4.pptx#slide=2-5|Key Slides]]");
+		expect(
+			formatLocationLink("sheets/finance.xlsx", {
+				kind: "sheet-range",
+				sheet: "Sheet1",
+				range: "a1:f20",
+			})
+		).toBe("[[sheets/finance.xlsx#Sheet1!A1:F20]]");
+		expect(
+			formatLocationLink("sheets/finance.xlsx", {
+				kind: "sheet-range",
+				sheet: "Q1 Sales",
+				range: "A1:C5",
+			})
+		).toBe("[[sheets/finance.xlsx#'Q1 Sales'!A1:C5]]");
+		expect(formatLocationLink("docs/spec.docx", { kind: "page", page: 2 })).toBe(
+			"[[docs/spec.docx#page=2]]"
+		);
+		expect(
+			formatLocationLink("docs/spec.docx", { kind: "heading", heading: "heading-slug" })
+		).toBe("[[docs/spec.docx#heading-slug]]");
+		expect(formatLocationLink("docs/spec.docx", { kind: "none" }, "Spec")).toBe(
+			"[[docs/spec.docx|Spec]]"
+		);
+
+		const quotedRangeSubpath = formatEmbedSubpath({
+			kind: "sheet-range",
+			sheet: "Q1 Sales",
+			range: "A1:C5",
+		});
+		expect(parseEmbedSubpath(quotedRangeSubpath, "excel")).toEqual({
+			kind: "sheet-range",
+			sheet: "Q1 Sales",
+			range: "A1:C5",
+			raw: "#'Q1 Sales'!A1:C5",
+		});
+	});
+});
+
+describe("NeOfficeCacheStore caching, LRU eviction & search ranking", () => {
+	it("scopes database name by vaultId and keys parsed cache by path, mtime, and size", () => {
+		const store = new NeOfficeCacheStore({ vaultId: "vault/alpha 01", forceMemory: true });
+		expect(store.dbName).toBe("ne-office-viewer:vault_alpha_01");
+		expect(buildParsedCacheKey("docs/a.docx", 1700000000, 4096)).toBe(
+			"docs/a.docx::1700000000::4096"
+		);
+	});
+
+	it("stores, retrieves, invalidates, and evicts entries using LRU by entry count", async () => {
+		const store = new NeOfficeCacheStore({
+			vaultId: "test-lru-count",
+			maxEntries: 2,
+			maxTotalBytes: 1024 * 1024,
+			forceMemory: true,
+		});
+
+		await store.setParsed("a.docx", 1, 100, { html: "A" }, 100);
+		await store.setParsed("b.docx", 1, 100, { html: "B" }, 100);
+
+		// Touch "a.docx" so "b.docx" becomes the least-recently-used entry.
+		expect(await store.getParsed<{ html: string }>("a.docx", 1, 100)).toEqual({ html: "A" });
+		// Mismatched mtime/size must miss.
+		expect(await store.getParsed("a.docx", 2, 100)).toBeNull();
+
+		// Adding "c.docx" should evict "b.docx" while keeping "a.docx" and "c.docx".
+		await store.setParsed("c.docx", 1, 100, { html: "C" }, 100);
+
+		expect(await store.getParsed("b.docx", 1, 100)).toBeNull();
+		expect(await store.getParsed<{ html: string }>("a.docx", 1, 100)).toEqual({ html: "A" });
+		expect(await store.getParsed<{ html: string }>("c.docx", 1, 100)).toEqual({ html: "C" });
+
+		await store.deleteParsedByPath("a.docx");
+		expect(await store.getParsed("a.docx", 1, 100)).toBeNull();
+	});
+
+	it("evicts least-recently-used entries when byte budget is exceeded", async () => {
+		const store = new NeOfficeCacheStore({
+			vaultId: "test-lru-bytes",
+			maxEntries: 10,
+			maxTotalBytes: 1500,
+			forceMemory: true,
+		});
+
+		await store.setParsed("doc1.pptx", 1, 600, "p1", 600);
+		await store.setParsed("doc2.pptx", 1, 600, "p2", 600);
+		await store.setParsed("doc3.pptx", 1, 600, "p3", 600);
+
+		const stats = await store.getParsedStats();
+		expect(stats.count).toBe(2);
+		expect(stats.totalBytes).toBeLessThanOrEqual(1500);
+		expect(await store.getParsed("doc1.pptx", 1, 600)).toBeNull();
+		expect(await store.getParsed("doc2.pptx", 1, 600)).toBe("p2");
+		expect(await store.getParsed("doc3.pptx", 1, 600)).toBe("p3");
+	});
+
+	it("ranks indexed English and Korean documents with BM25-lite scoring", async () => {
+		const store = new NeOfficeCacheStore({ vaultId: "test-search", forceMemory: true });
+
+		const records: IndexedDocumentRecord[] = [
+			{
+				path: "finance/q4-budget.xlsx",
+				mtime: 100,
+				size: 2048,
+				family: "excel",
+				title: "Q4 Budget Forecast",
+				sections: [
+					{
+						locationLabel: "Sheet1",
+						subpath: "#Sheet1",
+						text: "Quarterly budget forecast revenue target Q4 budget summary.",
+					},
+					{
+						locationLabel: "Notes",
+						subpath: "#Notes",
+						text: "General operational comments with no numbers.",
+					},
+				],
+			},
+			{
+				path: "meetings/weekly.docx",
+				mtime: 101,
+				size: 1024,
+				family: "word",
+				title: "Weekly Sync",
+				sections: [
+					{
+						locationLabel: "Page 1",
+						subpath: "#page=1",
+						text: "We briefly mentioned budget during the sync.",
+					},
+				],
+			},
+			{
+				path: "reports/korean-plan.hwpx",
+				mtime: 102,
+				size: 4096,
+				family: "hwp",
+				title: "2026년 분기 예산안 보고서",
+				sections: [
+					{
+						locationLabel: "1쪽",
+						subpath: "#page=1",
+						text: "2026년 상반기 핵심 예산안이 승인되었으며 인프라 투자 계획이 포함되었습니다.",
+					},
+				],
+			},
+		];
+
+		for (const record of records) {
+			await store.putIndexRecord(record);
+		}
+
+		const enHits = await store.querySearchIndex("budget forecast");
+		expect(enHits.length).toBeGreaterThanOrEqual(2);
+		expect(enHits[0]?.path).toBe("finance/q4-budget.xlsx");
+		expect(enHits[0]?.subpath).toBe("#Sheet1");
+		expect(enHits[0]?.score).toBeGreaterThan(enHits[1]?.score ?? 0);
+
+		const koHits = await store.querySearchIndex("예산안 인프라");
+		expect(koHits).toHaveLength(1);
+		expect(koHits[0]?.path).toBe("reports/korean-plan.hwpx");
+		expect(koHits[0]?.family).toBe("hwp");
+		expect(koHits[0]?.snippet).toContain("예산안");
+
+		expect(await store.querySearchIndex("   ")).toEqual([]);
+		expect(await store.querySearchIndex("budget", 1)).toHaveLength(1);
+
+		await store.clearAll();
+		expect(await store.listIndexRecords()).toEqual([]);
+	});
+});
+
+describe("i18n ko/en parity & locale resolution", () => {
+	beforeEach(() => {
+		__setMockLanguage("en");
+		__setMockApiVersion("1.16.0");
+	});
+
+	it("maintains exact key and interpolation placeholder parity between en and ko", () => {
+		const enKeys = Object.keys(TRANSLATIONS.en).sort();
+		const koKeys = Object.keys(TRANSLATIONS.ko).sort();
+		expect(koKeys).toEqual(enKeys);
+
+		const placeholderPattern = /\{(\w+)\}/g;
+		for (const key of enKeys as TranslationKey[]) {
+			const enVal = TRANSLATIONS.en[key];
+			const koVal = TRANSLATIONS.ko[key];
+			expect(enVal.trim().length).toBeGreaterThan(0);
+			expect(koVal.trim().length).toBeGreaterThan(0);
+
+			const enTokens = Array.from(enVal.matchAll(placeholderPattern), (m) => m[1]).sort();
+			const koTokens = Array.from(koVal.matchAll(placeholderPattern), (m) => m[1]).sort();
+			expect(koTokens).toEqual(enTokens);
+		}
+	});
+
+	it("resolves locale from Obsidian getLanguage with safe fallback for older app versions", () => {
+		__setMockLanguage("ko");
+		expect(resolveLocale()).toBe("ko");
+		expect(t("toolbar.smartDarkMode")).toBe("스마트 다크 모드");
+
+		__setMockLanguage("ko-KR");
+		expect(resolveLocale()).toBe("ko");
+
+		__setMockLanguage("fr");
+		expect(resolveLocale()).toBe("en");
+
+		__setMockLanguage("ko");
+		__setMockApiVersion("1.5.0");
+		expect(resolveLocale()).toBe("en");
+
+		expect(t("password.description", { name: "secret.docx" }, "en")).toBe(
+			'Enter the password to open "secret.docx".'
+		);
+		expect(t("password.description", { name: "secret.docx" }, "ko")).toBe(
+			'"secret.docx" 문서를 열려면 비밀번호를 입력하세요.'
+		);
+	});
+});
+
+describe("AdapterRegistry, settings normalization & custom errors", () => {
+	it("registers, resolves, and unregisters format adapters cleanly", () => {
+		const registry = new AdapterRegistry();
+		const mockSession: FormatRenderSession = {
+			family: "word",
+			getOutline: () => [],
+			navigateTo: () => false,
+			search: () => [],
+			highlightMatch: () => {},
+			clearSearch: () => {},
+			toMarkdown: () => "",
+			destroy: () => {},
+		};
+		const wordAdapter: FormatRendererAdapter = {
+			id: "word-adapter",
+			family: "word",
+			extensions: ["docx", "doc"],
+			render: () => Promise.resolve(mockSession),
+		};
+
+		registry.registerFormatAdapter(wordAdapter);
+		expect(registry.hasAdapterForExtension("docx")).toBe(true);
+		expect(registry.getAdapterForExtension("folder/report.DOCX")?.id).toBe("word-adapter");
+		expect(registry.getRegisteredExtensions()).toEqual(["docx", "doc"]);
+
+		registry.unregisterFormatAdapter("word-adapter");
+		expect(registry.hasAdapterForExtension("docx")).toBe(false);
+	});
+
+	it("normalizes settings and companion note folder paths", () => {
+		expect(DEFAULT_SETTINGS.defaultThemeMode).toBe("original");
+		expect(DEFAULT_SETTINGS.defaultWordLayout).toBe("page");
+		expect(sanitizeCompanionNoteFolder("  /Notes\\Office/  ")).toBe("Notes/Office");
+		expect(sanitizeCompanionNoteFolder("   ")).toBe("");
+
+		const merged = mergeSettings({
+			defaultThemeMode: "smart-dark",
+			companionNoteFolder: "\\Attachments//Notes/",
+		});
+		expect(merged.defaultThemeMode).toBe("smart-dark");
+		expect(merged.companionNoteFolder).toBe("Attachments/Notes");
+		expect(merged.enableWord).toBe(true);
+	});
+
+	it("preserves prototype chain and metadata on custom error classes", () => {
+		const pwErr = new PasswordRequiredError("docx", "incorrect");
+		expect(pwErr).toBeInstanceOf(Error);
+		expect(pwErr).toBeInstanceOf(PasswordRequiredError);
+		expect(pwErr.format).toBe("docx");
+		expect(pwErr.reason).toBe("incorrect");
+
+		const structErr = new UnsupportedStructureError("Unsupported chart", "pptx", "3d-chart");
+		expect(structErr).toBeInstanceOf(UnsupportedStructureError);
+		expect(structErr.detail).toBe("3d-chart");
+
+		const corruptErr = new CorruptedDocumentError("Bad ZIP header", "xlsx");
+		expect(corruptErr).toBeInstanceOf(CorruptedDocumentError);
+		expect(corruptErr.format).toBe("xlsx");
+	});
+});

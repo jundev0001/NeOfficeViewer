@@ -1,0 +1,97 @@
+import esbuild from "esbuild";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import process from "node:process";
+import { gzipSync } from "node:zlib";
+
+const isProduction = process.argv[2] === "production";
+
+const STYLE_SOURCES = [
+	"styles/base.css",
+	"styles/word.css",
+	"styles/ppt.css",
+	"styles/excel.css",
+	"styles/hwp-tiff.css",
+];
+
+function buildStylesheet() {
+	const chunks = [];
+	for (const relPath of STYLE_SOURCES) {
+		const absPath = resolve(relPath);
+		if (existsSync(absPath)) {
+			const css = readFileSync(absPath, "utf8").trim();
+			if (css.length > 0) {
+				chunks.push(`/* Source: ${relPath} */\n${css}`);
+			}
+		}
+	}
+	const output = chunks.join("\n\n") + "\n";
+	writeFileSync(resolve("styles.css"), output, "utf8");
+}
+
+function loadRhwpWasmDefines() {
+	const wasmPath = resolve("node_modules/@rhwp/core/rhwp_bg.wasm");
+	const wasmBytes = readFileSync(wasmPath);
+	const sha256 = createHash("sha256").update(wasmBytes).digest("hex");
+	const wasmGzip = gzipSync(wasmBytes, { level: 9 });
+	// Pin MTIME (bytes 4..7) and OS (byte 9 = 3, Unix) for reproducible cross-platform output.
+	wasmGzip[4] = 0;
+	wasmGzip[5] = 0;
+	wasmGzip[6] = 0;
+	wasmGzip[7] = 0;
+	wasmGzip[9] = 3;
+	return {
+		__RHWP_WASM_GZIP__: JSON.stringify(wasmGzip.toString("base64")),
+		__RHWP_WASM_SHA256__: JSON.stringify(sha256),
+	};
+}
+
+const PRODUCTION_BANNER = `/*
+ * NeOfficeViewer — Cross-platform offline Office, HWP/HWPX, and TIFF viewer for Obsidian
+ * Copyright (c) 2026 jundev0001 (MIT License)
+ *
+ * Includes third-party open-source software:
+ * - @rhwp/core (MIT)
+ * - @aiden0z/pptx-renderer, docx-preview, @file-viewer/ppt, @e965/xlsx, cfb (Apache-2.0)
+ * - rtf.js, utif2, fflate, jszip (MIT)
+ * - dompurify (Apache-2.0 / MPL-2.0)
+ * See THIRD_PARTY_NOTICES.md for full license details.
+ */`;
+
+const styleConcatPlugin = {
+	name: "ne-office-viewer-styles",
+	setup(build) {
+		build.onEnd((result) => {
+			if (result.errors.length === 0) {
+				buildStylesheet();
+			}
+		});
+	},
+};
+
+const wasmDefines = loadRhwpWasmDefines();
+
+const context = await esbuild.context({
+	entryPoints: ["src/main.ts"],
+	bundle: true,
+	format: "cjs",
+	platform: "browser",
+	target: "es2022",
+	outfile: "main.js",
+	external: ["obsidian", "@codemirror/state", "@codemirror/view", "electron"],
+	define: wasmDefines,
+	logLevel: "info",
+	sourcemap: isProduction ? false : "inline",
+	treeShaking: true,
+	minify: isProduction,
+	banner: isProduction ? { js: PRODUCTION_BANNER } : undefined,
+	plugins: [styleConcatPlugin],
+});
+
+if (isProduction) {
+	await context.rebuild();
+	await context.dispose();
+} else {
+	await context.watch();
+}
