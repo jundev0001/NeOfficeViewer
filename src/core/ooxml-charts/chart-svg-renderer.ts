@@ -1365,6 +1365,12 @@ function renderRadarChart(
 	svg.appendChild(radarGroup);
 }
 
+function percentScale(min: number) {
+	return min < 0
+		? { min: -1, max: 1, ticks: [-1, -0.5, 0, 0.5, 1] }
+		: { min: 0, max: 1, ticks: [0, 0.25, 0.5, 0.75, 1] };
+}
+
 function renderHorizontalBarChart(
 	doc: Document,
 	svg: SVGSVGElement,
@@ -1387,7 +1393,7 @@ function renderHorizontalBarChart(
 	let minVal = 0;
 	let maxVal = 0;
 	if (isPercent) {
-		minVal = 0;
+		minVal = computePlotYExtent(plot, catCount).min;
 		maxVal = 1;
 	} else if (isStacked) {
 		for (let c = 0; c < catCount; c += 1) {
@@ -1414,7 +1420,7 @@ function renderHorizontalBarChart(
 	}
 
 	const scale = isPercent
-		? { min: 0, max: 1, ticks: [0, 0.25, 0.5, 0.75, 1] }
+		? percentScale(minVal)
 		: computeNiceScale(minVal, maxVal, 5);
 	const mapX = (val: number): number =>
 		rect.x + ((val - scale.min) / Math.max(1e-9, scale.max - scale.min)) * rect.w;
@@ -1494,7 +1500,7 @@ function renderHorizontalBarChart(
 
 			for (const ser of plot.series) {
 				const raw = ser.values[c] ?? 0;
-				const v = isPercent ? Math.abs(raw) / catTotal : raw;
+				const v = raw / catTotal;
 				const start = v >= 0 ? posAcc : negAcc + v;
 				const end = v >= 0 ? posAcc + v : negAcc;
 				if (v >= 0) {
@@ -1786,7 +1792,8 @@ function renderExtendedSpecialChart(
 
 function computePlotYExtent(plot: ParsedChartPlot, catCount: number): { min: number; max: number } {
 	if (plot.grouping === "percentStacked") {
-		return { min: 0, max: 1 };
+		const hasNegative = plot.series.some((ser) => ser.values.some((v) => v < 0));
+		return { min: hasNegative ? -1 : 0, max: 1 };
 	}
 	if (plot.grouping === "stacked") {
 		let min = 0;
@@ -1870,9 +1877,10 @@ function renderCartesianComboPlots(
 		{ min: 0, max: 0 }
 	);
 	const primaryScale = primaryPercent
-		? { min: 0, max: 1, ticks: [0, 0.25, 0.5, 0.75, 1] }
+		? percentScale(primaryExtent.min)
 		: computeNiceScale(primaryExtent.min, primaryExtent.max, 5);
 
+	const secondaryPercent = secondaryPlots.every((p) => p.grouping === "percentStacked");
 	const secondaryScale =
 		secondaryPlots.length > 0
 			? (() => {
@@ -1883,7 +1891,7 @@ function renderCartesianComboPlots(
 						},
 						{ min: 0, max: 0 }
 					);
-					return computeNiceScale(ext.min, ext.max, 5);
+					return secondaryPercent ? percentScale(ext.min) : computeNiceScale(ext.min, ext.max, 5);
 				})()
 			: null;
 
@@ -1941,7 +1949,7 @@ function renderCartesianComboPlots(
 						"font-size": 10,
 						"font-family": FONT_FAMILY,
 					},
-					formatAxisTick(tick)
+					formatAxisTick(tick, secondaryPercent)
 				)
 			);
 		}
@@ -2023,7 +2031,7 @@ function renderCartesianComboPlots(
 
 					for (const ser of plot.series) {
 						const raw = ser.values[c] ?? 0;
-						const v = isPercent ? Math.abs(raw) / catTotal : raw;
+						const v = raw / catTotal;
 						const yStart = v >= 0 ? posAcc : negAcc + v;
 						const yEnd = v >= 0 ? posAcc + v : negAcc;
 						if (v >= 0) {
@@ -2087,6 +2095,7 @@ function renderCartesianComboPlots(
 			});
 
 			const prevTop = Array<number>(catCount).fill(0);
+			const negativeTop = isPercent ? Array<number>(catCount).fill(0) : undefined;
 
 			for (const ser of plot.series) {
 				const topPts: Array<{ x: number; y: number; raw: number; cat: string }> = [];
@@ -2097,11 +2106,12 @@ function renderCartesianComboPlots(
 					const catTotal = isPercent
 						? plot.series.reduce((acc, s) => acc + Math.abs(s.values[c] ?? 0), 0) || 1
 						: 1;
-					const v = isPercent ? Math.abs(raw) / catTotal : raw;
-					const baseVal = isStacked ? (prevTop[c] ?? 0) : 0;
+					const v = raw / catTotal;
+					const stack = negativeTop && v < 0 ? negativeTop : prevTop;
+					const baseVal = isStacked ? (stack[c] ?? 0) : 0;
 					const topVal = baseVal + v;
 					if (isStacked) {
-						prevTop[c] = topVal;
+						stack[c] = topVal;
 					}
 					const x = rect.x + c * slotW + slotW / 2;
 					topPts.push({ x, y: mapY(topVal), raw, cat: categories[c] ?? `${c + 1}` });
