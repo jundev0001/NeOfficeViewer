@@ -1,0 +1,755 @@
+/* ==========================================================================
+   NeOfficeViewer — Hangul (HWP/HWPX) & Multi-Page TIFF Stylesheet
+   Uses Obsidian CSS variables for chrome and original paper colors by default.
+   ========================================================================== */
+
+/* HWP and TIFF sessions manage zoom natively on their document/image surfaces
+   via session.setZoom() so subbars and thumbnail rails stay crisp and never double-zoom. */
+.ne-office-stage:has(> .ne-hwp-root),
+.ne-office-stage:has(> .ne-tiff-root) {
+	width: 100%;
+	zoom: 1;
+	transform: none;
+}
+
+/* --------------------------------------------------------------------------
+   Hangul (HWP / HWPX) Root & Controls Subbar
+   -------------------------------------------------------------------------- */
+
+.ne-hwp-root {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	width: 100%;
+	gap: 14px;
+	--ne-hwp-zoom: 1;
+}
+
+.ne-hwp-root.ne-hwp-embed {
+	gap: 10px;
+}
+
+.ne-hwp-subbar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px 12px;
+	width: 100%;
+	max-width: 960px;
+	padding: 6px 10px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m, 6px);
+	background-color: var(--background-primary);
+	box-sizing: border-box;
+	position: sticky;
+	top: 0;
+	z-index: 3;
+}
+
+.ne-hwp-subbar-group {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+
+.ne-hwp-nav-btn,
+.ne-hwp-fit-btn {
+	white-space: nowrap;
+}
+
+.ne-hwp-page-label,
+.ne-hwp-page-total {
+	font-size: var(--font-ui-small, 12px);
+	color: var(--text-muted);
+	font-variant-numeric: tabular-nums;
+	user-select: none;
+}
+
+.ne-hwp-page-input {
+	width: 54px;
+	min-height: 26px;
+	padding: 2px 6px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s, 4px);
+	background-color: var(--background-primary);
+	color: var(--text-normal);
+	font-size: var(--font-ui-small, 12px);
+	font-variant-numeric: tabular-nums;
+	text-align: center;
+}
+
+.ne-hwp-page-input:focus {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 1px;
+}
+
+.ne-hwp-zoom-badge {
+	min-width: 44px;
+	text-align: center;
+	font-size: var(--font-ui-small, 12px);
+	font-variant-numeric: tabular-nums;
+	color: var(--text-normal);
+	user-select: none;
+}
+
+.ne-hwp-meta-badge {
+	display: inline-flex;
+	align-items: center;
+	padding: 2px 8px;
+	border-radius: var(--radius-s, 4px);
+	border: 1px solid var(--background-modifier-border);
+	background-color: var(--background-modifier-hover);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller, 11px);
+	font-weight: 600;
+	letter-spacing: 0.02em;
+	user-select: none;
+}
+
+.ne-hwp-meta-badge--distribution {
+	background-color: var(--background-modifier-message, var(--background-primary-alt));
+	border-color: var(--interactive-accent);
+	color: var(--text-accent);
+	font-weight: 500;
+}
+
+/* --------------------------------------------------------------------------
+   Hangul Virtualized Page View (SVG)
+   -------------------------------------------------------------------------- */
+
+.ne-hwp-pages {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	width: 100%;
+	gap: 18px;
+}
+
+.ne-hwp-pages--page {
+	padding-bottom: 16px;
+}
+
+.ne-hwp-page-card {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 8px;
+	max-width: 100%;
+	border-radius: var(--radius-m, 6px);
+	transition: box-shadow 140ms ease;
+}
+
+.ne-hwp-page-card-header {
+	align-self: flex-start;
+	font-size: var(--font-ui-smaller, 11px);
+	font-variant-numeric: tabular-nums;
+	color: var(--text-muted);
+	user-select: none;
+}
+
+.ne-hwp-root .ne-office-paper.ne-hwp-page-paper {
+	width: min(100%, calc(var(--ne-hwp-page-width, 793.7px) * var(--ne-hwp-zoom, 1)));
+	aspect-ratio: var(--ne-hwp-page-ratio, 793.7 / 1122.5);
+	padding: 0;
+	position: relative;
+	overflow: hidden;
+	display: flex;
+	align-items: stretch;
+	justify-content: center;
+}
+
+.ne-hwp-root.ne-hwp-fit-width .ne-office-paper.ne-hwp-page-paper {
+	width: min(100%, calc(var(--ne-hwp-page-width, 793.7px) * var(--ne-hwp-zoom, 1)));
+}
+
+.ne-hwp-root.ne-hwp-fit-page .ne-office-paper.ne-hwp-page-paper {
+	width: auto;
+	max-width: 100%;
+	height: min(82vh, calc(var(--ne-hwp-page-width, 793.7px) * 1.4142));
+}
+
+.ne-hwp-root:not(.ne-hwp-fit-width):not(.ne-hwp-fit-page) .ne-office-paper.ne-hwp-page-paper {
+	width: calc(var(--ne-hwp-page-width, 793.7px) * var(--ne-hwp-zoom, 1));
+	max-width: none;
+}
+
+.ne-hwp-page-svg {
+	display: block;
+	width: 100%;
+	height: 100%;
+}
+
+.ne-hwp-page-placeholder {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 100%;
+	height: 100%;
+	min-height: 240px;
+	color: #666666;
+	font-size: var(--font-ui-small, 13px);
+	user-select: none;
+}
+
+/* --------------------------------------------------------------------------
+   Hangul Equation LaTeX Copy Chip Bar
+   -------------------------------------------------------------------------- */
+
+.ne-hwp-equation-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 8px;
+	width: 100%;
+	max-width: min(100%, calc(var(--ne-hwp-page-width, 793.7px) * var(--ne-hwp-zoom, 1)));
+	padding: 6px 10px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s, 4px);
+	background-color: var(--background-primary);
+	box-sizing: border-box;
+}
+
+.ne-hwp-equation-bar-title {
+	font-size: var(--font-ui-smaller, 11px);
+	font-weight: 600;
+	color: var(--text-muted);
+	white-space: nowrap;
+	user-select: none;
+}
+
+.ne-hwp-equation-chips {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+
+.ne-hwp-equation-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	max-width: 100%;
+	padding: 3px 8px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s, 4px);
+	background-color: var(--background-secondary);
+	color: var(--text-normal);
+	font-size: var(--font-ui-smaller, 11px);
+	line-height: 1.3;
+	cursor: pointer;
+	box-shadow: none;
+	transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.ne-hwp-equation-chip:hover:not(:disabled) {
+	border-color: var(--interactive-accent);
+	background-color: var(--background-modifier-hover);
+}
+
+.ne-hwp-equation-chip:focus-visible {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 1px;
+}
+
+.ne-hwp-equation-chip:disabled {
+	opacity: 0.7;
+	cursor: default;
+}
+
+.ne-hwp-equation-chip.is-copied {
+	border-color: var(--interactive-accent);
+	background-color: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+.ne-hwp-equation-chip-code {
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-smaller, 11px);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	max-width: 360px;
+	background: transparent;
+	padding: 0;
+	color: inherit;
+}
+
+.ne-hwp-equation-chip-action {
+	font-size: 10px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.03em;
+	opacity: 0.85;
+	flex-shrink: 0;
+}
+
+/* --------------------------------------------------------------------------
+   Hangul Continuous Reading View (Reflowed Semantic HTML)
+   -------------------------------------------------------------------------- */
+
+.ne-hwp-pages--continuous {
+	align-items: center;
+}
+
+.ne-hwp-root .ne-office-paper.ne-hwp-continuous-paper {
+	width: min(920px, 100%);
+	padding: 28px 36px;
+	line-height: 1.72;
+	font-size: calc(15px * var(--ne-hwp-zoom, 1));
+	word-break: keep-all;
+	overflow-wrap: break-word;
+}
+
+.ne-hwp-continuous-slot + .ne-hwp-continuous-slot {
+	margin-top: 24px;
+	padding-top: 20px;
+	border-top: 1px dashed rgba(0, 0, 0, 0.14);
+}
+
+.ne-hwp-continuous-page {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.ne-hwp-flow-header,
+.ne-hwp-flow-footer {
+	font-size: 0.82em;
+	color: #555555;
+	border-bottom: 1px solid rgba(0, 0, 0, 0.08);
+	padding-bottom: 4px;
+}
+
+.ne-hwp-flow-footer {
+	border-bottom: none;
+	border-top: 1px solid rgba(0, 0, 0, 0.08);
+	padding-bottom: 0;
+	padding-top: 6px;
+}
+
+.ne-hwp-flow-body {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.ne-hwp-flow-para {
+	margin: 0;
+}
+
+.ne-hwp-flow-run {
+	white-space: pre-wrap;
+}
+
+.ne-hwp-run-bold {
+	font-weight: 700;
+}
+
+.ne-hwp-run-italic {
+	font-style: italic;
+}
+
+.ne-hwp-run-underline {
+	text-decoration: underline;
+}
+
+.ne-hwp-run-strike {
+	text-decoration: line-through;
+}
+
+.ne-hwp-run-large {
+	font-size: 1.25em;
+	font-weight: 600;
+	line-height: 1.4;
+}
+
+.ne-hwp-flow-table {
+	width: 100%;
+	border-collapse: collapse;
+	margin: 6px 0;
+	font-size: 0.94em;
+}
+
+.ne-hwp-flow-table th,
+.ne-hwp-flow-table td {
+	border: 1px solid rgba(0, 0, 0, 0.24);
+	padding: 6px 10px;
+	vertical-align: top;
+	text-align: left;
+}
+
+.ne-hwp-flow-figure {
+	margin: 8px 0;
+	display: flex;
+	justify-content: center;
+}
+
+.ne-hwp-flow-image {
+	max-width: 100%;
+	height: auto;
+	border-radius: 2px;
+}
+
+/* Inline & Block Math Widgets inside HWP Continuous View */
+
+.ne-hwp-root .ne-math-widget {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 1px 4px;
+	border-radius: 4px;
+	vertical-align: baseline;
+	transition: background-color 120ms ease, outline-color 120ms ease;
+}
+
+.ne-hwp-root .ne-math-widget.ne-math-block {
+	display: flex;
+	justify-content: center;
+	margin: 8px 0;
+	padding: 8px 12px;
+	background-color: rgba(0, 0, 0, 0.03);
+}
+
+.ne-hwp-root .ne-math-widget.ne-math-interactive {
+	cursor: pointer;
+}
+
+.ne-hwp-root .ne-math-widget.ne-math-interactive:hover {
+	background-color: rgba(74, 114, 232, 0.12);
+}
+
+.ne-hwp-root .ne-math-widget.ne-math-copied {
+	outline: 2px solid var(--interactive-accent, #4a72e8);
+	background-color: rgba(74, 114, 232, 0.16);
+}
+
+.ne-hwp-root .ne-math-copy-badge {
+	font-family: var(--font-interface);
+	font-size: 10px;
+	font-weight: 600;
+	padding: 1px 4px;
+	border-radius: 3px;
+	background-color: rgba(0, 0, 0, 0.08);
+	color: #333333;
+	opacity: 0.7;
+}
+
+/* --------------------------------------------------------------------------
+   Hangul In-Document Search Highlights
+   -------------------------------------------------------------------------- */
+
+.ne-hwp-search-hit .ne-hwp-page-paper {
+	box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.55), 0 2px 12px rgba(0, 0, 0, 0.14);
+}
+
+.ne-hwp-search-active .ne-hwp-page-paper {
+	box-shadow: 0 0 0 3px var(--interactive-accent), 0 4px 16px rgba(0, 0, 0, 0.2);
+}
+
+.ne-hwp-continuous-slot.ne-hwp-search-active {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 4px;
+	border-radius: var(--radius-s, 4px);
+}
+
+.ne-hwp-search-mark {
+	background-color: rgba(250, 204, 21, 0.5);
+	color: inherit;
+	border-radius: 2px;
+	padding: 0 1px;
+}
+
+.ne-hwp-search-mark.is-active {
+	background-color: rgba(249, 115, 22, 0.72);
+	outline: 1px solid rgba(194, 65, 12, 0.85);
+}
+
+/* --------------------------------------------------------------------------
+   Standalone Multi-Page TIFF Viewer
+   -------------------------------------------------------------------------- */
+
+.ne-tiff-root {
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	min-height: 0;
+	gap: 12px;
+	outline: none;
+	--ne-tiff-zoom: 1;
+}
+
+.ne-tiff-root.ne-tiff-embed {
+	align-items: center;
+	gap: 10px;
+}
+
+.ne-tiff-controls {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px 12px;
+	width: 100%;
+	padding: 6px 10px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m, 6px);
+	background-color: var(--background-primary);
+	box-sizing: border-box;
+	position: sticky;
+	top: 0;
+	z-index: 3;
+}
+
+.ne-tiff-controls-group {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 6px;
+}
+
+.ne-tiff-pager {
+	gap: 6px;
+}
+
+.ne-tiff-prev-btn,
+.ne-tiff-next-btn,
+.ne-tiff-fit-btn,
+.ne-tiff-100-btn,
+.ne-tiff-zoom-out-btn,
+.ne-tiff-zoom-in-btn,
+.ne-tiff-rotate-left-btn,
+.ne-tiff-rotate-right-btn,
+.ne-tiff-copy-png-btn,
+.ne-tiff-dark-btn {
+	white-space: nowrap;
+}
+
+.ne-tiff-page-indicator,
+.ne-tiff-zoom-label {
+	min-width: 44px;
+	text-align: center;
+	font-size: var(--font-ui-small, 12px);
+	font-variant-numeric: tabular-nums;
+	color: var(--text-normal);
+	user-select: none;
+}
+
+.ne-tiff-meta-badge {
+	display: inline-flex;
+	align-items: center;
+	padding: 2px 8px;
+	border-radius: var(--radius-s, 4px);
+	border: 1px solid var(--background-modifier-border);
+	background-color: var(--background-modifier-hover);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller, 11px);
+	font-variant-numeric: tabular-nums;
+	user-select: none;
+}
+
+.ne-tiff-workspace {
+	display: flex;
+	align-items: stretch;
+	gap: 14px;
+	width: 100%;
+	min-height: 0;
+	flex: 1 1 auto;
+}
+
+/* Thumbnail Rail (Multi-Page TIFF) */
+
+.ne-tiff-thumbnails {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	width: 112px;
+	flex-shrink: 0;
+	max-height: 78vh;
+	overflow-y: auto;
+	padding: 8px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m, 6px);
+	background-color: var(--background-primary);
+	box-sizing: border-box;
+}
+
+.ne-tiff-thumb {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 4px;
+	padding: 6px;
+	border: 2px solid transparent;
+	border-radius: var(--radius-s, 4px);
+	background-color: var(--background-secondary);
+	color: var(--text-muted);
+	cursor: pointer;
+	box-shadow: none;
+	transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.ne-tiff-thumb:hover {
+	background-color: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+
+.ne-tiff-thumb:focus-visible {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 1px;
+}
+
+.ne-tiff-thumb.is-active {
+	border-color: var(--interactive-accent);
+	background-color: var(--background-primary-alt, var(--background-modifier-hover));
+	color: var(--text-normal);
+}
+
+.ne-tiff-thumb-img {
+	display: block;
+	width: 100%;
+	max-height: 92px;
+	object-fit: contain;
+	background-color: #ffffff;
+	border-radius: 2px;
+}
+
+.ne-tiff-thumb-label {
+	font-size: var(--font-ui-smaller, 11px);
+	font-variant-numeric: tabular-nums;
+	line-height: 1.2;
+}
+
+/* Pan / Zoom / Rotate Stage */
+
+.ne-tiff-stage {
+	flex: 1 1 auto;
+	min-width: 0;
+	min-height: 240px;
+	overflow: auto;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 16px;
+	border-radius: var(--radius-m, 6px);
+	background-color: var(--background-secondary-alt, var(--background-secondary));
+	box-sizing: border-box;
+}
+
+.ne-tiff-root .ne-office-paper.ne-tiff-paper {
+	width: auto;
+	max-width: none;
+	padding: 12px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	margin: auto;
+}
+
+.ne-tiff-image {
+	display: block;
+	--ne-tiff-scale: 1;
+	transform: scale(var(--ne-tiff-scale, 1)) rotate(var(--ne-tiff-rotation, 0deg));
+	transform-origin: center center;
+	transition: transform 140ms ease;
+	user-select: none;
+}
+
+.ne-tiff-root.ne-tiff-zoom-fit .ne-tiff-image {
+	max-width: 100%;
+	max-height: 75vh;
+	width: auto;
+	height: auto;
+}
+
+.ne-tiff-root.ne-tiff-zoom-custom .ne-tiff-image {
+	width: var(--ne-tiff-display-w, var(--ne-tiff-natural-w, auto));
+	height: var(--ne-tiff-display-h, var(--ne-tiff-natural-h, auto));
+	max-width: none;
+	max-height: none;
+}
+
+/* Inline TIFF Embeds */
+
+.ne-tiff-root .ne-office-paper.ne-tiff-embed-card {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 8px;
+	margin: 0;
+	padding: 10px;
+	max-width: 100%;
+}
+
+.ne-tiff-embed-image {
+	max-width: 100%;
+	height: auto;
+}
+
+.ne-tiff-embed-caption {
+	font-size: var(--font-ui-smaller, 11px);
+	color: #555555;
+	font-variant-numeric: tabular-nums;
+	text-align: center;
+}
+
+/* --------------------------------------------------------------------------
+   Smart Dark Mode Overrides
+   -------------------------------------------------------------------------- */
+
+.ne-hwp-root.ne-office-smart-dark .ne-office-paper.ne-hwp-page-paper,
+.ne-hwp-root.ne-office-smart-dark .ne-office-paper.ne-hwp-continuous-paper {
+	filter: invert(0.92) hue-rotate(180deg);
+}
+
+.ne-hwp-root.ne-office-smart-dark .ne-hwp-page-svg image,
+.ne-hwp-root.ne-office-smart-dark .ne-hwp-flow-image {
+	filter: invert(1) hue-rotate(180deg);
+}
+
+/* TIFF documents are often scanned black-on-white pages; let paper inversion apply directly. */
+.ne-tiff-root.ne-office-smart-dark .ne-office-paper.ne-tiff-paper {
+	filter: invert(0.92) hue-rotate(180deg);
+}
+
+.ne-tiff-root.ne-office-smart-dark .ne-office-paper.ne-tiff-paper .ne-tiff-image,
+.ne-office-smart-dark .ne-tiff-root .ne-office-paper.ne-tiff-paper .ne-tiff-image {
+	filter: none;
+}
+
+/* --------------------------------------------------------------------------
+   Responsive Layout (Mobile / Narrow Panes)
+   -------------------------------------------------------------------------- */
+
+@media (max-width: 640px) {
+	.ne-hwp-subbar,
+	.ne-tiff-controls {
+		padding: 6px 8px;
+	}
+
+	.ne-hwp-root .ne-office-paper.ne-hwp-continuous-paper {
+		padding: 18px 16px;
+	}
+
+	.ne-tiff-workspace {
+		flex-direction: column;
+	}
+
+	.ne-tiff-thumbnails {
+		flex-direction: row;
+		width: 100%;
+		max-height: none;
+		overflow-x: auto;
+		overflow-y: hidden;
+	}
+
+	.ne-tiff-thumb {
+		flex: 0 0 76px;
+	}
+
+	.ne-tiff-thumb-img {
+		max-height: 60px;
+	}
+}
