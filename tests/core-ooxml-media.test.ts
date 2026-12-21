@@ -693,7 +693,14 @@ describe("MCE Compatibility Resolver (ISO/IEC 29500-3)", () => {
 });
 
 describe("OOXML Security Sanitizer & Package Preprocessor", () => {
-	it("sanitizes .docm macros, ActiveX, tracking pixels, and SVG scripts while keeping hyperlinks and SVG shapes", async () => {
+	it.each(["UTF-8", "UTF-16LE", "UTF-16BE"])("preprocesses a .docm package with %s XML parts", async (encoding) => {
+		const encodePart = (xml: string): Uint8Array => {
+			if (encoding === "UTF-8") {
+				return utf8Encoder.encode(xml);
+			}
+			const bytes = Buffer.from("\uFEFF" + xml.replace("UTF-8", "UTF-16"), "utf16le");
+			return encoding === "UTF-16BE" ? bytes.swap16() : bytes;
+		};
 		const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
@@ -746,9 +753,9 @@ describe("OOXML Security Sanitizer & Package Preprocessor", () => {
 </svg>`;
 
 		const docmZip = zipSync({
-			"[Content_Types].xml": utf8Encoder.encode(contentTypesXml),
-			"word/document.xml": utf8Encoder.encode(documentXml),
-			"word/_rels/document.xml.rels": utf8Encoder.encode(documentRelsXml),
+			"[Content_Types].xml": encodePart(contentTypesXml),
+			"word/document.xml": encodePart(documentXml),
+			"word/_rels/document.xml.rels": encodePart(documentRelsXml),
 			"word/vbaProject.bin": new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 1, 2, 3, 4]),
 			"word/customPayload.bin": new Uint8Array([9, 8, 7, 6]),
 			"word/vbaData.xml": utf8Encoder.encode("<vbaData/>"),
@@ -807,6 +814,19 @@ describe("OOXML Security Sanitizer & Package Preprocessor", () => {
 		// <a:blip> upgraded to vector rIdSvg
 		const outDoc = utf8Decoder.decode(outEntries["word/document.xml"]);
 		expect(outDoc).toContain('<a:blip r:embed="rIdSvg"');
+		for (const xml of [outRels, outCt, outDoc]) {
+			expect(xml).toContain('encoding="UTF-8"');
+		}
+	});
+
+	it("removes external SVG presentation URLs while preserving local paint references", () => {
+		const svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect fill="url(#paint)" ' +
+			'stroke="url(https://example.test/paint.svg#stroke)" ' +
+			'filter="url(https://example.test/filter.svg#filter)"/></svg>';
+		const { svg: clean, externalRefsBlocked } = sanitizeSvgWithReport(svg);
+		expect(externalRefsBlocked).toBe(2);
+		expect(clean).not.toContain("example.test");
+		expect(clean).toContain('fill="url(#paint)"');
 	});
 
 	it("strips external CSS url() and protocol-relative hrefs inside standalone SVG", () => {

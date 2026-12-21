@@ -758,8 +758,12 @@ class HwpEquationParser {
 
 	parseTopLevel(): string {
 		const lines: string[] = [];
+		let hasAlignment = false;
 		while (this.peek().kind !== "EOF") {
-			lines.push(this.parseSequence({ stopAtHash: true, allowAmpAsAlign: true }));
+			lines.push(this.parseSequence({
+				stopAtHash: true,
+				onAlignment: () => { hasAlignment = true; },
+			}));
 			if (this.peek().kind === "HASH") {
 				this.advance();
 			} else {
@@ -775,7 +779,7 @@ class HwpEquationParser {
 		if (lines.length === 0) {
 			return "";
 		}
-		if (lines.length === 1) {
+		if (lines.length === 1 && !hasAlignment) {
 			return tidyLatexWhitespace(lines[0] ?? "");
 		}
 		return tidyLatexWhitespace(`\\begin{aligned} ${lines.join(" \\\\ ")} \\end{aligned}`);
@@ -786,7 +790,7 @@ class HwpEquationParser {
 		stopAtHash?: boolean;
 		stopAtAmp?: boolean;
 		stopAtRight?: boolean;
-		allowAmpAsAlign?: boolean;
+		onAlignment?: () => void;
 	}): string {
 		const items: SequenceItem[] = [];
 
@@ -810,7 +814,8 @@ class HwpEquationParser {
 
 			if (tok.kind === "AMP") {
 				this.advance();
-				if (options.allowAmpAsAlign) {
+				if (options.onAlignment) {
+					options.onAlignment();
 					items.push({ latex: "&", kind: "align", hadSpace: tok.hadSpace });
 				} else {
 					items.push({ latex: "\\&", kind: "atom", hadSpace: tok.hadSpace });

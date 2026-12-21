@@ -497,6 +497,20 @@ describe("OMML to LaTeX converter", () => {
 });
 
 describe("Hancom HWP / HWPX Equation to LaTeX converter", () => {
+	it("groups the full base of nested powers in HWP and OMML", () => {
+		expect(hwpEquationToLatex("{{x+y}^2}^3")).toBe("{{x+y}^{2}}^{3}");
+		const xml = '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">' +
+			"<m:sSup><m:e><m:sSup><m:e><m:r><m:t>x+y</m:t></m:r></m:e>" +
+			"<m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:e>" +
+			"<m:sup><m:r><m:t>3</m:t></m:r></m:sup></m:sSup></m:oMath>";
+		expect(ommlToLatex(xml)).toBe("{{x+y}^{2}}^{3}");
+	});
+
+	it("wraps single-line HWP alignment markers and leaves nested alignment scoped", () => {
+		expect(hwpEquationToLatex("x &= 1")).toBe("\\begin{aligned} x & = 1 \\end{aligned}");
+		expect(hwpEquationToLatex("{x & y}")).not.toContain("\\begin{aligned}");
+	});
+
 	it("converts the quadratic formula with OVER, +-, SQRT, and superscripts", () => {
 		expect(hwpEquationToLatex("{ -b +- SQRT { b^2 - 4ac } } OVER { 2a }")).toBe(
 			"\\frac{-b \\pm \\sqrt{b^{2} - 4ac}}{2a}"

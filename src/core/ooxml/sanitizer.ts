@@ -228,6 +228,11 @@ function stripExternalCssReferences(css: string): { css: string; blockedCount: n
 	return { css: sanitized, blockedCount };
 }
 
+const SVG_URL_PRESENTATION_ATTRIBUTES = new Set([
+	"clip-path", "color-profile", "cursor", "fill", "filter", "marker", "marker-end",
+	"marker-mid", "marker-start", "mask", "stroke",
+]);
+
 function sanitizeSvgElementTree(svgEl: Element): number {
 	let externalRefsBlocked = 0;
 	const elements: Element[] = [svgEl];
@@ -268,6 +273,17 @@ function sanitizeSvgElementTree(svgEl: Element): number {
 					el.removeAttributeNS(attr.ns, attr.name.includes(":") ? attr.name.split(":")[1] ?? attr.name : attr.name);
 				}
 				el.removeAttribute(attr.name);
+			}
+		}
+
+		for (const attr of Array.from(el.attributes)) {
+			if (!SVG_URL_PRESENTATION_ATTRIBUTES.has(attr.localName.toLowerCase())) {
+				continue;
+			}
+			const { css, blockedCount } = stripExternalCssReferences(attr.value);
+			if (blockedCount > 0) {
+				externalRefsBlocked += blockedCount;
+				attr.value = css;
 			}
 		}
 

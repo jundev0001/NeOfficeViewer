@@ -154,6 +154,28 @@ function shouldRunMceResolution(zipPath: string): boolean {
 	return false;
 }
 
+const utf8XmlDecoder = new TextDecoder("utf-8");
+const utf16LeXmlDecoder = new TextDecoder("utf-16le");
+const utf16BeXmlDecoder = new TextDecoder("utf-16be");
+const xmlEncoder = new TextEncoder();
+
+function decodeXml(data: Uint8Array): string {
+	// A UTF-16 XML part can start with a BOM or the UTF-16 representation of "<".
+	if ((data[0] === 0xff && data[1] === 0xfe) || (data[0] === 0x3c && data[1] === 0)) {
+		return utf16LeXmlDecoder.decode(data);
+	}
+	if ((data[0] === 0xfe && data[1] === 0xff) || (data[0] === 0 && data[1] === 0x3c)) {
+		return utf16BeXmlDecoder.decode(data);
+	}
+	return utf8XmlDecoder.decode(data);
+}
+
+function encodeXml(xml: string): Uint8Array {
+	return xmlEncoder.encode(xml.replace(/^<\?xml\s[^?]*\?>/, (declaration) =>
+		declaration.replace(/(\bencoding\s*=\s*)(["'])[^"']*\2/, "$1$2UTF-8$2")
+	));
+}
+
 /**
  * Full OOXML preprocessing pipeline for `.docx`, `.docm`, `.dotx`, `.dotm`, `.pptx`, `.pptm`,
  * `.ppsx`, `.potx`, `.potm`, `.xlsx`, `.xlsm`, `.xltx`, and `.xltm`:
@@ -203,9 +225,6 @@ export async function preprocessOoxmlPackage(
 		throw new CorruptedDocumentError("Failed to decompress OOXML ZIP archive.", format, error);
 	}
 
-	const decoder = new TextDecoder("utf-8");
-	const encoder = new TextEncoder();
-
 	const files = new Map<string, Uint8Array>();
 	const lowerToPath = new Map<string, string>();
 
@@ -246,7 +265,7 @@ export async function preprocessOoxmlPackage(
 		if (!path.toLowerCase().endsWith(".rels")) {
 			continue;
 		}
-		const relsXml = decoder.decode(data);
+		const relsXml = decodeXml(data);
 		const preview = sanitizeRelationshipsXml(relsXml, path);
 		if (preview.macrosStripped) {
 			report.macrosStripped = true;
@@ -277,9 +296,9 @@ export async function preprocessOoxmlPackage(
 		if (!path.toLowerCase().endsWith(".svg")) {
 			continue;
 		}
-		const svgText = decoder.decode(data);
+		const svgText = decodeXml(data);
 		const sanitized = sanitizeSvgWithReport(svgText);
-		files.set(path, encoder.encode(sanitized.svg));
+		files.set(path, encodeXml(sanitized.svg));
 		report.svgsSanitized++;
 		report.externalTrackingBlocked += sanitized.externalRefsBlocked;
 	}
@@ -372,7 +391,7 @@ export async function preprocessOoxmlPackage(
 		if (!path.toLowerCase().endsWith(".rels")) {
 			continue;
 		}
-		const relsXml = decoder.decode(data);
+		const relsXml = decodeXml(data);
 		const sanitized = sanitizeRelationshipsXml(relsXml, path, {
 			removedPartPathsLower,
 			renamedPartsLower,
@@ -387,7 +406,7 @@ export async function preprocessOoxmlPackage(
 		report.externalTrackingBlocked += sanitized.externalTrackingBlocked;
 
 		if (sanitized.changed) {
-			files.set(path, encoder.encode(sanitized.xml));
+			files.set(path, encodeXml(sanitized.xml));
 		}
 
 		const ownerPart = getOwnerPartPathFromRels(path);
@@ -404,7 +423,7 @@ export async function preprocessOoxmlPackage(
 		if (!shouldRunMceResolution(path)) {
 			continue;
 		}
-		let xml = decoder.decode(data);
+		let xml = decodeXml(data);
 		let xmlChanged = false;
 
 		if (resolveMce) {
@@ -429,7 +448,7 @@ export async function preprocessOoxmlPackage(
 		}
 
 		if (xmlChanged) {
-			files.set(path, encoder.encode(xml));
+			files.set(path, encodeXml(xml));
 		}
 	}
 
@@ -438,7 +457,7 @@ export async function preprocessOoxmlPackage(
 	if (contentTypesPath) {
 		const ctData = files.get(contentTypesPath);
 		if (ctData) {
-			const updatedCtXml = sanitizeContentTypesXml(decoder.decode(ctData), {
+			const updatedCtXml = sanitizeContentTypesXml(decodeXml(ctData), {
 				removedPartPathsLower,
 				renamedPartsLower,
 				addedExtensions,
@@ -446,7 +465,7 @@ export async function preprocessOoxmlPackage(
 				strippedVba: report.macrosStripped,
 				strippedActiveX: report.activeXStripped,
 			});
-			files.set(contentTypesPath, encoder.encode(updatedCtXml));
+			files.set(contentTypesPath, encodeXml(updatedCtXml));
 		}
 	}
 

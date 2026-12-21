@@ -392,6 +392,18 @@ function buildSyntheticMsDocBuffer(options?: {
 }
 
 describe("Legacy binary .doc parser (MS-DOC CFB, RTF, Encryption, Fallback)", () => {
+	it("restores grouped RTF paragraph properties and keeps unterminated root paragraph styling", () => {
+		const rtf = "{\\rtf1\\qr {\\qc\\s2 Center\\par}" +
+			"{\\intbl Cell\\cell\\row}Right\\par Last}";
+		const { blocks } = parseLegacyDoc(new TextEncoder().encode(rtf));
+		expect(blocks).toMatchObject([
+			{ kind: "heading", alignment: "center", runs: [{ text: "Center" }] },
+			{ kind: "table", rows: [{ cells: [{ paragraphs: [{ runs: [{ text: "Cell" }] }] }] }] },
+			{ kind: "paragraph", alignment: "right", runs: [{ text: "Right" }] },
+			{ kind: "paragraph", alignment: "right", runs: [{ text: "Last" }] },
+		]);
+	});
+
 	it("parses mixed UTF-16LE Korean and compressed CP1252 pieces, Heading 1 PAPX, Bold CHPX, 2x2 Table, Image, Footnotes & Headers", () => {
 		const docBytes = buildSyntheticMsDocBuffer();
 		const parsed = parseLegacyDoc(docBytes);
@@ -596,6 +608,38 @@ describe("OOXML Theme Color Engine (theme1.xml & DrawingML modifiers)", () => {
 });
 
 describe("OOXML Chart Vector SVG Engine (Combo Bar+Line, Pie, Scatter, ChartEx)", () => {
+	it.each(["bar", "col", "line", "area"])("plots negative percent-stacked %s data below zero", (type) => {
+		const tag = type === "col" ? "bar" : type;
+		const series = [10, -10].map((value) =>
+			'<c:ser><c:val><c:numLit><c:pt idx="0"><c:v>' + value +
+			'</c:v></c:pt></c:numLit></c:val></c:ser>'
+		).join("");
+		const svg = renderOoxmlChartToSvg(
+			'<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">' +
+			'<c:chart><c:plotArea><c:' + tag + 'Chart><c:barDir val="' + type + '"/>' +
+			'<c:grouping val="percentStacked"/>' + series +
+			'</c:' + tag + 'Chart></c:plotArea></c:chart></c:chartSpace>'
+		);
+		const grid = svg?.querySelector(".ne-chart-grid");
+		expect(grid?.textContent).toContain("-100%");
+		const zero = grid?.querySelector('line[stroke="#9ca3af"]');
+		if (type === "bar" || type === "col") {
+			const horizontal = type === "bar";
+			const marks = svg?.querySelectorAll(horizontal ? ".ne-chart-bars rect" : ".ne-chart-columns rect");
+			expect(marks).toHaveLength(2);
+			const axis = horizontal ? "x" : "y";
+			const baseline = Number(zero?.getAttribute(axis + "1"));
+			expect(Number(marks?.[horizontal ? 1 : 0]?.getAttribute(axis))).toBeLessThan(baseline);
+			expect(Number(marks?.[horizontal ? 0 : 1]?.getAttribute(axis))).toBeCloseTo(baseline);
+		} else {
+			const points = svg?.querySelectorAll(".ne-chart-lines circle, .ne-chart-areas circle");
+			expect(points).toHaveLength(2);
+			const baseline = Number(zero?.getAttribute("y1"));
+			expect(Number(points?.[0]?.getAttribute("cy"))).toBeLessThan(baseline);
+			expect(Number(points?.[1]?.getAttribute("cy"))).toBeGreaterThan(baseline);
+		}
+	});
+
 	it("renders a combo c:barChart + c:lineChart into responsive vector SVG with bars, path, markers, axes, and legend", () => {
 		const comboChartXml = `<?xml version="1.0" encoding="UTF-8"?>
 <c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"

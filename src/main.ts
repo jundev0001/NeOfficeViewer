@@ -434,7 +434,14 @@ export class NeOfficeFileView extends FileView {
 			attr: { type: "button" },
 		});
 		retryBtn.addEventListener("click", () => {
-			void this.renderWithAdapter(adapter, file, extension, data, token);
+			if (token !== this.renderToken) {
+				return;
+			}
+			void this.renderWithAdapter(adapter, file, extension, data, token).catch((error: unknown) => {
+				if (token === this.renderToken) {
+					this.renderError(error);
+				}
+			});
 		});
 		const openBtn = actions.createEl("button", {
 			text: t("toolbar.openInDefaultApp"),
