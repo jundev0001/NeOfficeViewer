@@ -230,6 +230,9 @@ export function extractEquationsWithLocationFromHwpxBytes(
 		if (!key) {
 			continue;
 		}
+		// Section numbers can be sparse. Layout coordinates use the stored number.
+		const sectionIndex = Number(HWPX_SECTION_PATH_PATTERN.exec(key.replace(/\\/g, "/"))?.[1]);
+		if (!Number.isSafeInteger(sectionIndex)) continue;
 		const rawSection = entries[key];
 		if (!rawSection || rawSection.byteLength === 0) {
 			continue;
@@ -259,7 +262,7 @@ export function extractEquationsWithLocationFromHwpxBytes(
 				for (const script of scripts) {
 					extracted.push({
 						script,
-						sectionIndex: sectionOrderIdx,
+						sectionIndex,
 						paraIndex: topParaIdx,
 					});
 				}
@@ -269,7 +272,7 @@ export function extractEquationsWithLocationFromHwpxBytes(
 				for (const script of scripts) {
 					extracted.push({
 						script,
-						sectionIndex: sectionOrderIdx,
+						sectionIndex,
 						paraIndex: topParaIdx > 0 ? topParaIdx - 1 : 0,
 					});
 				}
@@ -281,7 +284,7 @@ export function extractEquationsWithLocationFromHwpxBytes(
 			for (const script of scripts) {
 				extracted.push({
 					script,
-					sectionIndex: sectionOrderIdx,
+					sectionIndex,
 				});
 			}
 		}
@@ -349,6 +352,8 @@ export function extractEquationsWithLocationFromHwpCfbBytes(
 		if (!path) {
 			continue;
 		}
+		const sectionIndex = Number(HWP_BODY_SECTION_PATTERN.exec(path)?.[1]);
+		if (!Number.isSafeInteger(sectionIndex)) continue;
 		const entry = CFB.find(container, path);
 		if (!entry?.content) {
 			continue;
@@ -396,7 +401,7 @@ export function extractEquationsWithLocationFromHwpCfbBytes(
 					if (script.length > 0) {
 						extracted.push({
 							script,
-							sectionIndex: sectionOrderIdx,
+							sectionIndex,
 							paraIndex: topParaIdx >= 0 ? topParaIdx : undefined,
 						});
 					}

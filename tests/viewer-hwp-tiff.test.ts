@@ -1,3 +1,4 @@
+import type { HwpDocument } from "@rhwp/core";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { gzipSync, unzipSync, zipSync } from "fflate";
@@ -217,6 +218,40 @@ describe("rhwp-loader WASM initialization & gzip decompression", () => {
 		const modFromRaw = await ensureRhwpInitialized();
 		expect(isRhwpInitialized()).toBe(true);
 		expect(typeof modFromRaw.HwpDocument).toBe("function");
+	});
+});
+
+describe("HWP page ownership", () => {
+	it("resolves section start paragraphs to one-based outline pages", () => {
+		const doc = {
+			pageCount: () => 5,
+			getOutlineNavigation: () => '{"outline":[]}',
+			getSectionCount: () => 2,
+			getSectionStarts: () => "[0,0]",
+			getPageOfPosition: (sec: number, para: number) => JSON.stringify({ page: sec * 3 + para }),
+		} as unknown as HwpDocument;
+		expect(buildHwpOutline(doc)[1]).toMatchObject({
+			title: "Section 2",
+			subpath: "#page=4",
+			target: { kind: "page", page: 4 },
+		});
+	});
+
+	it("keeps nested equations on their owning pages even when a later control has the same script", () => {
+		const xml = `<sec><p/><p><tbl><tc><p><equation><script>x</script></equation></p></tc></tbl></p><p><equation><script>x</script></equation></p></sec>`;
+		const bytes = zipSync({ "Contents/section1.xml": new TextEncoder().encode(xml) });
+		const doc = {
+			pageCount: () => 4,
+			getPageControlLayout: (page: number) => JSON.stringify({
+				controls: page === 3 ? [{ type: "equation", secIdx: 1, paraIdx: 2, controlIdx: 0 }] : [],
+			}),
+			getEquationProperties: () => '{"script":"x"}',
+			getPageOfPosition: (sec: number, para: number) => JSON.stringify({ page: sec + para }),
+		} as unknown as HwpDocument;
+		const equations = extractEquationsByPage(doc, bytes);
+		expect(equations.get(2)).toMatchObject([{ script: "x", pageIndex: 2, sectionIndex: 1, paraIndex: 1 }]);
+		expect(equations.get(3)).toHaveLength(1);
+		expect(equations.size).toBe(2);
 	});
 });
 
