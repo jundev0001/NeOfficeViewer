@@ -488,6 +488,21 @@ describe("PowerPoint Viewer Suite (.pptx / .pptm)", () => {
 		vi.restoreAllMocks();
 	});
 
+	it.each(["#slide=1", "#slide=1-2"])("fits auto-height embeds by width for %s", async (subpath) => {
+		const deckBytes = buildSyntheticPptx([{ title: "First" }, { title: "Second" }]);
+		vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(500);
+		vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(100);
+		const session = await pptFormatAdapter.renderEmbed({
+			...makePptContext(hostEl, deckBytes),
+			target: parseEmbedSubpath(subpath),
+		});
+		const frame = hostEl.querySelector<HTMLElement>(".ne-ppt-slide-frame")!;
+		const deckWidth = parseFloat(frame.style.getPropertyValue("--ne-ppt-width"));
+		const scale = Number(frame.style.getPropertyValue("--ne-ppt-effective-scale"));
+		expect(scale).toBeCloseTo(Math.min(1, 480 / deckWidth), 4);
+		session.destroy();
+	});
+
 	it("Issue #76 regression: renders BOTH normal text AND <a14:m><m:oMath> equations from mc:AlternateContent Choice and exposes clickable LaTeX copy chips", async () => {
 		const deckBytes = buildSyntheticPptx([
 			{

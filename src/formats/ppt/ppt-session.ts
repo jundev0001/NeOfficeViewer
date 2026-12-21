@@ -870,7 +870,7 @@ export class PptRenderSession implements FormatRenderSession {
 		const availH = Math.max(0, this.slideViewportEl.clientHeight - 20);
 		const deckW = Math.max(1, this.deck.width);
 		const deckH = Math.max(1, this.deck.height);
-		if (availW > 0 && availH > 0) {
+		if (!this.isEmbedSingle && !this.isEmbedRange && availW > 0 && availH > 0) {
 			this.fitScale = Math.min(1, availW / deckW, availH / deckH);
 		} else if (availW > 0) {
 			this.fitScale = Math.min(1, availW / deckW);
