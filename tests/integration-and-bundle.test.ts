@@ -37,6 +37,7 @@ import {
 } from "../src/embeds";
 import { ensureRhwpInitialized, setRhwpWasmBytesForTest } from "../src/formats/hwp";
 import NeOfficeViewerPlugin, { NeOfficeFileView } from "../src/main";
+import { AdapterRegistry } from "../src/registry/adapter-registry";
 import { VaultOfficeIndexer, VaultSearchModal } from "../src/search";
 import { DEFAULT_SETTINGS } from "../src/settings";
 import { NeOfficeCacheStore } from "../src/storage/indexeddb-cache";
@@ -451,6 +452,7 @@ function createMockVaultHarness(): MockVaultHarness {
 				folders.add(folderPath);
 				return Promise.resolve();
 			}),
+			read: (file: TFile) => Promise.resolve(files.get(file.path)?.text ?? ""),
 			create: createMock,
 			readBinary: readBinaryMock,
 			on: vi.fn(() => ({})),
@@ -545,6 +547,80 @@ class ControllableIntersectionObserver implements IntersectionObserver {
 		}
 	}
 }
+
+describe("Review regressions", () => {
+	it.each(["null", "throw", "read"])("removes stale index content after %s failure", async (failure) => {
+		const harness = createMockVaultHarness();
+		const file = harness.addBinaryFile("report.docx", new Uint8Array([1]));
+		const cache = new NeOfficeCacheStore({ vaultId: `stale-${failure}`, forceMemory: true });
+		const registry = new AdapterRegistry();
+		const extractIndexData = vi.fn().mockResolvedValue({
+			path: file.path, mtime: file.stat.mtime, size: file.stat.size,
+			family: "word", title: "Old content", sections: [],
+		});
+		registry.registerFormatAdapter({
+			id: "test", family: "word", extensions: ["docx"],
+			render: () => Promise.reject(new Error("unused")), extractIndexData,
+		});
+		const indexer = new VaultOfficeIndexer({ app: harness.app, cache, registry, settings: DEFAULT_SETTINGS });
+		await indexer.syncVaultIndex({ yieldBetweenFiles: false });
+		expect(await cache.listIndexRecords()).toHaveLength(1);
+		file.stat.mtime += 1;
+		if (failure === "null") extractIndexData.mockResolvedValue(null);
+		else if (failure === "throw") extractIndexData.mockRejectedValue(new PasswordRequiredError("docx"));
+		else harness.readBinaryMock.mockRejectedValue(new Error("unreadable"));
+		const summary = await indexer.syncVaultIndex({ yieldBetweenFiles: false });
+		expect(summary.skippedFailedCount).toBe(1);
+		expect(summary.removedCount).toBe(1);
+		expect(await cache.listIndexRecords()).toEqual([]);
+		await indexer.syncVaultIndex({ yieldBetweenFiles: false });
+		expect(await cache.listIndexRecords()).toEqual([]);
+		// Even a forced attempt at an unchanged cached record must remove it on failure.
+		await cache.putIndexRecord({ path: file.path, mtime: file.stat.mtime, size: file.stat.size,
+			family: "word", title: "Old content", sections: [] });
+		await indexer.syncVaultIndex({ forceReindex: true, yieldBetweenFiles: false });
+		expect(await cache.listIndexRecords()).toEqual([]);
+		indexer.dispose();
+		cache.close();
+	});
+
+	it("keeps companions separate across folders, formats and unrelated notes", async () => {
+		const harness = createMockVaultHarness();
+		const unrelated = harness.addTextFile("Companions/report.md", "Personal notes");
+		const host = { app: harness.app, registry: new AdapterRegistry(),
+			settings: { ...DEFAULT_SETTINGS, companionNoteFolder: "Companions" } };
+		const toMarkdown = vi.fn().mockResolvedValue("Extracted text");
+		const activeSession = { getOutline: () => [], toMarkdown } as unknown as FormatRenderSession;
+		const sources = ["Clients/A/report.docx", "Clients/B/report.docx", "Clients/B/report.xlsx"];
+		for (const [idx, source] of sources.entries()) {
+			const file = harness.addBinaryFile(source, new Uint8Array([1]));
+			const created = await createOrOpenCompanionNote(host, file, { activeSession });
+			expect(created?.status).toBe("created");
+			expect(created?.path).toBe(`Companions/report (${idx + 1}).md`);
+			const entry = harness.files.get(created!.path)!;
+			entry.text += "\nUser edits";
+			toMarkdown.mockClear();
+			const opened = await createOrOpenCompanionNote(host, file, { activeSession });
+			expect(opened?.status).toBe("opened");
+			expect(opened?.path).toBe(created?.path);
+			expect(toMarkdown).not.toHaveBeenCalled();
+			expect(entry.text).toContain("User edits");
+		}
+		expect(harness.files.get(unrelated.path)?.text).toBe("Personal notes");
+		expect(harness.createMock).toHaveBeenCalledTimes(3);
+	});
+
+	it.each(["`", "``"])("ignores multiline %s code spans and resumes after their end", (ticks) => {
+		const markdown = [
+			`Before ${ticks}literal`, "![[hidden.docx]]", "a ``` longer run",
+			`end${ticks} ![[visible.docx]]`, "![[after.docx]]",
+		].join("\n");
+		const spans = findOfficeEmbedSpansInMarkdown(markdown);
+		expect(spans.map((span) => span.parsed.linkpath)).toEqual(["visible.docx", "after.docx"]);
+		expect(spans[0]?.from).toBe(markdown.indexOf("![[visible.docx]]"));
+		expect(findOfficeEmbedSpansInMarkdown("Unmatched `\n![[visible.docx]]")).toHaveLength(1);
+	});
+});
 
 describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Compliance", () => {
 	let docxBytes: Uint8Array;

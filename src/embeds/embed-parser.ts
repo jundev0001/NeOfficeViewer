@@ -135,6 +135,7 @@ export function findOfficeEmbedSpansInMarkdown(docText: string): OfficeEmbedSpan
 	let offset = 0;
 	let activeFenceChar: "`" | "~" | null = null;
 	let activeFenceLen = 0;
+	let codeSpanEnd = 0;
 
 	for (let lineIdx = 0; lineIdx < lines.length; lineIdx += 1) {
 		const rawLine = lines[lineIdx] ?? "";
@@ -143,7 +144,7 @@ export function findOfficeEmbedSpansInMarkdown(docText: string): OfficeEmbedSpan
 		const lineTo = offset + line.length;
 		offset += rawLine.length + 1;
 
-		const fenceMatch = FENCE_OPEN_PATTERN.exec(line);
+		const fenceMatch = lineFrom >= codeSpanEnd ? FENCE_OPEN_PATTERN.exec(line) : null;
 		if (activeFenceChar !== null) {
 			if (fenceMatch) {
 				const token = fenceMatch[1] ?? "";
@@ -173,23 +174,26 @@ export function findOfficeEmbedSpansInMarkdown(docText: string): OfficeEmbedSpan
 			}
 		}
 
-		if (!line.includes("![[")) {
-			continue;
-		}
-
 		let pos = 0;
 		while (pos < line.length) {
-			// Skip inline code spans (`...`, ``...``, etc.)
+			if (lineFrom + pos < codeSpanEnd) {
+				pos = Math.min(line.length, codeSpanEnd - lineFrom);
+				continue;
+			}
+			// Code spans may cross lines; only an equal-length backtick run closes them.
 			if (line[pos] === "`") {
 				let tickCount = 0;
 				while (pos + tickCount < line.length && line[pos + tickCount] === "`") {
 					tickCount += 1;
 				}
-				const closingMarker = "`".repeat(tickCount);
-				const closeIdx = line.indexOf(closingMarker, pos + tickCount);
-				if (closeIdx >= 0) {
-					pos = closeIdx + tickCount;
-					continue;
+				const runs = /`+/g;
+				runs.lastIndex = lineFrom + pos + tickCount;
+				let closing: RegExpExecArray | null;
+				while ((closing = runs.exec(docText)) !== null) {
+					if (closing[0].length === tickCount) {
+						codeSpanEnd = closing.index + tickCount;
+						break;
+					}
 				}
 				pos += tickCount;
 				continue;

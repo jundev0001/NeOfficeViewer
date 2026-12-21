@@ -207,10 +207,14 @@ export class VaultOfficeIndexer {
 						this.skippedSignatures.delete(file.path);
 						indexedCount += 1;
 					} else {
+						await this.host.cache.deleteIndexRecord(file.path);
+						if (existingByPath.has(file.path)) removedCount += 1;
 						this.skippedSignatures.set(file.path, fileSignature(mtime, size));
 						skippedFailedCount += 1;
 					}
 				} catch (error) {
+					await this.host.cache.deleteIndexRecord(file.path);
+					if (existingByPath.has(file.path)) removedCount += 1;
 					// Cleanly skip password-protected, corrupted, or unreadable files during indexing.
 					if (error instanceof PasswordRequiredError || error instanceof Error) {
 						this.skippedSignatures.set(file.path, fileSignature(mtime, size));

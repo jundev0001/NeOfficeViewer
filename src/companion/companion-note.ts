@@ -238,15 +238,25 @@ export async function createOrOpenCompanionNote(
 	}
 ): Promise<CompanionNoteResult | null> {
 	try {
-		const { folder, path } = resolveCompanionNotePath(
+		const { folder, path: preferredPath } = resolveCompanionNotePath(
 			file,
 			host.settings.companionNoteFolder
 		);
-		const existing = host.app.vault.getAbstractFileByPath(path);
-		if (isVaultFile(existing)) {
-			new Notice(t("toast.companionNoteOpened", { path: existing.path }));
-			await host.app.workspace.getLeaf(options?.openInNewLeaf ?? true).openFile(existing);
-			return { status: "opened", file: existing, path: existing.path };
+		let path = preferredPath;
+		const sourceLine = `source: "${escapeYamlDoubleQuoted(formatLocationLink(file.path, { kind: "none" }))}"`;
+		for (let suffix = 1; ; suffix += 1) {
+			const existing = host.app.vault.getAbstractFileByPath(path);
+			if (!existing) break;
+			if (isVaultFile(existing)) {
+				const content = await host.app.vault.read(existing);
+				const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content)?.[1];
+				if (frontmatter?.split(/\r?\n/).some((line) => line === sourceLine)) {
+					new Notice(t("toast.companionNoteOpened", { path: existing.path }));
+					await host.app.workspace.getLeaf(options?.openInNewLeaf ?? true).openFile(existing);
+					return { status: "opened", file: existing, path: existing.path };
+				}
+			}
+			path = `${preferredPath.slice(0, -3)} (${suffix}).md`;
 		}
 
 		const extracted = await extractDocumentForCompanion(host, file, options?.activeSession);
