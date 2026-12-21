@@ -137,6 +137,10 @@ function sliceHeadingSectionInPlace(
 		return false;
 	}
 
+	const articles = Array.from(
+		contentEl.querySelectorAll<HTMLElement>("section.ne-docx > article, section.docx > article")
+	);
+	let articleIndex = articles.indexOf(parent);
 	const collected: Node[] = [];
 	let cursor: ChildNode | null = matchedAnchor;
 	let first = true;
@@ -159,6 +163,10 @@ function sliceHeadingSectionInPlace(
 		collected.push(cursor);
 		first = false;
 		cursor = cursor.nextSibling;
+		while (!cursor && articleIndex >= 0 && articleIndex + 1 < articles.length) {
+			articleIndex += 1;
+			cursor = articles[articleIndex]?.firstChild ?? null;
+		}
 	}
 
 	const doc = contentEl.ownerDocument;

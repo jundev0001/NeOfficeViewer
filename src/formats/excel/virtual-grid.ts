@@ -21,6 +21,7 @@ export interface VirtualGridCallbacks {
 interface MergeLookup {
 	originByKey: Map<string, CellRange>;
 	coveredByOrigin: Map<string, CellRange>;
+	largeMerges: CellRange[];
 }
 
 function cellKey(r: number, c: number): string {
@@ -30,6 +31,7 @@ function cellKey(r: number, c: number): string {
 function buildMergeLookup(merges: readonly CellRange[]): MergeLookup {
 	const originByKey = new Map<string, CellRange>();
 	const coveredByOrigin = new Map<string, CellRange>();
+	const largeMerges: CellRange[] = [];
 
 	for (const raw of merges) {
 		const m = normalizeRange(raw);
@@ -37,6 +39,7 @@ function buildMergeLookup(merges: readonly CellRange[]): MergeLookup {
 		// Guard against absurdly huge merges locking up lookup construction
 		const cellSpan = (m.e.r - m.s.r + 1) * (m.e.c - m.s.c + 1);
 		if (cellSpan > 50_000) {
+			largeMerges.push(m);
 			continue;
 		}
 		for (let r = m.s.r; r <= m.e.r; r += 1) {
@@ -49,7 +52,7 @@ function buildMergeLookup(merges: readonly CellRange[]): MergeLookup {
 		}
 	}
 
-	return { originByKey, coveredByOrigin };
+	return { originByKey, coveredByOrigin, largeMerges };
 }
 
 function clearElement(el: HTMLElement): void {
@@ -81,6 +84,7 @@ export class VirtualExcelGrid {
 	private sheet: ParsedSheetModel;
 	private merges: MergeLookup;
 	private anchor: CellCoord = { r: 0, c: 0 };
+	private endpoint: CellCoord = { r: 0, c: 0 };
 	private selection: CellRange = { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
 	private highlightedCell: CellCoord | null = null;
 	private isPointerSelecting = false;
@@ -195,16 +199,15 @@ export class VirtualExcelGrid {
 				return;
 			}
 			evt.preventDefault();
-			const base = evt.shiftKey ? this.selection.e : this.anchor;
+			const base = evt.shiftKey ? this.endpoint : this.anchor;
 			const nextR = Math.max(0, Math.min(this.sheet.rowCount - 1, base.r + dr));
 			const nextC = Math.max(0, Math.min(this.sheet.colCount - 1, base.c + dc));
 
-			if (evt.shiftKey) {
-				this.selection = normalizeRange({ s: this.anchor, e: { r: nextR, c: nextC } });
-			} else {
-				this.anchor = { r: nextR, c: nextC };
-				this.selection = { s: this.anchor, e: this.anchor };
+			this.endpoint = { r: nextR, c: nextC };
+			if (!evt.shiftKey) {
+				this.anchor = this.endpoint;
 			}
+			this.selection = normalizeRange({ s: this.anchor, e: this.endpoint });
 			this.scrollCellIntoView(nextR, nextC);
 			this.renderWindow();
 			this.callbacks.onSelectionChange(this.anchor, this.selection);
@@ -240,6 +243,7 @@ export class VirtualExcelGrid {
 		this.sheet = sheet;
 		this.merges = buildMergeLookup(sheet.merges);
 		this.anchor = { r: 0, c: 0 };
+		this.endpoint = this.anchor;
 		this.selection = { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
 		this.highlightedCell = null;
 		this.scrollViewportEl.scrollTop = 0;
@@ -269,6 +273,7 @@ export class VirtualExcelGrid {
 			},
 		};
 		this.anchor = { ...clamped.s };
+		this.endpoint = { ...clamped.e };
 		this.selection = clamped;
 		if (scrollIntoView) {
 			this.scrollCellIntoView(clamped.s.r, clamped.s.c);
@@ -381,13 +386,12 @@ export class VirtualExcelGrid {
 			if (evt.button !== 0) {
 				return;
 			}
-			if (evt.shiftKey) {
-				this.selection = normalizeRange({ s: this.anchor, e: { r, c } });
-			} else {
-				this.anchor = { r, c };
-				this.selection = { s: { r, c }, e: { r, c } };
+			this.endpoint = { r, c };
+			if (!evt.shiftKey) {
+				this.anchor = this.endpoint;
 				this.isPointerSelecting = true;
 			}
+			this.selection = normalizeRange({ s: this.anchor, e: this.endpoint });
 			this.renderWindow();
 			this.callbacks.onSelectionChange(this.anchor, this.selection);
 		});
@@ -396,7 +400,8 @@ export class VirtualExcelGrid {
 			if (!this.isPointerSelecting) {
 				return;
 			}
-			this.selection = normalizeRange({ s: this.anchor, e: { r, c } });
+			this.endpoint = { r, c };
+			this.selection = normalizeRange({ s: this.anchor, e: this.endpoint });
 			this.renderWindow();
 			this.callbacks.onSelectionChange(this.anchor, this.selection);
 		});
@@ -419,26 +424,37 @@ export class VirtualExcelGrid {
 			return;
 		}
 		const fragment = doc.createDocumentFragment();
+		const renderedMerges = new Set<CellRange>();
+		const largeMerges = this.merges.largeMerges.filter(
+			(m) => m.s.r <= rowEnd && m.e.r >= rowStart && m.s.c <= colEnd && m.e.c >= colStart
+		);
 
 		for (let r = rowStart; r <= rowEnd; r += 1) {
 			const rowH = this.sheet.rowHeights[r] ?? 0;
 			if (rowH <= 0) {
 				continue;
 			}
-			const y = (this.sheet.rowOffsets[r] ?? 0) + offsetY;
-
 			for (let c = colStart; c <= colEnd; c += 1) {
 				const colW = this.sheet.colWidths[c] ?? 0;
 				if (colW <= 0) {
 					continue;
 				}
 				const key = cellKey(r, c);
-				if (this.merges.coveredByOrigin.has(key)) {
-					continue;
+				const merge =
+					this.merges.originByKey.get(key) ??
+					this.merges.coveredByOrigin.get(key) ??
+					largeMerges.find((m) => r >= m.s.r && r <= m.e.r && c >= m.s.c && c <= m.e.c);
+				if (merge) {
+					if (renderedMerges.has(merge)) {
+						continue;
+					}
+					renderedMerges.add(merge);
 				}
 
-				const merge = this.merges.originByKey.get(key);
-				const x = (this.sheet.colOffsets[c] ?? 0) + offsetX;
+				const originR = merge?.s.r ?? r;
+				const originC = merge?.s.c ?? c;
+				const x = (this.sheet.colOffsets[originC] ?? 0) + offsetX;
+				const y = (this.sheet.rowOffsets[originR] ?? 0) + offsetY;
 				let w = colW;
 				let h = rowH;
 				if (merge) {
@@ -453,7 +469,7 @@ export class VirtualExcelGrid {
 				}
 
 				fragment.appendChild(
-					this.createCellElement(doc, r, c, x, y, w, h, Boolean(merge))
+					this.createCellElement(doc, originR, originC, x, y, w, h, Boolean(merge))
 				);
 			}
 		}

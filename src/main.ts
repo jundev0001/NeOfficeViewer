@@ -25,6 +25,9 @@ import {
 	type ViewerThemeMode,
 	type WordLayoutMode,
 } from "./contracts/types";
+import { excelFormatAdapter } from "./formats/excel";
+import { pptFormatAdapter } from "./formats/ppt";
+import { wordFormatAdapter } from "./formats/word";
 import { t } from "./i18n";
 import { AdapterRegistry } from "./registry/adapter-registry";
 import {
@@ -673,6 +676,10 @@ export default class NeOfficeViewerPlugin extends Plugin implements NeOfficeSett
 
 	override async onload(): Promise<void> {
 		await this.loadSettings();
+
+		this.registerFormatAdapter(wordFormatAdapter);
+		this.registerFormatAdapter(pptFormatAdapter);
+		this.registerFormatAdapter(excelFormatAdapter);
 
 		this.cache = new NeOfficeCacheStore({
 			vaultId: getVaultCacheId(this.app),
