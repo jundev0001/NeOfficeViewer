@@ -689,10 +689,34 @@ export function wrapScriptBase(base: string): string {
 	if (/^(?:[A-Za-z0-9]+|\\[A-Za-z]+)$/.test(trimmed)) {
 		return trimmed;
 	}
-	if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+	if (isSingleLatexGroup(trimmed)) {
 		return trimmed;
 	}
 	return `{${trimmed}}`;
+}
+
+function isSingleLatexGroup(latex: string): boolean {
+	if (!latex.startsWith("{")) {
+		return false;
+	}
+	let depth = 0;
+	for (let i = 0; i < latex.length; i++) {
+		switch (latex[i]) {
+			case "\\":
+				i++;
+				break;
+			case "{":
+				depth++;
+				break;
+			case "}":
+				depth--;
+				if (depth === 0) {
+					return i === latex.length - 1;
+				}
+				break;
+		}
+	}
+	return false;
 }
 
 /**

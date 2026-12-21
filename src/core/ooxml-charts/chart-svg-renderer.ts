@@ -1384,38 +1384,10 @@ function renderHorizontalBarChart(
 		plot.grouping === "stacked" || plot.grouping === "percentStacked";
 	const isPercent = plot.grouping === "percentStacked";
 
-	let minVal = 0;
-	let maxVal = 0;
-	if (isPercent) {
-		minVal = 0;
-		maxVal = 1;
-	} else if (isStacked) {
-		for (let c = 0; c < catCount; c += 1) {
-			let posSum = 0;
-			let negSum = 0;
-			for (const ser of plot.series) {
-				const v = ser.values[c] ?? 0;
-				if (v >= 0) {
-					posSum += v;
-				} else {
-					negSum += v;
-				}
-			}
-			maxVal = Math.max(maxVal, posSum);
-			minVal = Math.min(minVal, negSum);
-		}
-	} else {
-		for (const ser of plot.series) {
-			for (const v of ser.values) {
-				maxVal = Math.max(maxVal, v);
-				minVal = Math.min(minVal, v);
-			}
-		}
-	}
-
+	const extent = computePlotYExtent(plot, catCount);
 	const scale = isPercent
-		? { min: 0, max: 1, ticks: [0, 0.25, 0.5, 0.75, 1] }
-		: computeNiceScale(minVal, maxVal, 5);
+		? percentScale(extent.min, extent.max)
+		: computeNiceScale(extent.min, extent.max, 5);
 	const mapX = (val: number): number =>
 		rect.x + ((val - scale.min) / Math.max(1e-9, scale.max - scale.min)) * rect.w;
 	const zeroX = mapX(0);
@@ -1494,7 +1466,7 @@ function renderHorizontalBarChart(
 
 			for (const ser of plot.series) {
 				const raw = ser.values[c] ?? 0;
-				const v = isPercent ? Math.abs(raw) / catTotal : raw;
+				const v = isPercent ? raw / catTotal : raw;
 				const start = v >= 0 ? posAcc : negAcc + v;
 				const end = v >= 0 ? posAcc + v : negAcc;
 				if (v >= 0) {
@@ -1784,9 +1756,16 @@ function renderExtendedSpecialChart(
 	renderHorizontalBarChart(doc, svg, { ...plot, type: "bar", grouping: "clustered" }, categories, rect);
 }
 
+function percentScale(min: number, max: number): AxisScale {
+	const ticks = Array.from({ length: Math.round((max - min) * 4) + 1 }, (_, i) => min + i / 4);
+	return { min, max, ticks };
+}
+
 function computePlotYExtent(plot: ParsedChartPlot, catCount: number): { min: number; max: number } {
 	if (plot.grouping === "percentStacked") {
-		return { min: 0, max: 1 };
+		const hasNegative = plot.series.some((ser) => ser.values.some((value) => value < 0));
+		const hasPositive = plot.series.some((ser) => ser.values.some((value) => value > 0));
+		return { min: hasNegative ? -1 : 0, max: hasNegative && !hasPositive ? 0 : 1 };
 	}
 	if (plot.grouping === "stacked") {
 		let min = 0;
@@ -1870,9 +1849,10 @@ function renderCartesianComboPlots(
 		{ min: 0, max: 0 }
 	);
 	const primaryScale = primaryPercent
-		? { min: 0, max: 1, ticks: [0, 0.25, 0.5, 0.75, 1] }
+		? percentScale(primaryExtent.min, primaryExtent.max)
 		: computeNiceScale(primaryExtent.min, primaryExtent.max, 5);
 
+	const secondaryPercent = secondaryPlots.every((p) => p.grouping === "percentStacked");
 	const secondaryScale =
 		secondaryPlots.length > 0
 			? (() => {
@@ -1883,7 +1863,7 @@ function renderCartesianComboPlots(
 						},
 						{ min: 0, max: 0 }
 					);
-					return computeNiceScale(ext.min, ext.max, 5);
+					return secondaryPercent ? percentScale(ext.min, ext.max) : computeNiceScale(ext.min, ext.max, 5);
 				})()
 			: null;
 
@@ -1941,7 +1921,7 @@ function renderCartesianComboPlots(
 						"font-size": 10,
 						"font-family": FONT_FAMILY,
 					},
-					formatAxisTick(tick)
+					formatAxisTick(tick, secondaryPercent)
 				)
 			);
 		}
@@ -2023,7 +2003,7 @@ function renderCartesianComboPlots(
 
 					for (const ser of plot.series) {
 						const raw = ser.values[c] ?? 0;
-						const v = isPercent ? Math.abs(raw) / catTotal : raw;
+						const v = isPercent ? raw / catTotal : raw;
 						const yStart = v >= 0 ? posAcc : negAcc + v;
 						const yEnd = v >= 0 ? posAcc + v : negAcc;
 						if (v >= 0) {
@@ -2087,6 +2067,7 @@ function renderCartesianComboPlots(
 			});
 
 			const prevTop = Array<number>(catCount).fill(0);
+			const prevNegativeTop = Array<number>(catCount).fill(0);
 
 			for (const ser of plot.series) {
 				const topPts: Array<{ x: number; y: number; raw: number; cat: string }> = [];
@@ -2097,11 +2078,12 @@ function renderCartesianComboPlots(
 					const catTotal = isPercent
 						? plot.series.reduce((acc, s) => acc + Math.abs(s.values[c] ?? 0), 0) || 1
 						: 1;
-					const v = isPercent ? Math.abs(raw) / catTotal : raw;
-					const baseVal = isStacked ? (prevTop[c] ?? 0) : 0;
+					const v = isPercent ? raw / catTotal : raw;
+					const stack = isPercent && v < 0 ? prevNegativeTop : prevTop;
+					const baseVal = isStacked ? (stack[c] ?? 0) : 0;
 					const topVal = baseVal + v;
 					if (isStacked) {
-						prevTop[c] = topVal;
+						stack[c] = topVal;
 					}
 					const x = rect.x + c * slotW + slotW / 2;
 					topPts.push({ x, y: mapY(topVal), raw, cat: categories[c] ?? `${c + 1}` });

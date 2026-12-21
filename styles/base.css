@@ -235,13 +235,14 @@
 }
 
 .ne-office-stage {
-	width: 100%;
+	width: calc(100% * var(--ne-office-zoom, 1));
 	display: flex;
 	flex-direction: column;
 	align-items: center;
 	gap: 16px;
-	transform: scale(var(--ne-office-zoom, 1));
-	transform-origin: top center;
+	align-self: start;
+	margin-inline: auto;
+	zoom: var(--ne-office-zoom, 1);
 }
 
 /* --------------------------------------------------------------------------

@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import type { TFile, WorkspaceLeaf } from "obsidian";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	ALL_SUPPORTED_EXTENSIONS,
 	CorruptedDocumentError,
@@ -22,6 +23,7 @@ import {
 	type OfficeFormatFamily,
 } from "../src/contracts/types";
 import { resolveLocale, t, TRANSLATIONS, type TranslationKey } from "../src/i18n";
+import { NeOfficeFileView, type default as NeOfficeViewerPlugin } from "../src/main";
 import { AdapterRegistry } from "../src/registry/adapter-registry";
 import {
 	DEFAULT_SETTINGS,
@@ -30,7 +32,59 @@ import {
 	sanitizeCompanionNoteFolder,
 } from "../src/settings";
 import { buildParsedCacheKey, NeOfficeCacheStore } from "../src/storage/indexeddb-cache";
+import * as passwordModal from "../src/ui/password-modal";
 import { __setMockApiVersion, __setMockLanguage } from "./mocks/obsidian";
+
+it("shows the normal document error and default-app action when password retry fails", async () => {
+	const makeElement = (tag: string) => {
+		const el = document.createElement(tag);
+		const createEl = (childTag: string, options: { cls?: string; text?: string }) => {
+			const child = makeElement(childTag);
+			child.className = options.cls ?? "";
+			child.textContent = options.text ?? "";
+			el.appendChild(child);
+			return child;
+		};
+		return Object.assign(el, {
+			empty: () => el.replaceChildren(),
+			createEl,
+			createDiv: (options: { cls?: string }) => createEl("div", options),
+		});
+	};
+	const stage = makeElement("div");
+	const registry = new AdapterRegistry();
+	const render = vi.fn()
+		.mockRejectedValueOnce(new PasswordRequiredError("docx", "missing"))
+		.mockRejectedValueOnce(new CorruptedDocumentError("Damaged document", "docx"));
+	registry.registerFormatAdapter({ id: "word", family: "word", extensions: ["docx"], render });
+	const file = { name: "locked.docx", path: "locked.docx", extension: "docx" } as TFile;
+	const prompt = vi.spyOn(passwordModal, "promptForDocumentPassword").mockResolvedValue(null);
+	vi.stubGlobal("activeDocument", document);
+	try {
+		const view = new NeOfficeFileView({} as WorkspaceLeaf, {
+			registry,
+			settings: DEFAULT_SETTINGS,
+		} as NeOfficeViewerPlugin);
+		Object.assign(view, {
+			stageEl: stage,
+			file,
+			app: { vault: { readBinary: () => Promise.resolve(new ArrayBuffer(0)) } },
+		});
+		await view.onLoadFile(file);
+		const retry = stage.querySelector("button.mod-cta");
+		expect(retry?.textContent).toBe(t("view.retryUnlock"));
+		retry?.dispatchEvent(new MouseEvent("click"));
+		await vi.waitFor(() => {
+			expect(stage.querySelector("h3")?.textContent).toBe(t("view.errorCorruptedTitle"));
+		});
+		expect(render).toHaveBeenCalledTimes(2);
+		expect(stage.querySelector("p")?.textContent).toBe("Damaged document");
+		expect(stage.querySelector("button")?.textContent).toBe(t("toolbar.openInDefaultApp"));
+	} finally {
+		prompt.mockRestore();
+		vi.unstubAllGlobals();
+	}
+});
 
 describe("Format classification across all 22 extensions", () => {
 	const expectedByFamily: Record<OfficeFormatFamily, readonly OfficeExtension[]> = {

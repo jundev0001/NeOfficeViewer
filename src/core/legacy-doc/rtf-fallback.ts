@@ -45,6 +45,9 @@ const IGNORABLE_RTF_DESTINATIONS = new Set<string>([
 ]);
 
 interface RtfState {
+	alignment?: LegacyDocAlignment;
+	headingLevel?: number;
+	inTable: boolean;
 	bold: boolean;
 	italic: boolean;
 	underline: boolean;
@@ -57,6 +60,7 @@ interface RtfState {
 
 function createDefaultRtfState(): RtfState {
 	return {
+		inTable: false,
 		bold: false,
 		italic: false,
 		underline: false,
@@ -185,15 +189,12 @@ export function parseRtfBlocks(bytes: Uint8Array): LegacyDocBlock[] {
 	const src = decodeCompressedWordBytes(bytes);
 	const len = src.length;
 
-	const stack: RtfState[] = [createDefaultRtfState()];
+	const stack: RtfState[] = [];
 	let state: RtfState = createDefaultRtfState();
 	let codepage = 1252;
 
 	const blocks: LegacyDocBlock[] = [];
 	let currentRuns: LegacyDocRun[] = [];
-	let currentAlignment: LegacyDocAlignment | undefined;
-	let currentHeadingLevel: number | undefined;
-	let inTable = false;
 
 	let pendingTableRows: LegacyDocTableRow[] = [];
 	let currentRowCells: LegacyDocTableCell[] = [];
@@ -225,10 +226,10 @@ export function parseRtfBlocks(bytes: Uint8Array): LegacyDocBlock[] {
 			return;
 		}
 
-		if (inTable) {
+		if (state.inTable) {
 			currentCellParagraphs.push({
 				kind: "paragraph",
-				alignment: currentAlignment,
+				alignment: state.alignment,
 				runs: currentRuns,
 			});
 			currentRuns = [];
@@ -236,18 +237,18 @@ export function parseRtfBlocks(bytes: Uint8Array): LegacyDocBlock[] {
 		}
 
 		flushTableIfOpen();
-		if (currentHeadingLevel && currentHeadingLevel >= 1 && currentHeadingLevel <= 6) {
+		if (state.headingLevel && state.headingLevel >= 1 && state.headingLevel <= 6) {
 			blocks.push({
 				kind: "heading",
 				id: "",
-				level: currentHeadingLevel as 1 | 2 | 3 | 4 | 5 | 6,
-				alignment: currentAlignment,
+				level: state.headingLevel as 1 | 2 | 3 | 4 | 5 | 6,
+				alignment: state.alignment,
 				runs: currentRuns,
 			});
 		} else {
 			blocks.push({
 				kind: "paragraph",
-				alignment: currentAlignment,
+				alignment: state.alignment,
 				runs: currentRuns,
 			});
 		}
@@ -258,7 +259,7 @@ export function parseRtfBlocks(bytes: Uint8Array): LegacyDocBlock[] {
 		if (currentRuns.some((r) => r.text.length > 0)) {
 			currentCellParagraphs.push({
 				kind: "paragraph",
-				alignment: currentAlignment,
+				alignment: state.alignment,
 				runs: currentRuns,
 			});
 			currentRuns = [];
@@ -283,6 +284,14 @@ export function parseRtfBlocks(bytes: Uint8Array): LegacyDocBlock[] {
 		}
 	};
 
+	const finishDocument = (): void => {
+		if (currentRowCells.length > 0 || currentCellParagraphs.length > 0) {
+			finishRow();
+		}
+		pushParagraphBlock();
+		flushTableIfOpen();
+	};
+
 	let i = 0;
 	let skipCharsAfterUnicode = 0;
 
@@ -298,6 +307,10 @@ export function parseRtfBlocks(bytes: Uint8Array): LegacyDocBlock[] {
 
 		if (ch === "}") {
 			flushHexBytes();
+			// The root group can end with a paragraph that has no explicit \par.
+			if (stack.length === 1) {
+				finishDocument();
+			}
 			const popped = stack.pop();
 			state = popped ?? createDefaultRtfState();
 			i += 1;
@@ -442,9 +455,9 @@ export function parseRtfBlocks(bytes: Uint8Array): LegacyDocBlock[] {
 						blocks.push({ kind: "page-break" });
 						break;
 					case "pard":
-						currentAlignment = undefined;
-						currentHeadingLevel = undefined;
-						inTable = false;
+						state.alignment = undefined;
+						state.headingLevel = undefined;
+						state.inTable = false;
 						break;
 					case "plain":
 						state.bold = false;
@@ -484,34 +497,34 @@ export function parseRtfBlocks(bytes: Uint8Array): LegacyDocBlock[] {
 						}
 						break;
 					case "qc":
-						currentAlignment = "center";
+						state.alignment = "center";
 						break;
 					case "qr":
-						currentAlignment = "right";
+						state.alignment = "right";
 						break;
 					case "qj":
-						currentAlignment = "justify";
+						state.alignment = "justify";
 						break;
 					case "ql":
-						currentAlignment = "left";
+						state.alignment = "left";
 						break;
 					case "s":
 						if (param !== undefined && param >= 1 && param <= 6) {
-							currentHeadingLevel = param;
+							state.headingLevel = param;
 						} else {
-							currentHeadingLevel = undefined;
+							state.headingLevel = undefined;
 						}
 						break;
 					case "trowd":
 					case "intbl":
-						inTable = true;
+						state.inTable = true;
 						break;
 					case "cell":
-						inTable = true;
+						state.inTable = true;
 						finishCell();
 						break;
 					case "row":
-						inTable = true;
+						state.inTable = true;
 						finishRow();
 						break;
 					default:
@@ -537,11 +550,7 @@ export function parseRtfBlocks(bytes: Uint8Array): LegacyDocBlock[] {
 	}
 
 	flushHexBytes();
-	if (currentRowCells.length > 0 || currentCellParagraphs.length > 0) {
-		finishRow();
-	}
-	pushParagraphBlock();
-	flushTableIfOpen();
+	finishDocument();
 
 	return blocks;
 }
