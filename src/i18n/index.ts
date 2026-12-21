@@ -31,9 +31,21 @@ const EN_STRINGS = {
 	"toast.markdownCopied": "Copied Markdown to clipboard.",
 	"toast.markdownUnavailable": "Markdown export is not available for this document.",
 	"toast.companionNoteCreated": "Created companion note: {path}",
+	"toast.companionNoteOpened": "Opened existing companion note: {path}",
 	"toast.companionNoteFailed": "Could not create companion note.",
 	"toast.openDefaultAppFailed": "Could not open file in default app.",
 	"toast.cacheCleared": "Cleared offline cache and search index.",
+
+	// Embeds (Reading View & Live Preview)
+	"embed.openAtLocation": "Open at location",
+	"embed.loading": "Loading preview...",
+	"embed.locked": "Password-protected document. Open to unlock.",
+	"embed.error": "Could not render preview.",
+	"embed.firstSheet": "First sheet",
+
+	// File explorer context menu
+	"menu.createCompanionNote": "Create companion Markdown note",
+	"menu.exportToMarkdown": "Export to Markdown",
 
 	// Password modal
 	"password.title": "Password required",
@@ -44,11 +56,14 @@ const EN_STRINGS = {
 	"password.cancel": "Cancel",
 
 	// Vault search modal
-	"vaultSearch.title": "Search Office documents",
+	"vaultSearch.title": "Search across Office and Hangul documents",
 	"vaultSearch.placeholder": "Search Word, PowerPoint, Excel, and Hangul files...",
-	"vaultSearch.empty": "Type keywords to search indexed Office documents.",
-	"vaultSearch.noResults": "No matching Office documents found.",
-	"vaultSearch.indexing": "Indexing Office documents in the background...",
+	"vaultSearch.empty": "Type keywords to search indexed Office and Hangul documents.",
+	"vaultSearch.noResults": "No matching Office or Hangul documents found.",
+	"vaultSearch.indexing": "Indexing documents in the background...",
+	"vaultSearch.indexingProgress": "Indexing documents ({done} / {total})...",
+	"vaultSearch.indexedCount": "{count} documents indexed",
+	"vaultSearch.reindex": "Re-index",
 
 	// Viewer states & errors
 	"view.loading": "Loading document...",
@@ -68,6 +83,9 @@ const EN_STRINGS = {
 	// Commands
 	"command.toggleSmartDark": "Toggle smart dark mode",
 	"command.clearCache": "Clear offline viewer cache",
+	"command.searchVault": "Search across Office and Hangul documents",
+	"command.createCompanionNote": "Create companion Markdown note",
+	"command.exportToMarkdown": "Export to Markdown",
 
 	// Settings headings & items (strictly sentence case)
 	"settings.sectionFormats": "File formats",
@@ -144,9 +162,21 @@ const KO_STRINGS: Record<TranslationKey, string> = {
 	"toast.markdownCopied": "마크다운을 클립보드에 복사했습니다.",
 	"toast.markdownUnavailable": "이 문서에서는 마크다운 내보내기를 지원하지 않습니다.",
 	"toast.companionNoteCreated": "컴패니언 노트를 생성했습니다: {path}",
+	"toast.companionNoteOpened": "기존 컴패니언 노트를 열었습니다: {path}",
 	"toast.companionNoteFailed": "컴패니언 노트를 생성하지 못했습니다.",
 	"toast.openDefaultAppFailed": "기본 앱으로 파일을 열지 못했습니다.",
 	"toast.cacheCleared": "오프라인 캐시와 검색 인덱스를 삭제했습니다.",
+
+	// Embeds (Reading View & Live Preview)
+	"embed.openAtLocation": "해당 위치로 열기",
+	"embed.loading": "미리보기 불러오는 중...",
+	"embed.locked": "암호로 보호된 문서입니다. 열어서 잠금을 해제하세요.",
+	"embed.error": "미리보기를 렌더링하지 못했습니다.",
+	"embed.firstSheet": "첫 번째 시트",
+
+	// File explorer context menu
+	"menu.createCompanionNote": "컴패니언 마크다운 노트 생성",
+	"menu.exportToMarkdown": "마크다운으로 내보내기",
 
 	// Password modal
 	"password.title": "비밀번호 필요",
@@ -157,11 +187,14 @@ const KO_STRINGS: Record<TranslationKey, string> = {
 	"password.cancel": "취소",
 
 	// Vault search modal
-	"vaultSearch.title": "오피스 문서 검색",
+	"vaultSearch.title": "오피스 및 한글 문서 전체 검색",
 	"vaultSearch.placeholder": "Word, PowerPoint, Excel, 한글 문서를 검색하세요...",
-	"vaultSearch.empty": "검색어를 입력하면 색인된 오피스 문서를 찾습니다.",
-	"vaultSearch.noResults": "일치하는 오피스 문서가 없습니다.",
-	"vaultSearch.indexing": "백그라운드에서 오피스 문서를 색인하는 중...",
+	"vaultSearch.empty": "검색어를 입력하면 색인된 오피스 및 한글 문서를 찾습니다.",
+	"vaultSearch.noResults": "일치하는 오피스 또는 한글 문서가 없습니다.",
+	"vaultSearch.indexing": "백그라운드에서 문서를 색인하는 중...",
+	"vaultSearch.indexingProgress": "문서 색인 중 ({done} / {total})...",
+	"vaultSearch.indexedCount": "{count}개 문서 색인됨",
+	"vaultSearch.reindex": "다시 색인",
 
 	// Viewer states & errors
 	"view.loading": "문서를 불러오는 중...",
@@ -181,6 +214,9 @@ const KO_STRINGS: Record<TranslationKey, string> = {
 	// Commands
 	"command.toggleSmartDark": "스마트 다크 모드 전환",
 	"command.clearCache": "오프라인 뷰어 캐시 삭제",
+	"command.searchVault": "오피스 및 한글 문서 전체 검색",
+	"command.createCompanionNote": "컴패니언 마크다운 노트 생성",
+	"command.exportToMarkdown": "마크다운으로 내보내기",
 
 	// Settings headings & items
 	"settings.sectionFormats": "지원 파일 형식",
