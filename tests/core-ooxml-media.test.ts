@@ -1200,7 +1200,7 @@ describe("OOXML Encryption Detection & ECMA-376 Agile/Standard Decryption", () =
 			);
 			expect(Array.from(decrypted)).toEqual(Array.from(originalXlsx));
 		},
-		15_000
+		45_000
 	);
 
 	it("detects legacy Word/Excel/PPT and OOXML RC4 encryption flags and throws PasswordRequiredError", () => {

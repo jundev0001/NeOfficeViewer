@@ -574,4 +574,101 @@ describe("Word Viewer Suite (.docx / .docm)", () => {
 			}
 		}
 	});
+
+	it("collects full #Heading embed content across a <w:br w:type=\"page\"/> page break until the next equal-or-higher heading", async () => {
+		const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+</Types>`;
+		const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>`;
+		const docRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`;
+		const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:styleId="Heading1">
+    <w:name w:val="heading 1"/>
+    <w:pPr><w:outlineLvl w:val="0"/></w:pPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="Heading2">
+    <w:name w:val="heading 2"/>
+    <w:pPr><w:outlineLvl w:val="1"/></w:pPr>
+  </w:style>
+</w:styles>`;
+		const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p>
+      <w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+      <w:r><w:t>Architecture</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:r><w:t>Page one architecture overview paragraph.</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:r><w:br w:type="page"/></w:r>
+    </w:p>
+    <w:p>
+      <w:r><w:t>Page two continuation after explicit page break.</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:pPr><w:pStyle w:val="Heading2"/></w:pPr>
+      <w:r><w:t>Storage Details</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:r><w:t>Subheading details on page two remain included.</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+      <w:r><w:t>Appendix</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:r><w:t>Appendix content must be excluded from Architecture embed.</w:t></w:r>
+    </w:p>
+    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>
+  </w:body>
+</w:document>`;
+
+		const multiPageDocx = zipSync(
+			{
+				"[Content_Types].xml": utf8Encoder.encode(contentTypesXml),
+				"_rels/.rels": utf8Encoder.encode(rootRelsXml),
+				"word/_rels/document.xml.rels": utf8Encoder.encode(docRelsXml),
+				"word/styles.xml": utf8Encoder.encode(stylesXml),
+				"word/document.xml": utf8Encoder.encode(documentXml),
+			},
+			{ level: 1 }
+		);
+
+		// Confirm full render actually creates multiple <section><article> pages.
+		const fullSession = await wordFormatAdapter.render(makeWordContext(hostEl, multiPageDocx));
+		expect(hostEl.querySelectorAll("section.ne-docx > article").length).toBeGreaterThanOrEqual(2);
+		fullSession.destroy();
+
+		// Confirm #Architecture embed traverses across the page break and stops at #Appendix.
+		const embedHost = document.createElement("div");
+		document.body.appendChild(embedHost);
+		const embedSession = await wordFormatAdapter.renderEmbed({
+			...makeWordContext(embedHost, multiPageDocx),
+			target: parseEmbedSubpath("#Architecture", "word"),
+		});
+		const embedText = embedHost.textContent ?? "";
+		expect(embedText).toContain("Architecture");
+		expect(embedText).toContain("Page one architecture overview paragraph.");
+		expect(embedText).toContain("Page two continuation after explicit page break.");
+		expect(embedText).toContain("Storage Details");
+		expect(embedText).toContain("Subheading details on page two remain included.");
+		expect(embedText).not.toContain("Appendix");
+		expect(embedText).not.toContain("Appendix content must be excluded");
+
+		embedSession.destroy();
+		embedHost.remove();
+	});
 });

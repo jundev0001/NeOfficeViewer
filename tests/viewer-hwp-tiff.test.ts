@@ -10,9 +10,11 @@ import {
 	type FormatRenderSession,
 } from "../src/contracts/types";
 import {
+	buildHwpOutline,
 	decodeBase64ToBytes,
 	decompressGzipBytes,
 	ensureRhwpInitialized,
+	extractEquationsByPage,
 	extractEquationsFromHwpxBytes,
 	HwpFormatAdapter,
 	isRhwpInitialized,
@@ -464,6 +466,88 @@ describe("HwpFormatAdapter (.hwpx / .hwp) viewer, equations, embeds & disposal",
 			extension: "hwp",
 		});
 		await expect(adapter.render(badContext)).rejects.toBeInstanceOf(CorruptedDocumentError);
+	});
+
+	it("attributes page 2+ table-cell equations to their actual page and resolves multi-section fallback outline pages from section boundaries", async () => {
+		const rhwp = await ensureRhwpInitialized();
+
+		// 1. Multi-page HWPX with an equation nested inside a table cell on page 2.
+		const eqDoc = rhwp.HwpDocument.createEmpty();
+		let page2TableEqHwpx: Uint8Array;
+		try {
+			eqDoc.createBlankDocument();
+			eqDoc.insertText(0, 0, 0, "첫 페이지 본문");
+			eqDoc.insertParagraph(0, 1);
+			eqDoc.insertPageBreak(0, 1, 0);
+			const page2Para = eqDoc.getParagraphCount(0) - 1;
+			eqDoc.insertText(0, page2Para, 0, "두 번째 페이지 표 위 문단");
+			const tablePara = eqDoc.getParagraphCount(0);
+			eqDoc.insertParagraph(0, tablePara);
+			eqDoc.createTable(0, tablePara, 0, 1, 1);
+			const rawHwpx = eqDoc.exportHwpx();
+			const entries = unzipSync(rawHwpx);
+			const sectionXml = utf8Decoder.decode(entries["Contents/section0.xml"]);
+			const patchedXml = sectionXml.replace(
+				/(<hp:subList[^>]*><hp:p[^>]*><hp:run[^>]*>)<hp:t><\/hp:t>(<\/hp:run><\/hp:p><\/hp:subList>)/,
+				`$1<hp:equation id="999" zOrder="0" numberingType="EQUATION" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" version="Equation Version 60" baseLine="89" textColor="#000000" baseUnit="1000" lineMode="CHAR" font="HYhwpEQ"><hp:script>{x+1} OVER {2}</hp:script><hp:sz width="3000" widthRelTo="ABSOLUTE" height="1000" heightRelTo="ABSOLUTE"/><hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="PARA" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:outMargin left="56" right="56" top="0" bottom="0"/></hp:equation>$2`
+			);
+			expect(patchedXml).toContain("{x+1} OVER {2}");
+			entries["Contents/section0.xml"] = new TextEncoder().encode(patchedXml);
+			page2TableEqHwpx = zipSync(entries, { level: 1 });
+		} finally {
+			eqDoc.free();
+		}
+
+		const reopenedEqDoc = new rhwp.HwpDocument(page2TableEqHwpx);
+		try {
+			expect(reopenedEqDoc.pageCount()).toBe(2);
+
+			// Direct extraction with @rhwp/core assigns the table-cell equation to page index 1 (Page 2).
+			const directByPage = extractEquationsByPage(reopenedEqDoc, page2TableEqHwpx);
+			expect(directByPage.get(0) ?? []).toHaveLength(0);
+			expect(directByPage.get(1)?.map((eq) => eq.latex)).toEqual(["\\frac{x+1}{2}"]);
+
+			// Even when page control layout omits nested equations (raw fallback path),
+			// section/paragraph ownership still attributes the equation to page index 1 (Page 2), not page 1.
+			const controlLayoutSpy = vi
+				.spyOn(reopenedEqDoc, "getPageControlLayout")
+				.mockReturnValue(JSON.stringify({ controls: [] }));
+			const rawFallbackByPage = extractEquationsByPage(reopenedEqDoc, page2TableEqHwpx);
+			controlLayoutSpy.mockRestore();
+
+			expect(rawFallbackByPage.get(0) ?? []).toHaveLength(0);
+			expect(rawFallbackByPage.get(1)?.map((eq) => eq.latex)).toEqual(["\\frac{x+1}{2}"]);
+			expect(rawFallbackByPage.get(1)?.[0]?.pageIndex).toBe(1);
+		} finally {
+			reopenedEqDoc.free();
+		}
+
+		// 2. Multi-section document where Section 1 spans Pages 1-2 and Section 2 starts on Page 3.
+		const multiSecDoc = rhwp.HwpDocument.createEmpty();
+		try {
+			multiSecDoc.createBlankDocument();
+			multiSecDoc.insertText(0, 0, 0, "Section 1 Page 1");
+			multiSecDoc.insertParagraph(0, 1);
+			multiSecDoc.insertPageBreak(0, 1, 0);
+			const sec1Page2Para = multiSecDoc.getParagraphCount(0) - 1;
+			multiSecDoc.insertText(0, sec1Page2Para, 0, "Section 1 Page 2");
+			const splitPara = multiSecDoc.getParagraphCount(0);
+			multiSecDoc.insertParagraph(0, splitPara);
+			multiSecDoc.insertText(0, splitPara, 0, "Section 2 Page 3");
+			multiSecDoc.splitSection(0, splitPara, 0);
+
+			expect(multiSecDoc.getSectionCount()).toBe(2);
+			expect(multiSecDoc.pageCount()).toBe(3);
+
+			const outline = buildHwpOutline(multiSecDoc);
+			expect(outline.map((item) => ({ title: item.title, subpath: item.subpath }))).toEqual([
+				{ title: "Section 1", subpath: "#page=1" },
+				{ title: "Section 2", subpath: "#page=3" },
+			]);
+			expect(outline[1]?.target).toEqual({ kind: "page", page: 3 });
+		} finally {
+			multiSecDoc.free();
+		}
 	});
 });
 

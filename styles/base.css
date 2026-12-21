@@ -349,6 +349,258 @@
 }
 
 /* --------------------------------------------------------------------------
+   Inline Markdown Embeds (Reading View & Live Preview)
+   -------------------------------------------------------------------------- */
+
+.ne-office-embed-host {
+	display: block;
+	width: 100%;
+	margin: 12px 0;
+}
+
+.ne-embed-card {
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m, 8px);
+	background-color: var(--background-secondary);
+	overflow: hidden;
+	box-sizing: border-box;
+	margin: 8px 0;
+}
+
+.ne-embed-card--live-preview {
+	margin: 6px 0;
+}
+
+.ne-embed-header {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 6px 10px;
+	border-bottom: 1px solid var(--background-modifier-border);
+	background-color: var(--background-secondary);
+}
+
+.ne-embed-meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	flex: 1 1 auto;
+}
+
+.ne-embed-filename {
+	font-size: var(--font-ui-small, 12px);
+	font-weight: 600;
+	color: var(--text-normal);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	max-width: 100%;
+}
+
+.ne-embed-subpath-badge {
+	display: inline-flex;
+	align-items: center;
+	padding: 1px 6px;
+	border-radius: var(--radius-s, 4px);
+	border: 1px solid var(--background-modifier-border);
+	background-color: var(--background-primary);
+	color: var(--text-muted);
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-smaller, 11px);
+	white-space: nowrap;
+}
+
+.ne-embed-open-btn {
+	flex-shrink: 0;
+	white-space: nowrap;
+}
+
+.ne-embed-open-icon {
+	display: inline-flex;
+	align-items: center;
+}
+
+.ne-embed-body {
+	padding: 12px;
+	background-color: var(--background-secondary-alt, var(--background-primary));
+	overflow: auto;
+	max-height: 560px;
+}
+
+.ne-embed-content {
+	width: 100%;
+}
+
+.ne-embed-placeholder,
+.ne-embed-status {
+	padding: 18px 12px;
+	text-align: center;
+	font-size: var(--font-ui-small, 13px);
+	color: var(--text-muted);
+}
+
+.ne-embed-status--locked {
+	color: var(--text-accent);
+}
+
+.ne-embed-status--error {
+	color: var(--text-error);
+}
+
+/* --------------------------------------------------------------------------
+   Vault-Wide Office & Hangul Full-Text Search Modal
+   -------------------------------------------------------------------------- */
+
+.ne-vault-search-modal {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	min-height: 360px;
+}
+
+.ne-vault-search-input-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 10px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m, 6px);
+	background-color: var(--background-primary);
+}
+
+.ne-vault-search-icon {
+	display: inline-flex;
+	align-items: center;
+	color: var(--text-muted);
+	flex-shrink: 0;
+}
+
+.ne-vault-search-input {
+	flex: 1 1 auto;
+	min-width: 0;
+	border: none;
+	background: transparent;
+	color: var(--text-normal);
+	font-size: var(--font-ui-medium, 14px);
+	outline: none;
+	box-shadow: none;
+}
+
+.ne-vault-search-input:focus {
+	box-shadow: none;
+}
+
+.ne-vault-search-reindex-btn {
+	flex-shrink: 0;
+	white-space: nowrap;
+}
+
+.ne-vault-search-status {
+	font-size: var(--font-ui-smaller, 11px);
+	color: var(--text-muted);
+	padding: 0 2px;
+}
+
+.ne-vault-search-results {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	max-height: 420px;
+	overflow-y: auto;
+	padding-right: 2px;
+}
+
+.ne-vault-search-empty {
+	padding: 28px 16px;
+	text-align: center;
+	font-size: var(--font-ui-small, 13px);
+	color: var(--text-muted);
+}
+
+.ne-vault-search-item {
+	display: flex;
+	flex-direction: column;
+	align-items: stretch;
+	gap: 4px;
+	width: 100%;
+	padding: 8px 10px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s, 4px);
+	background-color: var(--background-primary);
+	color: var(--text-normal);
+	text-align: left;
+	cursor: pointer;
+	box-shadow: none;
+	transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.ne-vault-search-item:hover,
+.ne-vault-search-item.is-selected {
+	background-color: var(--background-modifier-hover);
+	border-color: var(--interactive-accent);
+}
+
+.ne-vault-search-item-header {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+
+.ne-vault-search-item-title {
+	font-size: var(--font-ui-small, 13px);
+	font-weight: 600;
+	color: var(--text-normal);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	flex: 1 1 auto;
+}
+
+.ne-vault-search-location-badge {
+	display: inline-flex;
+	align-items: center;
+	padding: 1px 6px;
+	border-radius: var(--radius-s, 4px);
+	background-color: var(--background-modifier-hover);
+	border: 1px solid var(--background-modifier-border);
+	color: var(--text-accent);
+	font-size: var(--font-ui-smaller, 11px);
+	font-weight: 500;
+	white-space: nowrap;
+	flex-shrink: 0;
+}
+
+.ne-vault-search-item-path {
+	font-size: var(--font-ui-smaller, 11px);
+	color: var(--text-muted);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.ne-vault-search-item-snippet {
+	font-size: var(--font-ui-small, 12px);
+	color: var(--text-normal);
+	line-height: 1.45;
+	word-break: break-word;
+}
+
+.ne-vault-search-highlight {
+	background-color: rgba(250, 204, 21, 0.45);
+	color: inherit;
+	border-radius: 2px;
+	padding: 0 1px;
+}
+
+/* --------------------------------------------------------------------------
    Responsive Layout
    -------------------------------------------------------------------------- */
 

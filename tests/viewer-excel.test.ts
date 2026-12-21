@@ -347,4 +347,98 @@ describe("Excel & CSV Virtualized Viewer Suite (.xlsx / .xlsm / .csv)", () => {
 		expect(reported?.macrosStripped).toBe(true);
 		xlsmSession.destroy();
 	});
+
+	it("keeps off-origin merged cells rendered mid-scroll (A1:A100 scrolled to row 60) and supports multi-step Shift+ArrowUp/Left selection", async () => {
+		const rows: Array<Array<string | number>> = [];
+		for (let r = 0; r < 140; r += 1) {
+			rows.push([
+				r === 0 ? "Vertical Merged Banner" : "",
+				`B-${r + 1}`,
+				`C-${r + 1}`,
+				`D-${r + 1}`,
+				`E-${r + 1}`,
+			]);
+		}
+		const wb = XLSX.utils.book_new();
+		const ws = XLSX.utils.aoa_to_sheet(rows);
+		ws["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 99, c: 0 } }];
+		XLSX.utils.book_append_sheet(wb, ws, "MergedTall");
+		const bytes = new Uint8Array(XLSX.write(wb, { bookType: "xlsx", type: "array" }) as ArrayBuffer);
+
+		const parsed = await loadExcelWorkbook(bytes, {
+			extension: "xlsx",
+			fileName: "merged-tall.xlsx",
+		});
+		const session = new ExcelRenderSession({
+			containerEl: hostEl,
+			filePath: "sheets/merged-tall.xlsx",
+			workbook: parsed,
+			themeMode: "original",
+		});
+
+		const sheet = parsed.sheets[0];
+		expect(sheet).toBeDefined();
+
+		// Scroll viewport down to row 60 so merge origin (0,0) is far outside the visible row window.
+		session.selectRange({ s: { r: 60, c: 2 }, e: { r: 60, c: 2 } });
+
+		// Row 0 non-merged cells (e.g. B-1) are virtualized out, yet A1:A100 remains rendered once!
+		const bodyLayer = hostEl.querySelector<HTMLElement>(".ne-excel-cells-layer");
+		expect(bodyLayer?.textContent).not.toContain("B-1");
+		expect(bodyLayer?.textContent).toContain("B-61");
+
+		const mergedEls = hostEl.querySelectorAll<HTMLElement>(".ne-excel-cell--merged");
+		expect(mergedEls).toHaveLength(1);
+		expect(mergedEls[0]?.textContent).toBe("Vertical Merged Banner");
+		expect(mergedEls[0]?.getAttribute("data-r")).toBe("0");
+		expect(mergedEls[0]?.getAttribute("data-c")).toBe("0");
+		const expectedMergedH = (sheet?.rowOffsets[100] ?? 0) - (sheet?.rowOffsets[0] ?? 0);
+		expect(mergedEls[0]?.style.getPropertyValue("--ne-h")).toBe(`${expectedMergedH}px`);
+
+		// Scrolling completely past row 100 virtualizes A1:A100 away cleanly.
+		session.selectRange({ s: { r: 130, c: 2 }, e: { r: 130, c: 2 } });
+		expect(hostEl.querySelectorAll(".ne-excel-cell--merged")).toHaveLength(0);
+
+		// Multi-step bidirectional Shift+Arrow selection from anchor D6 (r=5, c=3).
+		session.selectRange({ s: { r: 5, c: 3 }, e: { r: 5, c: 3 } });
+		const gridShell = hostEl.querySelector<HTMLElement>(".ne-excel-grid-shell");
+		expect(gridShell).not.toBeNull();
+		const addressBadge = hostEl.querySelector<HTMLElement>(".ne-excel-address-badge");
+
+		const pressShiftArrow = (key: string): void => {
+			gridShell?.dispatchEvent(
+				new KeyboardEvent("keydown", { key, shiftKey: true, bubbles: true })
+			);
+		};
+
+		// Extend upward twice: D6 -> D5:D6 -> D4:D6
+		pressShiftArrow("ArrowUp");
+		expect(addressBadge?.textContent).toBe("D5:D6");
+		pressShiftArrow("ArrowUp");
+		expect(addressBadge?.textContent).toBe("D4:D6");
+
+		// Extend leftward twice: D4:D6 -> C4:D6 -> B4:D6
+		pressShiftArrow("ArrowLeft");
+		expect(addressBadge?.textContent).toBe("C4:D6");
+		pressShiftArrow("ArrowLeft");
+		expect(addressBadge?.textContent).toBe("B4:D6");
+
+		// Reverse downward across anchor: B4:D6 -> B5:D6 -> B6:D6 -> B6:D7
+		pressShiftArrow("ArrowDown");
+		expect(addressBadge?.textContent).toBe("B5:D6");
+		pressShiftArrow("ArrowDown");
+		expect(addressBadge?.textContent).toBe("B6:D6");
+		pressShiftArrow("ArrowDown");
+		expect(addressBadge?.textContent).toBe("B6:D7");
+
+		// Reverse rightward across anchor: B6:D7 -> C6:D7 -> D6:D7 -> D6:E7
+		pressShiftArrow("ArrowRight");
+		expect(addressBadge?.textContent).toBe("C6:D7");
+		pressShiftArrow("ArrowRight");
+		expect(addressBadge?.textContent).toBe("D6:D7");
+		pressShiftArrow("ArrowRight");
+		expect(addressBadge?.textContent).toBe("D6:E7");
+
+		session.destroy();
+	});
 });

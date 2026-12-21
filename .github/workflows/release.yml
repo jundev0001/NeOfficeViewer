@@ -1,0 +1,78 @@
+name: Release Obsidian Plugin
+
+on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and Publish Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run full verification and production build
+        run: npm run check
+
+      - name: Verify SemVer tag matches manifest.json and versions.json
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          node - <<'EOF'
+          const fs = require("node:fs");
+
+          const tag = process.env.RELEASE_TAG;
+          if (!/^\d+\.\d+\.\d+$/.test(tag)) {
+            throw new Error(`Release tag "${tag}" must be SemVer without a "v" prefix (e.g. 0.1.0).`);
+          }
+
+          const manifest = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
+          const versions = JSON.parse(fs.readFileSync("versions.json", "utf8"));
+          const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+
+          if (manifest.version !== tag) {
+            throw new Error(`Tag "${tag}" does not match manifest.json version "${manifest.version}".`);
+          }
+          if (pkg.version !== tag) {
+            throw new Error(`Tag "${tag}" does not match package.json version "${pkg.version}".`);
+          }
+          if (versions[tag] !== manifest.minAppVersion) {
+            throw new Error(
+              `versions.json["${tag}"] (${versions[tag]}) must match manifest.minAppVersion (${manifest.minAppVersion}).`
+            );
+          }
+
+          for (const asset of ["main.js", "manifest.json", "styles.css"]) {
+            if (!fs.existsSync(asset)) {
+              throw new Error(`Required release asset is missing: ${asset}`);
+            }
+          }
+
+          console.log(`Verified release ${tag} (minAppVersion ${manifest.minAppVersion}).`);
+          EOF
+
+      - name: Create GitHub Release with Obsidian plugin assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$RELEASE_TAG" \
+            main.js \
+            manifest.json \
+            styles.css \
+            --title "$RELEASE_TAG" \
+            --generate-notes
