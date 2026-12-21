@@ -51,6 +51,7 @@ export interface DecodedMetafileSvg {
 	svgBytes: Uint8Array;
 	svgElement: SVGElement;
 	isFallback: boolean;
+	preserveOriginal?: boolean;
 	rasterBytes?: Uint8Array;
 	rasterExt?: DecodedRasterExt;
 }
@@ -433,6 +434,10 @@ export function decodeMetafileToSvg(
 			if (emfPlusImage) {
 				return createRasterDecodedResult("emf", emfPlusImage);
 			}
+			return {
+				...createFallbackSvg(detected, dims.width, dims.height),
+				preserveOriginal: true,
+			};
 		}
 
 		// Step 3: Classic GDI EMFs containing records ignored by rtf.js (text, gradients, bitmaps).

@@ -157,7 +157,8 @@ const GDI_DRAW_RECORDS: ReadonlySet<number> = new Set([
 // MS-EMFPLUS constants
 const EMFPLUS_REC_OBJECT = 0x4008;
 const EMFPLUS_REC_DRAWIMAGE = 0x401a;
-const EMFPLUS_REC_DRAWIMAGEPOINTS = 0x401b;
+const EMFPLUS_REC_HEADER = 0x4001;
+const EMFPLUS_REC_ENDOFFILE = 0x4002;
 const EMFPLUS_OBJECT_TYPE_IMAGE = 5;
 const EMFPLUS_IMAGE_TYPE_BITMAP = 1;
 const EMFPLUS_BITMAP_TYPE_PIXEL = 0;
@@ -912,6 +913,9 @@ export function tryDecodeEmfPlusImage(bytes: Uint8Array): DetectedRasterImage | 
 	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	const len = bytes.byteLength;
 	const emfPlusChunks: Uint8Array[] = [];
+	if (analyzeEmfRecords(bytes).hasGdiDrawRecords) {
+		return null;
+	}
 	let offset = 0;
 
 	while (offset + 8 <= len) {
@@ -954,7 +958,9 @@ export function tryDecodeEmfPlusImage(bytes: Uint8Array): DetectedRasterImage | 
 
 	const pendingByKey = new Map<number, PendingContinuation>();
 	const completedImages: Array<{ objectId: number; data: Uint8Array }> = [];
-	const drawnImageIds = new Set<number>();
+	let drawOffset = -1;
+	let drawFlags = 0;
+	let hasHeader = false;
 
 	const finalizePending = (key: number): void => {
 		const pending = pendingByKey.get(key);
@@ -976,15 +982,32 @@ export function tryDecodeEmfPlusImage(bytes: Uint8Array): DetectedRasterImage | 
 		const recFlags = sView.getUint16(pos + 2, true);
 		const recSize = sView.getUint32(pos + 4, true);
 		const recDataSize = sView.getUint32(pos + 8, true);
-		if (recSize < 12 || pos + recSize > sLen) {
-			break;
+		if (recSize < 12 || pos + recSize > sLen || recDataSize > recSize - 12) {
+			return null;
 		}
 		const safeDataSize = Math.min(recDataSize, recSize - 12);
 		const dataStart = pos + 12;
 		const dataSlice = stream.subarray(dataStart, dataStart + safeDataSize);
 
-		if (recType === EMFPLUS_REC_DRAWIMAGE || recType === EMFPLUS_REC_DRAWIMAGEPOINTS) {
-			drawnImageIds.add(recFlags & 0xff);
+		if (recType === EMFPLUS_REC_HEADER) {
+			if (pos !== 0) return null;
+			hasHeader = true;
+		} else if (recType === EMFPLUS_REC_ENDOFFILE) {
+			if (pos + recSize !== sLen) return null;
+		} else if (recType === EMFPLUS_REC_DRAWIMAGE) {
+			// Only an unmodified, single rectangular draw can replace the entire metafile.
+			if (
+				drawOffset !== -1 || completedImages.length !== 1 ||
+				completedImages[0]?.objectId !== (recFlags & 0xff) ||
+				(recFlags & ~0x40ff) !== 0 ||
+				recDataSize !== ((recFlags & 0x4000) !== 0 ? 32 : 40) ||
+				sView.getUint32(dataStart, true) !== 0xffffffff ||
+				sView.getUint32(dataStart + 4, true) !== 2
+			) {
+				return null;
+			}
+			drawOffset = dataStart;
+			drawFlags = recFlags;
 		} else if (recType === EMFPLUS_REC_OBJECT) {
 			const isContinued = (recFlags & 0x8000) !== 0;
 			const objectType = (recFlags >>> 8) & 0x7f;
@@ -1028,35 +1051,42 @@ export function tryDecodeEmfPlusImage(bytes: Uint8Array): DetectedRasterImage | 
 					finalizePending(key);
 				}
 			}
+		} else {
+			// Other drawing, clipping, transform and graphics-state records require rendering.
+			return null;
 		}
 
 		pos += recSize;
 	}
 
-	for (const key of Array.from(pendingByKey.keys())) {
-		finalizePending(key);
+	const entry = completedImages[0];
+	if (pos !== sLen || pendingByKey.size !== 0 || completedImages.length !== 1 || !entry) {
+		return null;
 	}
+	const decoded = decodeEmfPlusImageObject(entry.data);
+	if (!decoded) return null;
+	// Preserve legacy bitmap-only containers without an EMF+ drawing stream.
+	if (drawOffset === -1) return hasHeader ? null : decoded;
 
-	let bestDrawn: DetectedRasterImage | null = null;
-	let bestAny: DetectedRasterImage | null = null;
-
-	for (const entry of completedImages) {
-		const decoded = decodeEmfPlusImageObject(entry.data);
-		if (!decoded) {
-			continue;
-		}
-		const area = decoded.width * decoded.height;
-		if (!bestAny || area > bestAny.width * bestAny.height) {
-			bestAny = decoded;
-		}
-		if (drawnImageIds.has(entry.objectId)) {
-			if (!bestDrawn || area > bestDrawn.width * bestDrawn.height) {
-				bestDrawn = decoded;
-			}
-		}
+	const compressed = (drawFlags & 0x4000) !== 0;
+	const dest = (i: number): number => compressed
+		? sView.getInt16(drawOffset + 24 + i * 2, true)
+		: sView.getFloat32(drawOffset + 24 + i * 4, true);
+	const left = view.getInt32(8, true);
+	const top = view.getInt32(12, true);
+	const width = view.getInt32(16, true) - left;
+	const height = view.getInt32(20, true) - top;
+	if (
+		sView.getFloat32(drawOffset + 8, true) !== 0 ||
+		sView.getFloat32(drawOffset + 12, true) !== 0 ||
+		sView.getFloat32(drawOffset + 16, true) !== decoded.width ||
+		sView.getFloat32(drawOffset + 20, true) !== decoded.height ||
+		width <= 0 || height <= 0 ||
+		dest(0) !== left || dest(1) !== top || dest(2) !== width || dest(3) !== height
+	) {
+		return null;
 	}
-
-	return bestDrawn ?? bestAny;
+	return decoded;
 }
 
 // ---------------------------------------------------------------------------
@@ -3058,22 +3088,30 @@ export function tryRenderExtendedGdiEmf(
 						const rxL = Math.abs(r - l) / 2;
 						const ryL = Math.abs(b - top) / 2;
 						const [cx, cy] = applyMatrix(t, cxL, cyL);
-						const erx = rxL * Math.hypot(t.m11, t.m12);
-						const ery = ryL * Math.hypot(t.m21, t.m22);
-						if (inPath) {
+						const erx = Math.hypot(rxL * t.m11, ryL * t.m21);
+						const ery = Math.hypot(rxL * t.m12, ryL * t.m22);
+						if (inPath || t.m12 !== 0 || t.m21 !== 0) {
 							const k = 0.55228475;
-							const kx = erx * k;
-							const ky = ery * k;
-							recordPathPt(cx - erx, cy - ery);
-							recordPathPt(cx + erx, cy + ery);
-							pathCmds.push(
-								`M${fmtNum(cx + erx)} ${fmtNum(cy)}` +
-									`C${fmtNum(cx + erx)} ${fmtNum(cy + ky)} ${fmtNum(cx + kx)} ${fmtNum(cy + ery)} ${fmtNum(cx)} ${fmtNum(cy + ery)}` +
-									`C${fmtNum(cx - kx)} ${fmtNum(cy + ery)} ${fmtNum(cx - erx)} ${fmtNum(cy + ky)} ${fmtNum(cx - erx)} ${fmtNum(cy)}` +
-									`C${fmtNum(cx - erx)} ${fmtNum(cy - ky)} ${fmtNum(cx - kx)} ${fmtNum(cy - ery)} ${fmtNum(cx)} ${fmtNum(cy - ery)}` +
-									`C${fmtNum(cx + kx)} ${fmtNum(cy - ery)} ${fmtNum(cx + erx)} ${fmtNum(cy - ky)} ${fmtNum(cx + erx)} ${fmtNum(cy)}Z`
-							);
-							pathHasOpenSubpath = false;
+							const point = (x: number, y: number): string => {
+								const [sx, sy] = applyMatrix(t, cxL + x * rxL, cyL + y * ryL);
+								return `${fmtNum(sx)} ${fmtNum(sy)}`;
+							};
+							const d = `M${point(1, 0)}` +
+								`C${point(1, k)} ${point(k, 1)} ${point(0, 1)}` +
+								`C${point(-k, 1)} ${point(-1, k)} ${point(-1, 0)}` +
+								`C${point(-1, -k)} ${point(-k, -1)} ${point(0, -1)}` +
+								`C${point(k, -1)} ${point(1, -k)} ${point(1, 0)}Z`;
+							if (inPath) {
+								recordPathPt(cx - erx, cy - ery);
+								recordPathPt(cx + erx, cy + ery);
+								pathCmds.push(d);
+								pathHasOpenSubpath = false;
+							} else {
+								const paint = buildShapePaintAttrs(t, true, true, false);
+								if (paint && rxL > 0 && ryL > 0) {
+									emitDrawable(`<path d="${d}"${paint}/>`);
+								}
+							}
 						} else {
 							const paint = buildShapePaintAttrs(t, true, true, false);
 							if (paint && erx > 0 && ery > 0) {

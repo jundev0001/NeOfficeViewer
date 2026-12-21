@@ -339,6 +339,7 @@ export async function preprocessOoxmlPackage(
 
 			if (ext === "emf" || ext === "wmf" || ext === "emz" || ext === "wmz") {
 				const decoded = decodeMetafileToSvg(data, ext);
+				if (decoded.preserveOriginal) continue;
 				const targetFormat =
 					decoded.rasterBytes && decoded.rasterExt ? decoded.rasterExt : "svg";
 				const targetBytes =

@@ -24,6 +24,7 @@ import {
 	sanitizeSvgWithReport,
 	tiffFirstPageToPng,
 	tryDecodeEmfPlusImage,
+	tryRenderExtendedGdiEmf,
 } from "../src/core/media";
 
 const utf8Encoder = new TextEncoder();
@@ -1284,6 +1285,61 @@ describe("Metafile Decoder (.emf/.wmf/.emz/.wmz) & Raw DIB-to-BMP Header Restora
 			'Target="../media/photo.png"'
 		);
 		expect(utf8Decoder.decode(entries["[Content_Types].xml"])).toContain('Extension="png"');
+	});
+
+	it("only extracts a single uncropped full-frame EMF+ draw", async () => {
+		const image = buildEmfPlusRecord(0x4008, 0x0501,
+			buildEmfPlusBitmapObjectData(2, 1, 8, 0x26200a, 0, new Uint8Array(8).fill(255)));
+		const draw = (x = 0, sourceWidth = 2): Uint8Array => {
+			const data = new Uint8Array(40);
+			const v = new DataView(data.buffer);
+			v.setUint32(0, 0xffffffff, true);
+			v.setUint32(4, 2, true);
+			[0, 0, sourceWidth, 1, x, 0, 200, 100].forEach((n, i) =>
+				v.setFloat32(8 + i * 4, n, true));
+			return buildEmfPlusRecord(0x401a, 1, data);
+		};
+		const emf = (...records: Uint8Array[]): Uint8Array =>
+			buildEmfFromRecords(200, 100, 5080, 2540, [buildEmrCommentEmfPlus([image, ...records])]);
+		expect(tryDecodeEmfPlusImage(emf(draw()))).not.toBeNull();
+		expect(tryDecodeEmfPlusImage(emf(draw(10)))).toBeNull();
+		expect(tryDecodeEmfPlusImage(emf(draw(0, 1)))).toBeNull();
+		expect(tryDecodeEmfPlusImage(emf(buildEmfPlusRecord(0x402a, 0, new Uint8Array(24)), draw()))).toBeNull();
+		const composite = emf(draw(), draw(10));
+		expect(tryDecodeEmfPlusImage(composite)).toBeNull();
+		expect(decodeMetafileToSvg(composite, "emf").isFallback).toBe(true);
+		const pkg = zipSync({
+			"[Content_Types].xml": utf8Encoder.encode('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="emf" ContentType="image/x-emf"/></Types>'),
+			"ppt/media/composite.emf": composite,
+		});
+		const pre = await preprocessOoxmlPackage(pkg, { format: "pptx" });
+		expect(pre.transcodedMedia).toHaveLength(0);
+	});
+
+	it("transforms ellipse control points in standalone and accumulated paths", () => {
+		const record = (type: number, values: number[] = [], floats = false): Uint8Array => {
+			const bytes = new Uint8Array(8 + values.length * 4);
+			const v = new DataView(bytes.buffer);
+			v.setUint32(0, type, true);
+			v.setUint32(4, bytes.length, true);
+			values.forEach((n, i) => {
+				if (floats) v.setFloat32(8 + i * 4, n, true);
+				else v.setInt32(8 + i * 4, n, true);
+			});
+			return bytes;
+		};
+		const ellipse = record(42, [0, 0, 100, 40]);
+		for (const inPath of [false, true]) {
+			const records = inPath
+				? [record(59), ellipse, record(60), record(63, [0, 0, 200, 200])]
+				: [ellipse];
+			const render = (matrix: number[]): string | null => {
+				const emf = buildEmfFromRecords(200, 200, 0, 0, [record(35, matrix, true), ...records]);
+				return tryRenderExtendedGdiEmf(emf, { ...parseEmfHeaderDimensions(emf), width: 200, height: 200 });
+			};
+			expect(render([0, 1, -1, 0, 100, 0])).toContain("M80 100C68.95 100 60 77.61 60 50");
+			expect(render([1, 0, 1, 1, 0, 0])).toContain("M120 20C131.05 31.05 117.61 40 90 40");
+		}
 	});
 
 	it("decodes EMF+ bitmap-only metafiles (multi-part 32bpp PARGB pixel bitmap & compressed PNG)", async () => {
