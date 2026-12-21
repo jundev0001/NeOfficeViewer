@@ -57,7 +57,7 @@ export interface TranscodedMediaEntry {
 	originalPath: string;
 	newPath: string;
 	sourceFormat: "tiff" | "emf" | "wmf" | "emz" | "wmz" | "dib";
-	targetFormat: "png" | "svg" | "bmp";
+	targetFormat: "png" | "jpeg" | "gif" | "webp" | "svg" | "bmp";
 }
 
 export interface PreprocessOoxmlResult {
@@ -339,21 +339,27 @@ export async function preprocessOoxmlPackage(
 
 			if (ext === "emf" || ext === "wmf" || ext === "emz" || ext === "wmz") {
 				const decoded = decodeMetafileToSvg(data, ext);
+				const targetFormat =
+					decoded.rasterBytes && decoded.rasterExt ? decoded.rasterExt : "svg";
+				const targetBytes =
+					decoded.rasterBytes && decoded.rasterExt
+						? decoded.rasterBytes
+						: decoded.svgBytes;
 				const newPath = allocateUniquePath(
-					replaceExtension(path, "svg"),
+					replaceExtension(path, targetFormat),
 					lowerToPath
 				);
 				files.delete(path);
 				lowerToPath.delete(pathLower);
-				files.set(newPath, decoded.svgBytes);
+				files.set(newPath, targetBytes);
 				lowerToPath.set(newPath.toLowerCase(), newPath);
 				renamedPartsLower.set(pathLower, newPath);
-				addedExtensions.add("svg");
+				addedExtensions.add(targetFormat);
 				transcodedMedia.push({
 					originalPath: path,
 					newPath,
 					sourceFormat: ext,
-					targetFormat: "svg",
+					targetFormat,
 				});
 				continue;
 			}

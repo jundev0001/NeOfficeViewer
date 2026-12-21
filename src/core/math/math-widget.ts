@@ -16,6 +16,7 @@ export interface MathWidgetOptions {
 }
 
 interface ObsidianRuntimeMathApi {
+	loadMathJax?: () => Promise<void>;
 	renderMath?: (source: string, display: boolean) => HTMLElement;
 	finishRenderMath?: () => Promise<void>;
 	Notice?: new (message: string) => unknown;
@@ -26,9 +27,38 @@ const COPIED_FEEDBACK_DURATION_MS = 1500;
 
 const pendingFinishCallbacks = new Set<() => Promise<void> | void>();
 let finishFlushScheduled = false;
+let mathJaxLoadPromise: Promise<boolean> | null = null;
+let mathJaxReady = false;
 
 function getObsidianRuntime(): ObsidianRuntimeMathApi {
 	return obsidian;
+}
+
+/**
+ * Ensures Obsidian's lazy MathJax runtime is loaded before calling `renderMath()`.
+ * Safe no-op in non-Obsidian / headless test environments.
+ */
+export function preloadMathJax(): Promise<boolean> {
+	if (mathJaxReady) {
+		return Promise.resolve(true);
+	}
+	const runtime = getObsidianRuntime();
+	if (typeof runtime.loadMathJax !== "function") {
+		return Promise.resolve(false);
+	}
+	if (!mathJaxLoadPromise) {
+		mathJaxLoadPromise = Promise.resolve()
+			.then(() => runtime.loadMathJax?.())
+			.then(() => {
+				mathJaxReady = true;
+				return true;
+			})
+			.catch(() => {
+				mathJaxLoadPromise = null;
+				return false;
+			});
+	}
+	return mathJaxLoadPromise;
 }
 
 function resolveHostDocument(): Document {
@@ -99,11 +129,14 @@ function renderMathContent(
 	latex: string,
 	display: boolean,
 	doc: Document,
+	widgetEl: HTMLElement,
 	customRenderer?: MathRendererAdapter
 ): HTMLElement {
 	const runtime = getObsidianRuntime();
 	const renderFn = customRenderer?.renderMath ?? runtime.renderMath;
 	const finishFn = customRenderer?.finishRenderMath ?? runtime.finishRenderMath;
+	const canLazyLoadObsidianMathJax =
+		!customRenderer && typeof runtime.loadMathJax === "function";
 
 	if (typeof renderFn === "function") {
 		try {
@@ -112,14 +145,56 @@ function renderMathContent(
 				if (typeof finishFn === "function") {
 					scheduleFinishRenderMath(finishFn);
 				}
+				if (canLazyLoadObsidianMathJax && !mathJaxReady) {
+					void preloadMathJax().then((loaded) => {
+						if (!loaded || typeof runtime.renderMath !== "function") {
+							return;
+						}
+						// If initial render produced empty/untypeset output before MathJax loaded, upgrade it.
+						const hasMathOutput =
+							rendered.querySelector("mjx-container, svg, math") !== null;
+						if (!hasMathOutput && rendered.parentNode === widgetEl) {
+							try {
+								const upgraded = runtime.renderMath(latex, display);
+								if (upgraded && typeof upgraded.nodeType === "number") {
+									widgetEl.replaceChild(upgraded, rendered);
+								}
+							} catch {
+								// Keep existing rendered node on retry failure.
+							}
+						}
+						if (typeof finishFn === "function") {
+							scheduleFinishRenderMath(finishFn);
+						}
+					});
+				}
 				return rendered;
 			}
 		} catch {
-			// Fall back cleanly to semantic preview in non-MathJax environments.
+			// Fall back cleanly; if Obsidian's MathJax has not loaded yet, load and upgrade in place.
 		}
 	}
 
-	return createSemanticFallbackElement(latex, doc);
+	const fallbackEl = createSemanticFallbackElement(latex, doc);
+	if (canLazyLoadObsidianMathJax && typeof runtime.renderMath === "function") {
+		void preloadMathJax().then((loaded) => {
+			if (!loaded || fallbackEl.parentNode !== widgetEl || typeof runtime.renderMath !== "function") {
+				return;
+			}
+			try {
+				const upgraded = runtime.renderMath(latex, display);
+				if (upgraded && typeof upgraded.nodeType === "number") {
+					widgetEl.replaceChild(upgraded, fallbackEl);
+					if (typeof finishFn === "function") {
+						scheduleFinishRenderMath(finishFn);
+					}
+				}
+			} catch {
+				// Keep semantic fallback if MathJax still cannot parse this expression.
+			}
+		});
+	}
+	return fallbackEl;
 }
 
 async function writeTextToClipboard(text: string): Promise<boolean> {
@@ -155,7 +230,7 @@ export function createMathWidget(options: MathWidgetOptions): HTMLElement {
 	widgetEl.setAttribute("data-latex", latex);
 	widgetEl.setAttribute("data-display", display ? "true" : "false");
 
-	const contentEl = renderMathContent(latex, display, doc, options.mathRenderer);
+	const contentEl = renderMathContent(latex, display, doc, widgetEl, options.mathRenderer);
 	widgetEl.appendChild(contentEl);
 
 	if (!enableClickCopy) {

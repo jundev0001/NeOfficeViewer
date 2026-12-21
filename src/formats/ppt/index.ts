@@ -175,6 +175,7 @@ export { PptRenderSession, type PptSessionInit } from "./ppt-session";
 export {
 	decryptPptBytesIfNeeded,
 	loadPptxDeck,
+	patchUnsupportedPptxMathInSlideXml,
 	PPT_MATH_MARKER_PREFIX,
 	PPT_MATH_MARKER_SUFFIX,
 	type LoadedPptDeck,

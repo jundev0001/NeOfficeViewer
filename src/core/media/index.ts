@@ -6,6 +6,15 @@ export {
 	type DibHeaderInfo,
 } from "./dib-bmp";
 export {
+	analyzeEmfRecords,
+	detectMisnamedRaster,
+	tryDecodeEmfPlusImage,
+	tryRenderExtendedGdiEmf,
+	type DecodedRasterExt,
+	type DetectedRasterImage,
+	type EmfRecordAnalysis,
+} from "./emf-extended";
+export {
 	decodeMetafileToSvg,
 	isEmfBuffer,
 	isWmfBuffer,
