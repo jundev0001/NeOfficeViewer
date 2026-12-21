@@ -452,6 +452,20 @@ function createMockVaultHarness(): MockVaultHarness {
 				return Promise.resolve();
 			}),
 			create: createMock,
+			read: vi.fn((file: TFile): Promise<string> => {
+				const entry = files.get(file.path);
+				if (entry?.text === undefined) {
+					return Promise.reject(new Error(`Text not found: ${file.path}`));
+				}
+				return Promise.resolve(entry.text);
+			}),
+			cachedRead: vi.fn((file: TFile): Promise<string> => {
+				const entry = files.get(file.path);
+				if (entry?.text === undefined) {
+					return Promise.reject(new Error(`Text not found: ${file.path}`));
+				}
+				return Promise.resolve(entry.text);
+			}),
 			readBinary: readBinaryMock,
 			on: vi.fn(() => ({})),
 		},
@@ -1143,5 +1157,159 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 		expect(stylesCss).toContain(".ne-vault-search-modal");
 		expect(stylesCss).toContain(".ne-hwp-root");
 		expect(stylesCss).toContain(".ne-excel-root");
+	});
+
+	it("6. removes stale search records on failed re-extraction, disambiguates colliding companion notes by frontmatter source, and ignores multiline inline code spans", async () => {
+		// --- A. Stale search_index record deletion when a changed file fails re-extraction ---
+		const searchHarness = createMockVaultHarness();
+		const mutableHwpxFile = searchHarness.addBinaryFile("hangul/mutable.hwpx", hwpxBytes, 1000);
+		const mutableDocxFile = searchHarness.addBinaryFile("docs/mutable.docx", docxBytes, 1000);
+
+		const searchPlugin = new NeOfficeViewerPlugin(searchHarness.app, {
+			id: "ne-office-viewer",
+			name: "NeOfficeViewer",
+			version: "0.1.0",
+			minAppVersion: "1.5.0",
+			author: "jundev0001",
+			description: "Test",
+		});
+		await searchPlugin.onload();
+
+		const cache = new NeOfficeCacheStore({ vaultId: "stale-purge-test", forceMemory: true });
+		const indexer = new VaultOfficeIndexer({
+			app: searchHarness.app,
+			registry: searchPlugin.registry,
+			cache,
+			settings: DEFAULT_SETTINGS,
+		});
+
+		await indexer.syncVaultIndex({ yieldBetweenFiles: false });
+		expect(await cache.querySearchIndex("웹어셈블리")).toHaveLength(1);
+		expect(await cache.querySearchIndex("quantum roadmap")).toHaveLength(1);
+
+		// Replace hangul/mutable.hwpx with a password-protected version (extractIndexData -> null).
+		searchHarness.files.set(mutableHwpxFile.path, {
+			file: mutableHwpxFile,
+			binary: toExactArrayBuffer(encryptedHwpxBytes),
+		});
+		mutableHwpxFile.stat.mtime = 2000;
+		mutableHwpxFile.stat.size = encryptedHwpxBytes.byteLength;
+
+		// Replace word adapter extractIndexData with a throwing implementation for docs/mutable.docx.
+		const wordAdapter = searchPlugin.registry.getAdapterForExtension("docx");
+		expect(wordAdapter).toBeDefined();
+		if (wordAdapter) {
+			vi.spyOn(
+				wordAdapter as Required<Pick<FormatRendererAdapter, "extractIndexData">>,
+				"extractIndexData"
+			).mockRejectedValueOnce(new CorruptedDocumentError("Corrupted revision", "docx"));
+		}
+		mutableDocxFile.stat.mtime = 2000;
+		mutableDocxFile.stat.size = docxBytes.byteLength + 16;
+
+		const resync = await indexer.syncVaultIndex({ yieldBetweenFiles: false });
+		expect(resync.skippedFailedCount).toBe(2);
+		expect(resync.removedCount).toBe(2);
+		expect(await cache.getIndexRecord(mutableHwpxFile.path)).toBeNull();
+		expect(await cache.getIndexRecord(mutableDocxFile.path)).toBeNull();
+		expect(await cache.querySearchIndex("웹어셈블리")).toHaveLength(0);
+		expect(await cache.querySearchIndex("quantum roadmap")).toHaveLength(0);
+
+		indexer.dispose();
+		cache.close();
+		searchPlugin.onunload();
+
+		// --- B. Companion note basename collision disambiguation ---
+		const compHarness = createMockVaultHarness();
+		const clientA = compHarness.addBinaryFile("Clients/A/report.docx", docxBytes, 500);
+		const clientB = compHarness.addBinaryFile("Clients/B/report.docx", docxBytes, 500);
+		const clientAPpt = compHarness.addBinaryFile("Clients/A/report.pptx", pptxBytes, 500);
+		compHarness.addTextFile("Notes/Companions/memo.md", "# Unrelated personal memo\nNo frontmatter here.");
+		const memoDocx = compHarness.addBinaryFile("docs/memo.docx", docxBytes, 500);
+
+		const compPlugin = new NeOfficeViewerPlugin(compHarness.app, {
+			id: "ne-office-viewer",
+			name: "NeOfficeViewer",
+			version: "0.1.0",
+			minAppVersion: "1.5.0",
+			author: "jundev0001",
+			description: "Test",
+		});
+		await compPlugin.onload();
+		compPlugin.settings = {
+			...DEFAULT_SETTINGS,
+			companionNoteFolder: "Notes/Companions",
+		};
+
+		const resA1 = await createOrOpenCompanionNote(compPlugin, clientA);
+		expect(resA1?.status).toBe("created");
+		expect(resA1?.path).toBe("Notes/Companions/report.md");
+
+		// Simulate user edits to Client A's companion note.
+		const entryA = compHarness.files.get("Notes/Companions/report.md");
+		if (entryA?.text) {
+			entryA.text = `${entryA.text}\nClient A private notes`;
+		}
+
+		// Client B shares basename "report" -> must allocate report (1).md rather than opening A's note.
+		const resB1 = await createOrOpenCompanionNote(compPlugin, clientB);
+		expect(resB1?.status).toBe("created");
+		expect(resB1?.path).toBe("Notes/Companions/report (1).md");
+		expect(compHarness.files.get("Notes/Companions/report (1).md")?.text).toContain(
+			'source: "[[Clients/B/report.docx]]"'
+		);
+
+		// A third colliding source (Clients/A/report.pptx) allocates report (2).md.
+		const resPpt = await createOrOpenCompanionNote(compPlugin, clientAPpt);
+		expect(resPpt?.status).toBe("created");
+		expect(resPpt?.path).toBe("Notes/Companions/report (2).md");
+
+		// Re-invoking Client A and Client B reopens their exact matching notes without overwriting edits!
+		const resA2 = await createOrOpenCompanionNote(compPlugin, clientA);
+		expect(resA2?.status).toBe("opened");
+		expect(resA2?.path).toBe("Notes/Companions/report.md");
+		expect(compHarness.files.get("Notes/Companions/report.md")?.text).toContain(
+			"Client A private notes"
+		);
+
+		const resB2 = await createOrOpenCompanionNote(compPlugin, clientB);
+		expect(resB2?.status).toBe("opened");
+		expect(resB2?.path).toBe("Notes/Companions/report (1).md");
+
+		// Existing unrelated memo.md without matching source -> creates memo (1).md.
+		const resMemo = await createOrOpenCompanionNote(compPlugin, memoDocx);
+		expect(resMemo?.status).toBe("created");
+		expect(resMemo?.path).toBe("Notes/Companions/memo (1).md");
+		expect(compHarness.files.get("Notes/Companions/memo.md")?.text).toContain(
+			"Unrelated personal memo"
+		);
+
+		compPlugin.onunload();
+
+		// --- C. Multiline CommonMark inline backtick code span exclusion ---
+		const multilineMarkdown = [
+			"`some code",
+			"![[docs/report.docx]]",
+			"more code`",
+			"",
+			"``double tick span with `inner`",
+			"![[decks/deck.pptx#slide=2]]",
+			"still inside``",
+			"",
+			"`unclosed backtick in previous paragraph",
+			"",
+			"![[docs/report.docx#Overview]]",
+			"closing tick in next paragraph`",
+			"",
+			"`multiline close` ![[decks/deck.pptx#slide=1]]",
+		].join("\n");
+
+		const spans = findOfficeEmbedSpansInMarkdown(multilineMarkdown);
+		expect(spans.map((s) => s.parsed.raw)).toEqual([
+			"docs/report.docx#Overview",
+			"decks/deck.pptx#slide=1",
+		]);
+		expect(spans[0]?.isStandaloneLine).toBe(true);
+		expect(spans[1]?.isStandaloneLine).toBe(false);
 	});
 });

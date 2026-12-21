@@ -104,6 +104,22 @@ function createSafeImageUrl(
 	return `data:${mimeType};base64,${uint8ToBase64(bytes)}`;
 }
 
+function isStoppingHeadingNode(node: ChildNode, startLevel: number): boolean {
+	if (node.nodeType !== 1) {
+		return false;
+	}
+	const el = node as HTMLElement;
+	const isHeading = el.hasAttribute("data-heading-id") || /^H[1-6]$/i.test(el.tagName);
+	if (!isHeading) {
+		return false;
+	}
+	const level =
+		Number.parseInt(el.getAttribute("data-heading-level") ?? "", 10) ||
+		Number.parseInt(el.tagName.replace(/^H/i, ""), 10) ||
+		6;
+	return level <= startLevel;
+}
+
 function sliceHeadingSectionInPlace(
 	contentEl: HTMLElement,
 	headingTarget: string
@@ -137,28 +153,64 @@ function sliceHeadingSectionInPlace(
 		return false;
 	}
 
+	const pageArticles = Array.from(
+		contentEl.querySelectorAll<HTMLElement>("section.ne-docx > article, section.docx > article")
+	);
+	const startArticleIdx = pageArticles.findIndex((article) => article.contains(matchedAnchor));
+
 	const collected: Node[] = [];
+	let stopped = false;
 	let cursor: ChildNode | null = matchedAnchor;
 	let first = true;
 
 	while (cursor) {
-		if (!first && cursor.nodeType === 1) {
-			const el = cursor as HTMLElement;
-			const isHeading =
-				el.hasAttribute("data-heading-id") || /^H[1-6]$/i.test(el.tagName);
-			if (isHeading) {
-				const level =
-					Number.parseInt(el.getAttribute("data-heading-level") ?? "", 10) ||
-					Number.parseInt(el.tagName.replace(/^H/i, ""), 10) ||
-					6;
-				if (level <= startLevel) {
-					break;
-				}
-			}
+		if (!first && isStoppingHeadingNode(cursor, startLevel)) {
+			stopped = true;
+			break;
 		}
 		collected.push(cursor);
 		first = false;
 		cursor = cursor.nextSibling;
+	}
+
+	// When docx-preview splits content across multiple <section><article> pages (breakPages: true),
+	// continue traversing subsequent page <article> containers in document order until the next
+	// heading of equal or higher level.
+	if (!stopped && startArticleIdx >= 0) {
+		const startArticle = pageArticles[startArticleIdx];
+		let container: HTMLElement | null = parent;
+		while (!stopped && container && startArticle && container !== startArticle) {
+			let ancestorSibling: ChildNode | null = container.nextSibling;
+			while (ancestorSibling) {
+				if (isStoppingHeadingNode(ancestorSibling, startLevel)) {
+					stopped = true;
+					break;
+				}
+				collected.push(ancestorSibling);
+				ancestorSibling = ancestorSibling.nextSibling;
+			}
+			container = container.parentElement;
+		}
+
+		for (
+			let articleIdx = startArticleIdx + 1;
+			articleIdx < pageArticles.length && !stopped;
+			articleIdx += 1
+		) {
+			const nextArticle = pageArticles[articleIdx];
+			if (!nextArticle) {
+				continue;
+			}
+			let nextChild: ChildNode | null = nextArticle.firstChild;
+			while (nextChild) {
+				if (isStoppingHeadingNode(nextChild, startLevel)) {
+					stopped = true;
+					break;
+				}
+				collected.push(nextChild);
+				nextChild = nextChild.nextSibling;
+			}
+		}
 	}
 
 	const doc = contentEl.ownerDocument;

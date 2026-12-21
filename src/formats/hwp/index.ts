@@ -3,6 +3,9 @@ export {
 	extractEquationsFromHwpCfbBytes,
 	extractEquationsFromHwpxBytes,
 	extractEquationsFromRawBytes,
+	extractEquationsWithLocationFromHwpCfbBytes,
+	extractEquationsWithLocationFromHwpxBytes,
+	extractEquationsWithLocationFromRawBytes,
 	isHwpDistributionDocument,
 	parsePageControlLayout,
 	shouldUseDisplayMath,
@@ -10,6 +13,7 @@ export {
 	type HwpExtractedEquation,
 	type HwpPageControlItem,
 	type HwpTableCellLayout,
+	type RawExtractedHwpEquation,
 } from "./equation-extractor";
 export {
 	HwpFormatAdapter,

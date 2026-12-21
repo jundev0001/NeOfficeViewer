@@ -49,6 +49,17 @@ interface RawPageInfoPayload {
 	sectionIndex?: number;
 }
 
+interface RawPageOfPositionPayload {
+	ok?: boolean;
+	page?: number;
+}
+
+interface RawPositionOfPagePayload {
+	ok?: boolean;
+	sec?: number;
+	para?: number;
+}
+
 interface PositionedFlowBlock {
 	top: number;
 	left: number;
@@ -130,6 +141,81 @@ export function getHwpPageDimensions(doc: HwpDocument, pageIndex: number): HwpPa
 	}
 }
 
+function resolveSectionStartPages(
+	doc: HwpDocument,
+	sectionCount: number,
+	pageCount: number
+): Map<number, number> {
+	const startPages = new Map<number, number>();
+	const docLike = doc as unknown as {
+		getPageOfPosition?: (sec: number, para: number) => string;
+		getPageInfo?: (page: number) => string;
+		getPositionOfPage?: (page: number) => string;
+	};
+
+	if (typeof docLike.getPageOfPosition === "function") {
+		for (let sec = 0; sec < sectionCount; sec += 1) {
+			try {
+				const parsed = JSON.parse(
+					docLike.getPageOfPosition(sec, 0)
+				) as RawPageOfPositionPayload;
+				if (
+					parsed.ok !== false &&
+					typeof parsed.page === "number" &&
+					Number.isInteger(parsed.page) &&
+					parsed.page >= 0 &&
+					parsed.page < pageCount
+				) {
+					startPages.set(sec, parsed.page + 1);
+				}
+			} catch {
+				// Fall back to page-info / page-position scans below.
+			}
+		}
+	}
+
+	if (startPages.size < sectionCount && typeof docLike.getPageInfo === "function") {
+		for (let p = 0; p < pageCount; p += 1) {
+			try {
+				const info = JSON.parse(docLike.getPageInfo(p)) as RawPageInfoPayload;
+				if (
+					typeof info.sectionIndex === "number" &&
+					Number.isInteger(info.sectionIndex) &&
+					info.sectionIndex >= 0 &&
+					info.sectionIndex < sectionCount &&
+					!startPages.has(info.sectionIndex)
+				) {
+					startPages.set(info.sectionIndex, p + 1);
+				}
+			} catch {
+				// Ignore malformed page info entries.
+			}
+		}
+	}
+
+	if (startPages.size < sectionCount && typeof docLike.getPositionOfPage === "function") {
+		for (let p = 0; p < pageCount; p += 1) {
+			try {
+				const pos = JSON.parse(docLike.getPositionOfPage(p)) as RawPositionOfPagePayload;
+				if (
+					pos.ok !== false &&
+					typeof pos.sec === "number" &&
+					Number.isInteger(pos.sec) &&
+					pos.sec >= 0 &&
+					pos.sec < sectionCount &&
+					!startPages.has(pos.sec)
+				) {
+					startPages.set(pos.sec, p + 1);
+				}
+			} catch {
+				// Ignore malformed page position entries.
+			}
+		}
+	}
+
+	return startPages;
+}
+
 export function buildHwpOutline(doc: HwpDocument): DocumentOutlineItem[] {
 	const pageCount = Math.max(0, doc.pageCount());
 	const items: DocumentOutlineItem[] = [];
@@ -184,24 +270,25 @@ export function buildHwpOutline(doc: HwpDocument): DocumentOutlineItem[] {
 		}
 	})();
 
-	if (sectionCount > 1) {
-		try {
-			const startsRaw = doc.getSectionStarts();
-			const starts = JSON.parse(startsRaw) as unknown;
-			if (Array.isArray(starts)) {
-				for (let sec = 0; sec < sectionCount; sec += 1) {
-					const page = Math.min(pageCount, Math.max(1, sec + 1));
-					items.push({
-						id: `hwp-section-${sec + 1}`,
-						title: `Section ${sec + 1}`,
-						level: 1,
-						subpath: `#page=${page}`,
-						target: { kind: "page", page },
-					});
-				}
+	if (sectionCount > 1 && pageCount > 0) {
+		const sectionStartPages = resolveSectionStartPages(doc, sectionCount, pageCount);
+		if (sectionStartPages.size > 0) {
+			let lastResolvedPage = 1;
+			for (let sec = 0; sec < sectionCount; sec += 1) {
+				const resolvedPage = sectionStartPages.get(sec);
+				const page = Math.min(
+					pageCount,
+					Math.max(1, resolvedPage ?? lastResolvedPage)
+				);
+				lastResolvedPage = page;
+				items.push({
+					id: `hwp-section-${sec + 1}`,
+					title: `Section ${sec + 1}`,
+					level: 1,
+					subpath: `#page=${page}`,
+					target: { kind: "page", page },
+				});
 			}
-		} catch {
-			// Ignore and use per-page navigation below.
 		}
 	}
 

@@ -4,9 +4,16 @@ import { inflateSync, unzipSync } from "fflate";
 import { hwpEquationToLatex } from "../../core/math";
 import { isCfbContainer, isZipContainer } from "../../core/media";
 
+const HWPTAG_PARA_HEADER = 66;
 const HWPTAG_EQEDIT = 88;
 const HWPX_SECTION_PATH_PATTERN = /^contents\/section(\d*)\.xml$/i;
 const HWP_BODY_SECTION_PATTERN = /bodytext\/section(\d+)$/i;
+
+export interface RawExtractedHwpEquation {
+	script: string;
+	sectionIndex: number;
+	paraIndex?: number;
+}
 
 export interface HwpEquationBounds {
 	x: number;
@@ -48,6 +55,8 @@ export interface HwpPageControlItem {
 	secIdx?: number;
 	paraIdx?: number;
 	controlIdx?: number;
+	cellIdx?: number;
+	cellParaIdx?: number;
 	rowCount?: number;
 	colCount?: number;
 	cells?: HwpTableCellLayout[];
@@ -63,6 +72,21 @@ interface EquationPropertiesPayload {
 	color?: number;
 	baseline?: number;
 	fontName?: string;
+}
+
+interface PageOfPositionPayload {
+	ok?: boolean;
+	page?: number;
+}
+
+interface PositionOfPagePayload {
+	ok?: boolean;
+	sec?: number;
+	para?: number;
+}
+
+interface PageSectionInfoPayload {
+	sectionIndex?: number;
 }
 
 const utf8Decoder = new TextDecoder("utf-8");
@@ -142,11 +166,44 @@ export function isHwpDistributionDocument(bytes: Uint8Array): boolean {
 	}
 }
 
+function collectEquationScriptsFromElement(root: Element): string[] {
+	const scripts: string[] = [];
+	const pushFromEquation = (eqEl: Element): void => {
+		const children = eqEl.getElementsByTagName("*");
+		for (let j = 0; j < children.length; j += 1) {
+			const child = children[j];
+			if (child && child.localName.toLowerCase() === "script") {
+				const script = (child.textContent ?? "").trim();
+				if (script.length > 0) {
+					scripts.push(script);
+				}
+				break;
+			}
+		}
+	};
+
+	if (root.localName.toLowerCase() === "equation") {
+		pushFromEquation(root);
+		return scripts;
+	}
+
+	const descendants = root.getElementsByTagName("*");
+	for (let i = 0; i < descendants.length; i += 1) {
+		const el = descendants[i];
+		if (el && el.localName.toLowerCase() === "equation") {
+			pushFromEquation(el);
+		}
+	}
+	return scripts;
+}
+
 /**
- * Extracts raw Hancom equation scripts from OWPML `.hwpx` `Contents/section*.xml`
- * `<hp:equation><hp:script>...</hp:script></hp:equation>` nodes.
+ * Extracts raw Hancom equation scripts with top-level section/paragraph ownership from
+ * OWPML `.hwpx` `Contents/section*.xml` `<hp:equation><hp:script>...</hp:script></hp:equation>` nodes.
  */
-export function extractEquationsFromHwpxBytes(bytes: Uint8Array): string[] {
+export function extractEquationsWithLocationFromHwpxBytes(
+	bytes: Uint8Array
+): RawExtractedHwpEquation[] {
 	if (!isZipContainer(bytes)) {
 		return [];
 	}
@@ -165,10 +222,14 @@ export function extractEquationsFromHwpxBytes(bytes: Uint8Array): string[] {
 			return numA - numB;
 		});
 
-	const scripts: string[] = [];
+	const extracted: RawExtractedHwpEquation[] = [];
 	const parser = new DOMParser();
 
-	for (const key of sectionKeys) {
+	for (let sectionOrderIdx = 0; sectionOrderIdx < sectionKeys.length; sectionOrderIdx += 1) {
+		const key = sectionKeys[sectionOrderIdx];
+		if (!key) {
+			continue;
+		}
 		const rawSection = entries[key];
 		if (!rawSection || rawSection.byteLength === 0) {
 			continue;
@@ -178,34 +239,72 @@ export function extractEquationsFromHwpxBytes(bytes: Uint8Array): string[] {
 		if (xmlDoc.getElementsByTagName("parsererror").length > 0) {
 			continue;
 		}
-		const allElements = xmlDoc.getElementsByTagName("*");
-		for (let i = 0; i < allElements.length; i += 1) {
-			const el = allElements[i];
-			if (!el || el.localName.toLowerCase() !== "equation") {
+		const rootEl = xmlDoc.documentElement;
+		if (!rootEl) {
+			continue;
+		}
+
+		let topParaIdx = 0;
+		let sawTopLevelParagraph = false;
+		const sectionStartCount = extracted.length;
+		for (let i = 0; i < rootEl.childNodes.length; i += 1) {
+			const node = rootEl.childNodes[i];
+			if (!node || node.nodeType !== 1) {
 				continue;
 			}
-			const children = el.getElementsByTagName("*");
-			for (let j = 0; j < children.length; j += 1) {
-				const child = children[j];
-				if (child && child.localName.toLowerCase() === "script") {
-					const script = (child.textContent ?? "").trim();
-					if (script.length > 0) {
-						scripts.push(script);
-					}
-					break;
+			const childEl = node as Element;
+			if (childEl.localName.toLowerCase() === "p") {
+				sawTopLevelParagraph = true;
+				const scripts = collectEquationScriptsFromElement(childEl);
+				for (const script of scripts) {
+					extracted.push({
+						script,
+						sectionIndex: sectionOrderIdx,
+						paraIndex: topParaIdx,
+					});
 				}
+				topParaIdx += 1;
+			} else {
+				const scripts = collectEquationScriptsFromElement(childEl);
+				for (const script of scripts) {
+					extracted.push({
+						script,
+						sectionIndex: sectionOrderIdx,
+						paraIndex: topParaIdx > 0 ? topParaIdx - 1 : 0,
+					});
+				}
+			}
+		}
+
+		if (!sawTopLevelParagraph && extracted.length === sectionStartCount) {
+			const scripts = collectEquationScriptsFromElement(rootEl);
+			for (const script of scripts) {
+				extracted.push({
+					script,
+					sectionIndex: sectionOrderIdx,
+				});
 			}
 		}
 	}
 
-	return scripts;
+	return extracted;
 }
 
 /**
- * Extracts raw Hancom equation scripts directly from HWP 5.0 CFB `BodyText/Section*`
- * `HWPTAG_EQEDIT` (tag 88) binary records.
+ * Extracts raw Hancom equation scripts from OWPML `.hwpx` `Contents/section*.xml`
+ * `<hp:equation><hp:script>...</hp:script></hp:equation>` nodes.
  */
-export function extractEquationsFromHwpCfbBytes(bytes: Uint8Array): string[] {
+export function extractEquationsFromHwpxBytes(bytes: Uint8Array): string[] {
+	return extractEquationsWithLocationFromHwpxBytes(bytes).map((item) => item.script);
+}
+
+/**
+ * Extracts raw Hancom equation scripts with top-level section/paragraph ownership directly
+ * from HWP 5.0 CFB `BodyText/Section*` `HWPTAG_EQEDIT` (tag 88) binary records.
+ */
+export function extractEquationsWithLocationFromHwpCfbBytes(
+	bytes: Uint8Array
+): RawExtractedHwpEquation[] {
 	if (!isCfbContainer(bytes)) {
 		return [];
 	}
@@ -244,8 +343,12 @@ export function extractEquationsFromHwpCfbBytes(bytes: Uint8Array): string[] {
 		}
 	);
 
-	const scripts: string[] = [];
-	for (const path of sectionPaths) {
+	const extracted: RawExtractedHwpEquation[] = [];
+	for (let sectionOrderIdx = 0; sectionOrderIdx < sectionPaths.length; sectionOrderIdx += 1) {
+		const path = sectionPaths[sectionOrderIdx];
+		if (!path) {
+			continue;
+		}
 		const entry = CFB.find(container, path);
 		if (!entry?.content) {
 			continue;
@@ -264,10 +367,12 @@ export function extractEquationsFromHwpCfbBytes(bytes: Uint8Array): string[] {
 			streamBytes.byteLength
 		);
 		let offset = 0;
+		let topParaIdx = -1;
 		while (offset + 4 <= streamBytes.byteLength) {
 			const header = view.getUint32(offset, true);
 			offset += 4;
 			const tagId = header & 0x3ff;
+			const level = (header >>> 10) & 0x3ff;
 			let size = (header >>> 20) & 0xfff;
 			if (size === 0xfff) {
 				if (offset + 4 > streamBytes.byteLength) {
@@ -280,12 +385,20 @@ export function extractEquationsFromHwpCfbBytes(bytes: Uint8Array): string[] {
 				break;
 			}
 
+			if (tagId === HWPTAG_PARA_HEADER && level === 0) {
+				topParaIdx += 1;
+			}
+
 			if (tagId === HWPTAG_EQEDIT && size >= 6) {
 				const charLen = view.getUint16(offset + 4, true);
 				if (charLen > 0 && 6 + charLen * 2 <= size) {
 					const script = decodeUtf16LeSlice(streamBytes, offset + 6, charLen).trim();
 					if (script.length > 0) {
-						scripts.push(script);
+						extracted.push({
+							script,
+							sectionIndex: sectionOrderIdx,
+							paraIndex: topParaIdx >= 0 ? topParaIdx : undefined,
+						});
 					}
 				}
 			}
@@ -294,26 +407,182 @@ export function extractEquationsFromHwpCfbBytes(bytes: Uint8Array): string[] {
 		}
 	}
 
-	return scripts;
+	return extracted;
+}
+
+/**
+ * Extracts raw Hancom equation scripts directly from HWP 5.0 CFB `BodyText/Section*`
+ * `HWPTAG_EQEDIT` (tag 88) binary records.
+ */
+export function extractEquationsFromHwpCfbBytes(bytes: Uint8Array): string[] {
+	return extractEquationsWithLocationFromHwpCfbBytes(bytes).map((item) => item.script);
+}
+
+/**
+ * Extracts raw Hancom equation scripts with location metadata from either `.hwpx` ZIP XML or `.hwp` CFB streams.
+ */
+export function extractEquationsWithLocationFromRawBytes(
+	bytes: Uint8Array
+): RawExtractedHwpEquation[] {
+	if (isZipContainer(bytes)) {
+		return extractEquationsWithLocationFromHwpxBytes(bytes);
+	}
+	if (isCfbContainer(bytes)) {
+		return extractEquationsWithLocationFromHwpCfbBytes(bytes);
+	}
+	return [];
 }
 
 /**
  * Extracts raw Hancom equation scripts from either `.hwpx` ZIP XML or `.hwp` CFB streams.
  */
 export function extractEquationsFromRawBytes(bytes: Uint8Array): string[] {
-	if (isZipContainer(bytes)) {
-		return extractEquationsFromHwpxBytes(bytes);
+	return extractEquationsWithLocationFromRawBytes(bytes).map((item) => item.script);
+}
+
+function queryPageOfPosition(
+	doc: HwpDocument,
+	pageCount: number,
+	sectionIndex: number,
+	paraIndex: number
+): number | null {
+	const candidate = doc as unknown as {
+		getPageOfPosition?: (sec: number, para: number) => string;
+	};
+	if (typeof candidate.getPageOfPosition !== "function") {
+		return null;
 	}
-	if (isCfbContainer(bytes)) {
-		return extractEquationsFromHwpCfbBytes(bytes);
+	try {
+		const raw = candidate.getPageOfPosition(sectionIndex, paraIndex);
+		const parsed = JSON.parse(raw) as PageOfPositionPayload;
+		if (
+			parsed.ok !== false &&
+			typeof parsed.page === "number" &&
+			Number.isInteger(parsed.page) &&
+			parsed.page >= 0 &&
+			parsed.page < pageCount
+		) {
+			return parsed.page;
+		}
+	} catch {
+		return null;
 	}
-	return [];
+	return null;
+}
+
+interface PageOwnershipIndex {
+	pageStarts: Array<{ pageIndex: number; sec: number; para: number }>;
+	firstPageBySection: Map<number, number>;
+}
+
+function buildPageOwnershipIndex(doc: HwpDocument, pageCount: number): PageOwnershipIndex {
+	const pageStarts: Array<{ pageIndex: number; sec: number; para: number }> = [];
+	const firstPageBySection = new Map<number, number>();
+	const docLike = doc as unknown as {
+		getPositionOfPage?: (page: number) => string;
+		getPageInfo?: (page: number) => string;
+	};
+
+	for (let p = 0; p < pageCount; p += 1) {
+		if (typeof docLike.getPositionOfPage === "function") {
+			try {
+				const pos = JSON.parse(docLike.getPositionOfPage(p)) as PositionOfPagePayload;
+				if (
+					pos.ok !== false &&
+					typeof pos.sec === "number" &&
+					Number.isInteger(pos.sec) &&
+					typeof pos.para === "number" &&
+					Number.isInteger(pos.para)
+				) {
+					pageStarts.push({ pageIndex: p, sec: pos.sec, para: pos.para });
+					if (!firstPageBySection.has(pos.sec)) {
+						firstPageBySection.set(pos.sec, p);
+					}
+				}
+			} catch {
+				// Ignore page position lookup failures.
+			}
+		}
+
+		if (typeof docLike.getPageInfo === "function") {
+			try {
+				const info = JSON.parse(docLike.getPageInfo(p)) as PageSectionInfoPayload;
+				if (
+					typeof info.sectionIndex === "number" &&
+					Number.isInteger(info.sectionIndex) &&
+					!firstPageBySection.has(info.sectionIndex)
+				) {
+					firstPageBySection.set(info.sectionIndex, p);
+				}
+			} catch {
+				// Ignore page info lookup failures.
+			}
+		}
+	}
+
+	return { pageStarts, firstPageBySection };
+}
+
+function resolveRawEquationPageIndex(
+	doc: HwpDocument,
+	pageCount: number,
+	rawEq: RawExtractedHwpEquation,
+	controlPagesBySecPara: ReadonlyMap<string, number>,
+	ownershipIndex: PageOwnershipIndex
+): number {
+	if (pageCount <= 1) {
+		return 0;
+	}
+
+	if (rawEq.paraIndex !== undefined) {
+		const exactFromWasm = queryPageOfPosition(
+			doc,
+			pageCount,
+			rawEq.sectionIndex,
+			rawEq.paraIndex
+		);
+		if (exactFromWasm !== null) {
+			return exactFromWasm;
+		}
+
+		const fromControl = controlPagesBySecPara.get(`${rawEq.sectionIndex}:${rawEq.paraIndex}`);
+		if (fromControl !== undefined && fromControl >= 0 && fromControl < pageCount) {
+			return fromControl;
+		}
+
+		let matchedPage: number | null = null;
+		for (const start of ownershipIndex.pageStarts) {
+			if (
+				start.sec < rawEq.sectionIndex ||
+				(start.sec === rawEq.sectionIndex && start.para <= rawEq.paraIndex)
+			) {
+				matchedPage = start.pageIndex;
+			} else if (start.sec > rawEq.sectionIndex) {
+				break;
+			}
+		}
+		if (matchedPage !== null) {
+			return matchedPage;
+		}
+	}
+
+	const fromSectionStart = queryPageOfPosition(doc, pageCount, rawEq.sectionIndex, 0);
+	if (fromSectionStart !== null) {
+		return fromSectionStart;
+	}
+
+	const fromSectionInfo = ownershipIndex.firstPageBySection.get(rawEq.sectionIndex);
+	if (fromSectionInfo !== undefined && fromSectionInfo >= 0 && fromSectionInfo < pageCount) {
+		return fromSectionInfo;
+	}
+
+	return Math.min(pageCount - 1, Math.max(0, rawEq.sectionIndex));
 }
 
 /**
  * Extracts all Hancom equations per page using `@rhwp/core` layout & equation APIs,
  * supplemented by raw `.hwpx` XML / `.hwp` CFB `HWPTAG_EQEDIT` parsing for nested
- * cell or header/footer equations.
+ * cell or header/footer equations while preserving section/paragraph page ownership.
  */
 export function extractEquationsByPage(
 	doc: HwpDocument,
@@ -321,7 +590,9 @@ export function extractEquationsByPage(
 ): Map<number, HwpExtractedEquation[]> {
 	const pageCount = Math.max(0, doc.pageCount());
 	const byPage = new Map<number, HwpExtractedEquation[]>();
-	const discoveredCounts = new Map<string, number>();
+	const remainingByLocation = new Map<string, number>();
+	const remainingUnlocated = new Map<string, number>();
+	const controlPagesBySecPara = new Map<string, number>();
 	let nextId = 1;
 
 	for (let pageIndex = 0; pageIndex < pageCount; pageIndex += 1) {
@@ -329,20 +600,53 @@ export function extractEquationsByPage(
 		const pageEquations: HwpExtractedEquation[] = [];
 
 		for (const ctrl of controls) {
+			if (typeof ctrl.secIdx === "number" && typeof ctrl.paraIdx === "number") {
+				const ownerKey = `${ctrl.secIdx}:${ctrl.paraIdx}`;
+				if (!controlPagesBySecPara.has(ownerKey)) {
+					controlPagesBySecPara.set(ownerKey, pageIndex);
+				}
+			}
+
 			if (ctrl.type !== "equation") {
 				continue;
 			}
+			const hasExplicitLocation =
+				typeof ctrl.secIdx === "number" && typeof ctrl.paraIdx === "number";
 			const secIdx = ctrl.secIdx ?? 0;
 			const paraIdx = ctrl.paraIdx ?? 0;
 			const controlIdx = ctrl.controlIdx ?? 0;
+			const cellIdx = typeof ctrl.cellIdx === "number" ? ctrl.cellIdx : -1;
+			const cellParaIdx = typeof ctrl.cellParaIdx === "number" ? ctrl.cellParaIdx : -1;
 
 			let script = "";
 			try {
-				const propsRaw = doc.getEquationProperties(secIdx, paraIdx, controlIdx, -1, -1);
+				const propsRaw = doc.getEquationProperties(
+					secIdx,
+					paraIdx,
+					controlIdx,
+					cellIdx,
+					cellParaIdx
+				);
 				const props = JSON.parse(propsRaw) as EquationPropertiesPayload;
 				script = (props.script ?? "").trim();
 			} catch {
 				script = "";
+			}
+
+			if (!script && (cellIdx !== -1 || cellParaIdx !== -1)) {
+				try {
+					const fallbackPropsRaw = doc.getEquationProperties(
+						secIdx,
+						paraIdx,
+						controlIdx,
+						-1,
+						-1
+					);
+					const fallbackProps = JSON.parse(fallbackPropsRaw) as EquationPropertiesPayload;
+					script = (fallbackProps.script ?? "").trim();
+				} catch {
+					script = "";
+				}
 			}
 
 			if (!script) {
@@ -374,7 +678,12 @@ export function extractEquationsByPage(
 			});
 			nextId += 1;
 
-			discoveredCounts.set(script, (discoveredCounts.get(script) ?? 0) + 1);
+			if (hasExplicitLocation) {
+				const locKey = `${secIdx}:${paraIdx}:${script}`;
+				remainingByLocation.set(locKey, (remainingByLocation.get(locKey) ?? 0) + 1);
+			} else {
+				remainingUnlocated.set(script, (remainingUnlocated.get(script) ?? 0) + 1);
+			}
 		}
 
 		if (pageEquations.length > 0) {
@@ -383,35 +692,57 @@ export function extractEquationsByPage(
 	}
 
 	// Merge any equations present in raw HWPX/HWP container streams that were not exposed
-	// by top-level page control layout (e.g. inside nested tables, headers, or footnotes).
+	// by page control layout (e.g. inside nested tables, headers, or footnotes), attributing
+	// each equation to its actual section/paragraph page rather than collapsing onto page 1.
 	if (rawBytes && pageCount > 0) {
-		const rawScripts = extractEquationsFromRawBytes(rawBytes);
-		const seenRawCounts = new Map<string, number>();
-		const fallbackPageIndex = byPage.size > 0 ? Math.min(...byPage.keys()) : 0;
+		const rawEquations = extractEquationsWithLocationFromRawBytes(rawBytes);
+		let ownershipIndex: PageOwnershipIndex | null = null;
 
-		for (const script of rawScripts) {
-			const seen = (seenRawCounts.get(script) ?? 0) + 1;
-			seenRawCounts.set(script, seen);
-			const alreadyFound = discoveredCounts.get(script) ?? 0;
-			if (seen <= alreadyFound) {
+		for (const rawEq of rawEquations) {
+			if (rawEq.paraIndex !== undefined) {
+				const locKey = `${rawEq.sectionIndex}:${rawEq.paraIndex}:${rawEq.script}`;
+				const foundAtLoc = remainingByLocation.get(locKey) ?? 0;
+				if (foundAtLoc > 0) {
+					remainingByLocation.set(locKey, foundAtLoc - 1);
+					continue;
+				}
+			}
+
+			const foundUnlocated = remainingUnlocated.get(rawEq.script) ?? 0;
+			if (foundUnlocated > 0) {
+				remainingUnlocated.set(rawEq.script, foundUnlocated - 1);
 				continue;
 			}
 
-			const latex = hwpEquationToLatex(script);
+			const latex = hwpEquationToLatex(rawEq.script);
 			if (!latex) {
 				continue;
 			}
 
-			const targetList = byPage.get(fallbackPageIndex) ?? [];
+			if (!ownershipIndex) {
+				ownershipIndex = buildPageOwnershipIndex(doc, pageCount);
+			}
+
+			const targetPageIndex = resolveRawEquationPageIndex(
+				doc,
+				pageCount,
+				rawEq,
+				controlPagesBySecPara,
+				ownershipIndex
+			);
+
+			const targetList = byPage.get(targetPageIndex) ?? [];
 			targetList.push({
 				id: `hwp-eq-${nextId}`,
-				pageIndex: fallbackPageIndex,
-				script,
+				pageIndex: targetPageIndex,
+				script: rawEq.script,
 				latex,
-				display: shouldUseDisplayMath(script, latex),
+				display: shouldUseDisplayMath(rawEq.script, latex),
+				sectionIndex: rawEq.sectionIndex,
+				paraIndex: rawEq.paraIndex,
 			});
 			nextId += 1;
-			byPage.set(fallbackPageIndex, targetList);
+			byPage.set(targetPageIndex, targetList);
 		}
 	}
 

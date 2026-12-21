@@ -1,7 +1,6 @@
 import type { App, TFile } from "obsidian";
 import {
 	isOfficeExtension,
-	PasswordRequiredError,
 	type IndexedDocumentRecord,
 	type OfficeExtension,
 } from "../contracts/types";
@@ -185,6 +184,16 @@ export class VaultOfficeIndexer {
 			const mtime = file.stat?.mtime ?? 0;
 			const size = file.stat?.size ?? 0;
 			const adapter = this.host.registry.getAdapterForExtension(extension);
+			const hadExistingRecord = existingByPath.has(file.path);
+
+			const removeStaleIndexRecord = async (): Promise<void> => {
+				if (!hadExistingRecord) {
+					return;
+				}
+				await this.host.cache.deleteIndexRecord(file.path);
+				existingByPath.delete(file.path);
+				removedCount += 1;
+			};
 
 			if (adapter?.extractIndexData) {
 				try {
@@ -207,14 +216,18 @@ export class VaultOfficeIndexer {
 						this.skippedSignatures.delete(file.path);
 						indexedCount += 1;
 					} else {
+						await removeStaleIndexRecord();
 						this.skippedSignatures.set(file.path, fileSignature(mtime, size));
 						skippedFailedCount += 1;
 					}
-				} catch (error) {
-					// Cleanly skip password-protected, corrupted, or unreadable files during indexing.
-					if (error instanceof PasswordRequiredError || error instanceof Error) {
-						this.skippedSignatures.set(file.path, fileSignature(mtime, size));
+				} catch {
+					if (this.disposed) {
+						break;
 					}
+					// Cleanly skip password-protected, corrupted, or unreadable files during indexing,
+					// and remove any stale search_index record from a previous readable version.
+					await removeStaleIndexRecord();
+					this.skippedSignatures.set(file.path, fileSignature(mtime, size));
 					skippedFailedCount += 1;
 				}
 			}

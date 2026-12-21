@@ -39,8 +39,123 @@ export interface FormatCompanionNoteOptions {
 	extractedMarkdown?: string;
 }
 
+const MAX_COMPANION_COLLISION_ATTEMPTS = 1000;
+
 function escapeYamlDoubleQuoted(value: string): string {
 	return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+function unquoteYamlScalar(rawValue: string): string {
+	const trimmed = rawValue.trim();
+	if (!trimmed) {
+		return "";
+	}
+	if (trimmed.startsWith('"')) {
+		let out = "";
+		let escaped = false;
+		for (let i = 1; i < trimmed.length; i += 1) {
+			const ch = trimmed[i] ?? "";
+			if (escaped) {
+				if (ch === "n") {
+					out += "\n";
+				} else if (ch === "t") {
+					out += "\t";
+				} else {
+					out += ch;
+				}
+				escaped = false;
+				continue;
+			}
+			if (ch === "\\") {
+				escaped = true;
+				continue;
+			}
+			if (ch === '"') {
+				return out.trim();
+			}
+			out += ch;
+		}
+		return out.trim();
+	}
+	if (trimmed.startsWith("'")) {
+		let out = "";
+		for (let i = 1; i < trimmed.length; i += 1) {
+			const ch = trimmed[i] ?? "";
+			if (ch === "'") {
+				if (trimmed[i + 1] === "'") {
+					out += "'";
+					i += 1;
+					continue;
+				}
+				return out.trim();
+			}
+			out += ch;
+		}
+		return out.trim();
+	}
+	const commentIdx = trimmed.indexOf(" #");
+	return (commentIdx >= 0 ? trimmed.slice(0, commentIdx) : trimmed).trim();
+}
+
+/**
+ * Extracts the YAML frontmatter `source:` value from a companion Markdown note, if present.
+ */
+export function extractCompanionSourceFromMarkdown(markdown: string): string | null {
+	const normalized = markdown.startsWith("\uFEFF") ? markdown.slice(1) : markdown;
+	const lines = normalized.split(/\r?\n/);
+	if (lines[0]?.trim() !== "---") {
+		return null;
+	}
+	for (let i = 1; i < lines.length; i += 1) {
+		const line = lines[i] ?? "";
+		const trimmed = line.trim();
+		if (trimmed === "---" || trimmed === "...") {
+			return null;
+		}
+		const match = /^source[ \t]*:(.*)$/.exec(line);
+		if (match) {
+			const value = unquoteYamlScalar(match[1] ?? "");
+			return value.length > 0 ? value : null;
+		}
+	}
+	return null;
+}
+
+function companionNoteMatchesSource(markdown: string, filePath: string): boolean {
+	const source = extractCompanionSourceFromMarkdown(markdown);
+	if (!source) {
+		return false;
+	}
+	const expectedRaw = formatLocationLink(filePath, { kind: "none" });
+	const expectedNormalized = formatLocationLink(normalizePath(filePath), { kind: "none" });
+	return source === expectedRaw || source === expectedNormalized;
+}
+
+function buildCompanionCandidatePath(
+	folder: string,
+	basename: string,
+	suffixIndex: number
+): string {
+	const fileName = suffixIndex === 0 ? `${basename}.md` : `${basename} (${suffixIndex}).md`;
+	return folder ? normalizePath(`${folder}/${fileName}`) : normalizePath(fileName);
+}
+
+async function readExistingMarkdown(app: App, file: TFile): Promise<string | null> {
+	const vault = app.vault as {
+		cachedRead?: (target: TFile) => Promise<string>;
+		read?: (target: TFile) => Promise<string>;
+	};
+	try {
+		if (typeof vault.cachedRead === "function") {
+			return await vault.cachedRead(file);
+		}
+		if (typeof vault.read === "function") {
+			return await vault.read(file);
+		}
+	} catch {
+		return null;
+	}
+	return null;
 }
 
 function escapeLinkAlias(alias: string): string {
@@ -238,15 +353,36 @@ export async function createOrOpenCompanionNote(
 	}
 ): Promise<CompanionNoteResult | null> {
 	try {
-		const { folder, path } = resolveCompanionNotePath(
+		const { folder } = resolveCompanionNotePath(
 			file,
 			host.settings.companionNoteFolder
 		);
-		const existing = host.app.vault.getAbstractFileByPath(path);
-		if (isVaultFile(existing)) {
-			new Notice(t("toast.companionNoteOpened", { path: existing.path }));
-			await host.app.workspace.getLeaf(options?.openInNewLeaf ?? true).openFile(existing);
-			return { status: "opened", file: existing, path: existing.path };
+		let targetPath: string | null = null;
+
+		for (let suffix = 0; suffix < MAX_COMPANION_COLLISION_ATTEMPTS; suffix += 1) {
+			const candidatePath = buildCompanionCandidatePath(folder, file.basename, suffix);
+			const existing = host.app.vault.getAbstractFileByPath(candidatePath);
+			if (!existing) {
+				targetPath = candidatePath;
+				break;
+			}
+			if (isVaultFile(existing)) {
+				const existingContent = await readExistingMarkdown(host.app, existing);
+				if (
+					existingContent !== null &&
+					companionNoteMatchesSource(existingContent, file.path)
+				) {
+					new Notice(t("toast.companionNoteOpened", { path: existing.path }));
+					await host.app.workspace
+						.getLeaf(options?.openInNewLeaf ?? true)
+						.openFile(existing);
+					return { status: "opened", file: existing, path: existing.path };
+				}
+			}
+		}
+
+		if (!targetPath) {
+			throw new Error("Unable to allocate unique companion note path.");
 		}
 
 		const extracted = await extractDocumentForCompanion(host, file, options?.activeSession);
@@ -267,7 +403,7 @@ export async function createOrOpenCompanionNote(
 			extractedMarkdown: extracted.markdown,
 		});
 
-		const createdFile = await host.app.vault.create(path, content);
+		const createdFile = await host.app.vault.create(targetPath, content);
 		new Notice(t("toast.companionNoteCreated", { path: createdFile.path }));
 		await host.app.workspace.getLeaf(options?.openInNewLeaf ?? true).openFile(createdFile);
 		return { status: "created", file: createdFile, path: createdFile.path };
