@@ -1,0 +1,471 @@
+/* ==========================================================================
+   NeOfficeViewer — Excel & CSV/TSV Virtualized Grid Styles
+   ========================================================================== */
+
+.ne-excel-root {
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	height: 100%;
+	min-height: 480px;
+	gap: 8px;
+	box-sizing: border-box;
+	--ne-excel-zoom: 1;
+}
+
+.ne-excel-hidden {
+	display: none !important;
+}
+
+/* Formula & action bar */
+.ne-excel-formula-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 10px;
+	border-radius: var(--radius-s, 4px);
+	border: 1px solid var(--background-modifier-border);
+	background-color: var(--background-secondary);
+}
+
+.ne-excel-address-badge {
+	min-width: 56px;
+	padding: 2px 8px;
+	text-align: center;
+	font-size: var(--font-ui-small, 12px);
+	font-family: var(--font-monospace);
+	font-weight: 600;
+	border-radius: var(--radius-s, 4px);
+	border: 1px solid var(--background-modifier-border);
+	background-color: var(--background-primary);
+	color: var(--text-normal);
+}
+
+.ne-excel-fx-label {
+	font-style: italic;
+	font-weight: 700;
+	font-family: Georgia, serif;
+	color: var(--text-muted);
+	user-select: none;
+}
+
+.ne-excel-formula-value {
+	flex: 1 1 200px;
+	min-height: 24px;
+	padding: 3px 8px;
+	border-radius: var(--radius-s, 4px);
+	border: 1px solid var(--background-modifier-border);
+	background-color: var(--background-primary);
+	color: var(--text-normal);
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-small, 12px);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.ne-excel-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+
+.ne-excel-btn {
+	padding: 4px 8px;
+	border-radius: var(--radius-s, 4px);
+	border: 1px solid var(--background-modifier-border);
+	background-color: var(--background-primary);
+	color: var(--text-normal);
+	font-size: var(--font-ui-smaller, 11px);
+	cursor: pointer;
+}
+
+.ne-excel-btn:hover {
+	background-color: var(--background-modifier-hover);
+}
+
+.ne-excel-btn.is-active {
+	background-color: var(--interactive-accent);
+	color: var(--text-on-accent);
+	border-color: var(--interactive-accent);
+}
+
+/* Main grid + charts/figures split */
+.ne-excel-main-area {
+	display: flex;
+	flex: 1 1 auto;
+	min-height: 360px;
+	gap: 10px;
+	overflow: hidden;
+}
+
+.ne-excel-grid-shell {
+	flex: 1 1 auto;
+	min-width: 0;
+	min-height: 360px;
+	height: 100%;
+	overflow: hidden;
+	position: relative;
+	border: 1px solid #d1d5db;
+	outline: none;
+}
+
+.ne-excel-viewport {
+	width: 100%;
+	height: 100%;
+	min-height: 360px;
+	max-height: calc(100vh - 220px);
+	overflow: auto;
+	position: relative;
+	background-color: #ffffff;
+	color: #111827;
+	font-family: var(--font-interface, system-ui, sans-serif);
+	font-size: calc(13px * var(--ne-excel-zoom, 1));
+}
+
+.ne-excel-canvas-sizer {
+	position: relative;
+	width: var(--ne-grid-width, 100%);
+	height: var(--ne-grid-height, 100%);
+}
+
+.ne-excel-cells-layer,
+.ne-excel-frozen-top,
+.ne-excel-frozen-left,
+.ne-excel-frozen-corner,
+.ne-excel-col-headers,
+.ne-excel-row-headers {
+	position: absolute;
+	top: 0;
+	left: 0;
+}
+
+.ne-excel-cells-layer {
+	z-index: 1;
+}
+
+.ne-excel-frozen-top {
+	z-index: 2;
+	transform: translate3d(0, var(--ne-scroll-y, 0px), 0);
+}
+
+.ne-excel-frozen-left {
+	z-index: 3;
+	transform: translate3d(var(--ne-scroll-x, 0px), 0, 0);
+}
+
+.ne-excel-frozen-corner {
+	z-index: 4;
+	transform: translate3d(var(--ne-scroll-x, 0px), var(--ne-scroll-y, 0px), 0);
+}
+
+.ne-excel-col-headers {
+	z-index: 5;
+	transform: translate3d(0, var(--ne-scroll-y, 0px), 0);
+	pointer-events: none;
+}
+
+.ne-excel-row-headers {
+	z-index: 5;
+	transform: translate3d(var(--ne-scroll-x, 0px), 0, 0);
+	pointer-events: none;
+}
+
+.ne-excel-corner-header {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: 52px;
+	height: 28px;
+	z-index: 6;
+	transform: translate3d(var(--ne-scroll-x, 0px), var(--ne-scroll-y, 0px), 0);
+	background-color: #f3f4f6;
+	border-right: 1px solid #cbd5e1;
+	border-bottom: 1px solid #cbd5e1;
+	box-sizing: border-box;
+}
+
+.ne-excel-col-header {
+	position: absolute;
+	top: 0;
+	left: 0;
+	height: 28px;
+	width: var(--ne-w, 104px);
+	transform: translate3d(var(--ne-x, 0px), 0, 0);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background-color: #f3f4f6;
+	color: #374151;
+	font-size: 11px;
+	font-weight: 600;
+	border-right: 1px solid #cbd5e1;
+	border-bottom: 1px solid #cbd5e1;
+	box-sizing: border-box;
+	user-select: none;
+}
+
+.ne-excel-row-header {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: 52px;
+	height: var(--ne-h, 26px);
+	transform: translate3d(0, var(--ne-y, 0px), 0);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background-color: #f3f4f6;
+	color: #374151;
+	font-size: 11px;
+	font-variant-numeric: tabular-nums;
+	border-right: 1px solid #cbd5e1;
+	border-bottom: 1px solid #cbd5e1;
+	box-sizing: border-box;
+	user-select: none;
+}
+
+.ne-excel-col-header.is-frozen,
+.ne-excel-row-header.is-frozen {
+	z-index: 2;
+}
+
+.ne-excel-col-header.is-selected,
+.ne-excel-row-header.is-selected {
+	background-color: #dbeafe;
+	color: #1d4ed8;
+}
+
+/* Virtualized 2D cells */
+.ne-excel-cell {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: var(--ne-w, 104px);
+	height: var(--ne-h, 26px);
+	transform: translate3d(var(--ne-x, 0px), var(--ne-y, 0px), 0);
+	padding: 0 6px;
+	display: flex;
+	align-items: center;
+	justify-content: flex-start;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	border-right: 1px solid #e5e7eb;
+	border-bottom: 1px solid #e5e7eb;
+	background-color: #ffffff;
+	color: #111827;
+	box-sizing: border-box;
+	user-select: none;
+	cursor: cell;
+}
+
+.ne-excel-cell--has-bg {
+	background-color: var(--ne-cell-bg, #ffffff);
+}
+
+.ne-excel-cell--has-fg {
+	color: var(--ne-cell-fg, #111827);
+}
+
+.ne-excel-cell--bold {
+	font-weight: 700;
+}
+
+.ne-excel-cell--italic {
+	font-style: italic;
+}
+
+.ne-excel-cell--right {
+	justify-content: flex-end;
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+
+.ne-excel-cell--center {
+	justify-content: center;
+	text-align: center;
+}
+
+.ne-excel-cell--merged {
+	z-index: 2;
+}
+
+.ne-excel-cell.is-selected {
+	background-color: rgba(59, 130, 246, 0.14);
+}
+
+.ne-excel-cell.is-anchor {
+	outline: 2px solid #2563eb;
+	outline-offset: -2px;
+	z-index: 3;
+}
+
+.ne-excel-cell.is-search-hit {
+	background-color: #fde047;
+	color: #111111;
+}
+
+/* Collapsible Sheet Charts & Figures drawer */
+.ne-excel-figures-drawer {
+	width: 340px;
+	flex-shrink: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 10px;
+	border-radius: var(--radius-s, 4px);
+	border: 1px solid var(--background-modifier-border);
+	background-color: var(--background-secondary);
+	overflow-y: auto;
+	max-height: calc(100vh - 220px);
+}
+
+.ne-excel-figures-header {
+	font-size: var(--font-ui-small, 12px);
+	font-weight: 600;
+	color: var(--text-normal);
+}
+
+.ne-excel-figures-body {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.ne-excel-figure-card {
+	margin: 0;
+	padding: 8px;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 6px;
+}
+
+.ne-excel-figure-card svg.ne-chart,
+.ne-excel-figure-img {
+	max-width: 100%;
+	height: auto;
+	display: block;
+}
+
+.ne-excel-figure-caption {
+	font-size: 11px;
+	color: #4b5563;
+}
+
+/* Bottom Sheet Tabs + Status Bar */
+.ne-excel-footer-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 4px 8px;
+	border-radius: var(--radius-s, 4px);
+	border: 1px solid var(--background-modifier-border);
+	background-color: var(--background-secondary);
+}
+
+.ne-excel-sheet-tabs {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px;
+}
+
+.ne-excel-sheet-tab {
+	padding: 4px 10px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s, 4px);
+	background-color: var(--background-primary);
+	color: var(--text-muted);
+	font-size: var(--font-ui-small, 12px);
+	cursor: pointer;
+}
+
+.ne-excel-sheet-tab:hover {
+	color: var(--text-normal);
+	background-color: var(--background-modifier-hover);
+}
+
+.ne-excel-sheet-tab.is-active {
+	background-color: var(--interactive-accent);
+	color: var(--text-on-accent);
+	border-color: var(--interactive-accent);
+	font-weight: 600;
+}
+
+.ne-excel-status-stats {
+	font-size: var(--font-ui-smaller, 11px);
+	font-variant-numeric: tabular-nums;
+	color: var(--text-muted);
+}
+
+.ne-excel-empty {
+	padding: 24px;
+	color: #6b7280;
+	font-size: 13px;
+}
+
+/* Compact range embed table */
+.ne-excel-embed-root {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	width: 100%;
+}
+
+.ne-excel-embed-caption {
+	font-size: var(--font-ui-smaller, 11px);
+	font-family: var(--font-monospace);
+	color: var(--text-muted);
+}
+
+.ne-excel-embed-table-wrap {
+	width: 100%;
+	overflow-x: auto;
+	padding: 8px;
+}
+
+.ne-excel-embed-table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 13px;
+}
+
+.ne-excel-embed-cell {
+	border: 1px solid #d1d5db;
+	padding: 5px 8px;
+	color: #111827;
+}
+
+.ne-excel-embed-table th.ne-excel-embed-cell {
+	background-color: #f3f4f6;
+	font-weight: 600;
+}
+
+/* Smart dark mode on standalone .ne-excel-root / embed */
+.ne-excel-root.ne-office-smart-dark .ne-office-paper,
+.ne-excel-embed-root.ne-office-smart-dark .ne-office-paper {
+	filter: invert(0.92) hue-rotate(180deg);
+}
+
+.ne-excel-root.ne-office-smart-dark .ne-office-paper img,
+.ne-excel-root.ne-office-smart-dark .ne-office-paper svg.ne-chart,
+.ne-excel-root.ne-office-smart-dark .ne-office-paper .ne-preserve-color {
+	filter: invert(1) hue-rotate(180deg);
+}
+
+@media (max-width: 720px) {
+	.ne-excel-main-area {
+		flex-direction: column;
+	}
+
+	.ne-excel-figures-drawer {
+		width: 100%;
+		max-height: 240px;
+	}
+}

@@ -1,0 +1,324 @@
+/* ==========================================================================
+   NeOfficeViewer — Word Viewer Styles (.docx / .docm / .dotx / .dotm / .doc)
+   ========================================================================== */
+
+.ne-word-root {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	width: 100%;
+	gap: 12px;
+	box-sizing: border-box;
+}
+
+.ne-word-stage {
+	width: 100%;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	--ne-word-zoom: 1;
+	transform: scale(var(--ne-word-zoom, 1));
+	transform-origin: top center;
+}
+
+.ne-word-content {
+	width: 100%;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+}
+
+/* Override docx-preview default gray wrapper so Obsidian viewport chrome stays seamless */
+.ne-word-content .ne-docx-wrapper {
+	background: transparent !important;
+	padding: 0 !important;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	width: 100%;
+	gap: 20px;
+}
+
+.ne-word-layout-page .ne-word-content section.ne-docx,
+.ne-word-layout-page .ne-word-content .ne-legacy-doc {
+	width: min(860px, 100%);
+	max-width: 100%;
+	margin-bottom: 16px;
+	box-shadow: 0 2px 12px rgba(0, 0, 0, 0.14);
+	border-radius: var(--radius-s, 4px);
+	background-color: #ffffff;
+	color: #111111;
+}
+
+/* Continuous reading view removes page shadows/gaps and expands readable width */
+.ne-word-layout-continuous .ne-word-content .ne-docx-wrapper {
+	gap: 0;
+}
+
+.ne-word-layout-continuous .ne-word-content section.ne-docx,
+.ne-word-layout-continuous .ne-word-content .ne-legacy-doc {
+	width: 100% !important;
+	max-width: 1040px !important;
+	min-height: 0 !important;
+	margin: 0 !important;
+	padding: 20px 32px !important;
+	box-shadow: none !important;
+	border-radius: 0 !important;
+	border-bottom: 1px dashed rgba(0, 0, 0, 0.12);
+}
+
+.ne-word-layout-continuous .ne-word-content section.ne-docx:last-child {
+	border-bottom: none;
+}
+
+/* Collapsible inline TOC bar */
+.ne-word-inline-toc-bar {
+	width: min(860px, 100%);
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.ne-word-layout-continuous .ne-word-inline-toc-bar {
+	width: min(1040px, 100%);
+}
+
+.ne-word-toc-toggle {
+	align-self: flex-start;
+	padding: 4px 10px;
+	border-radius: var(--radius-s, 4px);
+	border: 1px solid var(--background-modifier-border);
+	background-color: var(--background-secondary);
+	color: var(--text-normal);
+	font-size: var(--font-ui-small, 12px);
+	cursor: pointer;
+}
+
+.ne-word-toc-toggle:hover {
+	background-color: var(--background-modifier-hover);
+}
+
+.ne-word-toc-panel {
+	padding: 8px 10px;
+	border-radius: var(--radius-s, 4px);
+	border: 1px solid var(--background-modifier-border);
+	background-color: var(--background-primary);
+	max-height: 240px;
+	overflow-y: auto;
+}
+
+.ne-word-toc-collapsed {
+	display: none;
+}
+
+.ne-word-toc-list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.ne-word-toc-item {
+	display: block;
+	width: 100%;
+	text-align: left;
+	padding: 4px 8px;
+	padding-left: calc(8px + (var(--ne-toc-depth, 0) * 14px));
+	border: none;
+	border-radius: var(--radius-s, 4px);
+	background: transparent;
+	color: var(--text-normal);
+	font-size: var(--font-ui-small, 12px);
+	cursor: pointer;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.ne-word-toc-item:hover {
+	background-color: var(--background-modifier-hover);
+}
+
+.ne-word-toc-item.is-active {
+	background-color: var(--interactive-accent);
+	color: var(--text-on-accent);
+	font-weight: 600;
+}
+
+/* Hydrated Math, Charts, and SmartArt */
+.ne-word-content .ne-math-widget {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 1px 4px;
+	border-radius: 3px;
+	cursor: pointer;
+	transition: background-color 120ms ease;
+}
+
+.ne-word-content .ne-math-block {
+	display: flex;
+	justify-content: center;
+	margin: 10px 0;
+	padding: 6px 10px;
+}
+
+.ne-word-content .ne-math-interactive:hover {
+	background-color: rgba(59, 130, 246, 0.12);
+}
+
+.ne-word-content .ne-math-copied {
+	background-color: rgba(16, 185, 129, 0.2);
+}
+
+.ne-word-content .ne-math-copy-badge {
+	font-size: 10px;
+	padding: 1px 4px;
+	border-radius: 3px;
+	background-color: rgba(15, 23, 42, 0.08);
+	color: #334155;
+	opacity: 0;
+	transition: opacity 120ms ease;
+}
+
+.ne-word-content .ne-math-interactive:hover .ne-math-copy-badge,
+.ne-word-content .ne-math-interactive:focus-visible .ne-math-copy-badge {
+	opacity: 1;
+}
+
+.ne-word-chart-figure,
+.ne-word-smartart-figure {
+	margin: 12px auto;
+	padding: 8px;
+	display: flex;
+	justify-content: center;
+	max-width: 100%;
+	overflow-x: auto;
+}
+
+.ne-word-chart-figure svg.ne-chart,
+.ne-word-smartart-figure svg.ne-smartart {
+	max-width: 100%;
+	height: auto;
+	display: block;
+}
+
+/* Search highlights */
+.ne-word-search-hit {
+	background-color: #fde047;
+	color: #111111;
+	border-radius: 2px;
+	padding: 0 1px;
+}
+
+.ne-word-search-hit.is-active {
+	background-color: #f97316;
+	color: #ffffff;
+	outline: 2px solid #ea580c;
+}
+
+/* Legacy .doc styling */
+.ne-legacy-doc {
+	padding: 32px 36px;
+	line-height: 1.6;
+	font-family: var(--font-text, Georgia, serif);
+	font-size: 15px;
+}
+
+.ne-legacy-doc-header {
+	padding-bottom: 8px;
+	margin-bottom: 16px;
+	border-bottom: 1px solid #e5e7eb;
+	color: #6b7280;
+	font-size: 12px;
+}
+
+.ne-legacy-paragraph--indented {
+	margin-left: var(--ne-para-indent, 0pt);
+}
+
+.ne-legacy-run--colored {
+	color: var(--ne-run-color, inherit);
+}
+
+.ne-legacy-run--sized {
+	font-size: var(--ne-run-size, inherit);
+}
+
+.ne-legacy-align-center {
+	text-align: center;
+}
+
+.ne-legacy-align-right {
+	text-align: right;
+}
+
+.ne-legacy-align-justify {
+	text-align: justify;
+}
+
+.ne-legacy-table {
+	width: 100%;
+	border-collapse: collapse;
+	margin: 12px 0;
+}
+
+.ne-legacy-table-cell {
+	border: 1px solid #d1d5db;
+	padding: 6px 10px;
+	vertical-align: top;
+}
+
+.ne-legacy-table th.ne-legacy-table-cell {
+	background-color: #f3f4f6;
+	font-weight: 600;
+}
+
+.ne-legacy-image {
+	max-width: 100%;
+	height: auto;
+	display: block;
+	margin: 8px auto;
+}
+
+.ne-legacy-page-break {
+	border: none;
+	border-top: 2px dashed #d1d5db;
+	margin: 24px 0;
+}
+
+.ne-legacy-footnotes {
+	margin-top: 24px;
+	padding-top: 12px;
+	border-top: 1px solid #d1d5db;
+	font-size: 13px;
+	color: #374151;
+}
+
+/* Embed mode */
+.ne-word-embed .ne-word-embed-section {
+	width: 100%;
+	padding: 16px 20px;
+}
+
+/* Smart dark mode on standalone .ne-word-root */
+.ne-word-root.ne-office-smart-dark .ne-office-paper {
+	filter: invert(0.92) hue-rotate(180deg);
+}
+
+.ne-word-root.ne-office-smart-dark .ne-office-paper img,
+.ne-word-root.ne-office-smart-dark .ne-office-paper canvas,
+.ne-word-root.ne-office-smart-dark .ne-office-paper .ne-preserve-color,
+.ne-word-root.ne-office-smart-dark .ne-office-paper svg.ne-chart,
+.ne-word-root.ne-office-smart-dark .ne-office-paper svg.ne-smartart {
+	filter: invert(1) hue-rotate(180deg);
+}
+
+.ne-word-root.ne-office-smart-dark .ne-office-paper .ne-preserve-color img,
+.ne-word-root.ne-office-smart-dark .ne-office-paper .ne-preserve-color canvas,
+.ne-word-root.ne-office-smart-dark .ne-office-paper .ne-preserve-color svg.ne-chart,
+.ne-word-root.ne-office-smart-dark .ne-office-paper .ne-preserve-color svg.ne-smartart {
+	filter: none;
+}
