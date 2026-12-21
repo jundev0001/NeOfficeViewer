@@ -235,7 +235,7 @@
 }
 
 .ne-office-stage {
-	width: calc(100% * var(--ne-office-zoom, 1));
+	width: 100%;
 	display: flex;
 	flex-direction: column;
 	align-items: center;
