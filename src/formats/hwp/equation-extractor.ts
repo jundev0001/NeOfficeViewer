@@ -4,7 +4,14 @@ import { inflateSync, unzipSync } from "fflate";
 import { hwpEquationToLatex } from "../../core/math";
 import { isCfbContainer, isZipContainer } from "../../core/media";
 
+const HWPTAG_PARA_HEADER = 66;
 const HWPTAG_EQEDIT = 88;
+
+interface RawEquation {
+	script: string;
+	sectionIndex: number;
+	paraIndex: number;
+}
 const HWPX_SECTION_PATH_PATTERN = /^contents\/section(\d*)\.xml$/i;
 const HWP_BODY_SECTION_PATTERN = /bodytext\/section(\d+)$/i;
 
@@ -147,6 +154,10 @@ export function isHwpDistributionDocument(bytes: Uint8Array): boolean {
  * `<hp:equation><hp:script>...</hp:script></hp:equation>` nodes.
  */
 export function extractEquationsFromHwpxBytes(bytes: Uint8Array): string[] {
+	return extractHwpxEquations(bytes).map(({ script }) => script);
+}
+
+function extractHwpxEquations(bytes: Uint8Array): RawEquation[] {
 	if (!isZipContainer(bytes)) {
 		return [];
 	}
@@ -165,7 +176,7 @@ export function extractEquationsFromHwpxBytes(bytes: Uint8Array): string[] {
 			return numA - numB;
 		});
 
-	const scripts: string[] = [];
+	const scripts: RawEquation[] = [];
 	const parser = new DOMParser();
 
 	for (const key of sectionKeys) {
@@ -178,9 +189,14 @@ export function extractEquationsFromHwpxBytes(bytes: Uint8Array): string[] {
 		if (xmlDoc.getElementsByTagName("parsererror").length > 0) {
 			continue;
 		}
+		const sectionIndex = Number(HWPX_SECTION_PATH_PATTERN.exec(key.replace(/\\/g, "/"))?.[1] ?? 0);
+		let paraIndex = -1;
 		const allElements = xmlDoc.getElementsByTagName("*");
 		for (let i = 0; i < allElements.length; i += 1) {
 			const el = allElements[i];
+			if (el?.parentElement === xmlDoc.documentElement && el.localName.toLowerCase() === "p") {
+				paraIndex += 1;
+			}
 			if (!el || el.localName.toLowerCase() !== "equation") {
 				continue;
 			}
@@ -190,7 +206,7 @@ export function extractEquationsFromHwpxBytes(bytes: Uint8Array): string[] {
 				if (child && child.localName.toLowerCase() === "script") {
 					const script = (child.textContent ?? "").trim();
 					if (script.length > 0) {
-						scripts.push(script);
+						scripts.push({ script, sectionIndex, paraIndex });
 					}
 					break;
 				}
@@ -206,6 +222,10 @@ export function extractEquationsFromHwpxBytes(bytes: Uint8Array): string[] {
  * `HWPTAG_EQEDIT` (tag 88) binary records.
  */
 export function extractEquationsFromHwpCfbBytes(bytes: Uint8Array): string[] {
+	return extractCfbEquations(bytes).map(({ script }) => script);
+}
+
+function extractCfbEquations(bytes: Uint8Array): RawEquation[] {
 	if (!isCfbContainer(bytes)) {
 		return [];
 	}
@@ -244,8 +264,10 @@ export function extractEquationsFromHwpCfbBytes(bytes: Uint8Array): string[] {
 		}
 	);
 
-	const scripts: string[] = [];
+	const scripts: RawEquation[] = [];
 	for (const path of sectionPaths) {
+		const sectionIndex = Number(HWP_BODY_SECTION_PATTERN.exec(path)?.[1] ?? 0);
+		let paraIndex = -1;
 		const entry = CFB.find(container, path);
 		if (!entry?.content) {
 			continue;
@@ -268,6 +290,10 @@ export function extractEquationsFromHwpCfbBytes(bytes: Uint8Array): string[] {
 			const header = view.getUint32(offset, true);
 			offset += 4;
 			const tagId = header & 0x3ff;
+			const level = (header >>> 10) & 0x3ff;
+			if (tagId === HWPTAG_PARA_HEADER && level === 0) {
+				paraIndex += 1;
+			}
 			let size = (header >>> 20) & 0xfff;
 			if (size === 0xfff) {
 				if (offset + 4 > streamBytes.byteLength) {
@@ -285,7 +311,7 @@ export function extractEquationsFromHwpCfbBytes(bytes: Uint8Array): string[] {
 				if (charLen > 0 && 6 + charLen * 2 <= size) {
 					const script = decodeUtf16LeSlice(streamBytes, offset + 6, charLen).trim();
 					if (script.length > 0) {
-						scripts.push(script);
+						scripts.push({ script, sectionIndex, paraIndex });
 					}
 				}
 			}
@@ -301,11 +327,15 @@ export function extractEquationsFromHwpCfbBytes(bytes: Uint8Array): string[] {
  * Extracts raw Hancom equation scripts from either `.hwpx` ZIP XML or `.hwp` CFB streams.
  */
 export function extractEquationsFromRawBytes(bytes: Uint8Array): string[] {
+	return extractRawEquations(bytes).map(({ script }) => script);
+}
+
+function extractRawEquations(bytes: Uint8Array): RawEquation[] {
 	if (isZipContainer(bytes)) {
-		return extractEquationsFromHwpxBytes(bytes);
+		return extractHwpxEquations(bytes);
 	}
 	if (isCfbContainer(bytes)) {
-		return extractEquationsFromHwpCfbBytes(bytes);
+		return extractCfbEquations(bytes);
 	}
 	return [];
 }
@@ -374,7 +404,8 @@ export function extractEquationsByPage(
 			});
 			nextId += 1;
 
-			discoveredCounts.set(script, (discoveredCounts.get(script) ?? 0) + 1);
+			const key = `${secIdx}:${paraIdx}:${script}`;
+			discoveredCounts.set(key, (discoveredCounts.get(key) ?? 0) + 1);
 		}
 
 		if (pageEquations.length > 0) {
@@ -385,15 +416,14 @@ export function extractEquationsByPage(
 	// Merge any equations present in raw HWPX/HWP container streams that were not exposed
 	// by top-level page control layout (e.g. inside nested tables, headers, or footnotes).
 	if (rawBytes && pageCount > 0) {
-		const rawScripts = extractEquationsFromRawBytes(rawBytes);
-		const seenRawCounts = new Map<string, number>();
+		const rawEquations = extractRawEquations(rawBytes);
 		const fallbackPageIndex = byPage.size > 0 ? Math.min(...byPage.keys()) : 0;
 
-		for (const script of rawScripts) {
-			const seen = (seenRawCounts.get(script) ?? 0) + 1;
-			seenRawCounts.set(script, seen);
-			const alreadyFound = discoveredCounts.get(script) ?? 0;
-			if (seen <= alreadyFound) {
+		for (const { script, sectionIndex, paraIndex } of rawEquations) {
+			const key = `${sectionIndex}:${paraIndex}:${script}`;
+			const alreadyFound = discoveredCounts.get(key) ?? 0;
+			if (alreadyFound > 0) {
+				discoveredCounts.set(key, alreadyFound - 1);
 				continue;
 			}
 
@@ -402,16 +432,30 @@ export function extractEquationsByPage(
 				continue;
 			}
 
-			const targetList = byPage.get(fallbackPageIndex) ?? [];
+			let pageIndex = fallbackPageIndex;
+			if (paraIndex >= 0) {
+				try {
+					const position = JSON.parse(doc.getPageOfPosition(sectionIndex, paraIndex)) as { page?: number };
+					const page = position.page;
+					if (typeof page === "number" && Number.isInteger(page) && page >= 0 && page < pageCount) {
+						pageIndex = page;
+					}
+				} catch {
+					// Keep the fallback when the owning paragraph has no layout information.
+				}
+			}
+			const targetList = byPage.get(pageIndex) ?? [];
 			targetList.push({
 				id: `hwp-eq-${nextId}`,
-				pageIndex: fallbackPageIndex,
+				pageIndex,
+				sectionIndex,
+				paraIndex: paraIndex >= 0 ? paraIndex : undefined,
 				script,
 				latex,
 				display: shouldUseDisplayMath(script, latex),
 			});
 			nextId += 1;
-			byPage.set(fallbackPageIndex, targetList);
+			byPage.set(pageIndex, targetList);
 		}
 	}
 

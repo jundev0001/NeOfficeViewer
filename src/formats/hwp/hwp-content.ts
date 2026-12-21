@@ -186,11 +186,23 @@ export function buildHwpOutline(doc: HwpDocument): DocumentOutlineItem[] {
 
 	if (sectionCount > 1) {
 		try {
-			const startsRaw = doc.getSectionStarts();
-			const starts = JSON.parse(startsRaw) as unknown;
-			if (Array.isArray(starts)) {
+			const starts = JSON.parse(doc.getSectionStarts()) as unknown;
+			if (Array.isArray(starts) && starts.length >= sectionCount) {
+				const pages: number[] = [];
 				for (let sec = 0; sec < sectionCount; sec += 1) {
-					const page = Math.min(pageCount, Math.max(1, sec + 1));
+					const paraIndex: unknown = starts[sec];
+					if (typeof paraIndex !== "number" || !Number.isInteger(paraIndex) || paraIndex < 0) {
+						break;
+					}
+					const position = JSON.parse(doc.getPageOfPosition(sec, paraIndex)) as { page?: number };
+					const index = position.page;
+					if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index >= pageCount) {
+						break;
+					}
+					pages.push(index + 1);
+				}
+				for (let sec = 0; pages.length === sectionCount && sec < sectionCount; sec += 1) {
+					const page = pages[sec]!;
 					items.push({
 						id: `hwp-section-${sec + 1}`,
 						title: `Section ${sec + 1}`,
