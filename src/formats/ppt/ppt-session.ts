@@ -138,6 +138,7 @@ export class PptRenderSession implements FormatRenderSession {
 	private readonly rootEl: HTMLElement;
 	private readonly railEl: HTMLElement | null;
 	private readonly railTrackEl: HTMLElement | null;
+	private readonly slideViewportEl: HTMLElement;
 	private readonly slideFrameEl: HTMLElement;
 	private readonly slideCanvasEl: HTMLElement;
 	private readonly equationsBarEl: HTMLElement;
@@ -158,6 +159,7 @@ export class PptRenderSession implements FormatRenderSession {
 	private currentSlideIndex: number;
 	private activeSlideDispose: (() => void) | null = null;
 	private speakerNotesVisible = false;
+	private fitScale = 1;
 	private zoom = 1;
 	private navVersion = 0;
 	private programmaticLockUntil = 0;
@@ -166,6 +168,7 @@ export class PptRenderSession implements FormatRenderSession {
 	private activeSearchMarks: HTMLElement[] = [];
 	private keydownListener: ((evt: KeyboardEvent) => void) | null = null;
 	private railScrollListener: (() => void) | null = null;
+	private resizeObserver: ResizeObserver | null = null;
 	private destroyed = false;
 
 	constructor(init: PptSessionInit) {
@@ -305,12 +308,13 @@ export class PptRenderSession implements FormatRenderSession {
 		// Slide viewport & paper canvas
 		const slideScrollWrap = doc.createElement("div");
 		slideScrollWrap.classList.add("ne-ppt-slide-viewport");
+		this.slideViewportEl = slideScrollWrap;
 
 		this.slideFrameEl = doc.createElement("div");
 		this.slideFrameEl.classList.add("ne-ppt-slide-frame", "ne-office-paper");
 		this.slideFrameEl.style.setProperty("--ne-ppt-width", `${init.deck.width}px`);
 		this.slideFrameEl.style.setProperty("--ne-ppt-height", `${init.deck.height}px`);
-		this.slideFrameEl.style.setProperty("--ne-ppt-zoom", "1");
+		this.slideFrameEl.style.setProperty("--ne-ppt-effective-scale", "1");
 
 		this.slideCanvasEl = doc.createElement("div");
 		this.slideCanvasEl.classList.add("ne-ppt-slide-canvas");
@@ -376,6 +380,7 @@ export class PptRenderSession implements FormatRenderSession {
 		this.setThemeMode(init.themeMode);
 		this.bindKeyboardNavigation();
 		this.bindThumbnailRailScroll();
+		this.observeViewportResize();
 
 		if (total > 0) {
 			this.goToSlide(this.currentSlideIndex, false);
@@ -383,6 +388,7 @@ export class PptRenderSession implements FormatRenderSession {
 		} else {
 			this.slideCanvasEl.textContent = "No slides found in this presentation.";
 		}
+		this.updateFitScale();
 
 		init.onOutlineChange?.(this.getOutline());
 	}
@@ -849,10 +855,40 @@ export class PptRenderSession implements FormatRenderSession {
 		this.searchHits = [];
 	}
 
+	private observeViewportResize(): void {
+		if (typeof ResizeObserver === "undefined") {
+			return;
+		}
+		this.resizeObserver = new ResizeObserver(() => {
+			this.updateFitScale();
+		});
+		this.resizeObserver.observe(this.slideViewportEl);
+	}
+
+	private updateFitScale(): void {
+		const availW = Math.max(0, this.slideViewportEl.clientWidth - 20);
+		const availH = Math.max(0, this.slideViewportEl.clientHeight - 20);
+		const deckW = Math.max(1, this.deck.width);
+		const deckH = Math.max(1, this.deck.height);
+		if (availW > 0 && availH > 0) {
+			this.fitScale = Math.min(1, availW / deckW, availH / deckH);
+		} else if (availW > 0) {
+			this.fitScale = Math.min(1, availW / deckW);
+		} else {
+			this.fitScale = 1;
+		}
+		this.applyEffectiveScale();
+	}
+
+	private applyEffectiveScale(): void {
+		const effective = Math.max(0.1, Number((this.fitScale * this.zoom).toFixed(4)));
+		this.slideFrameEl.style.setProperty("--ne-ppt-effective-scale", String(effective));
+	}
+
 	setZoom(scale: number): void {
 		const clamped = Math.min(3, Math.max(0.5, Number(scale.toFixed(2))));
 		this.zoom = clamped;
-		this.slideFrameEl.style.setProperty("--ne-ppt-zoom", String(this.zoom));
+		this.applyEffectiveScale();
 	}
 
 	setThemeMode(mode: ViewerThemeMode): void {
@@ -909,6 +945,10 @@ export class PptRenderSession implements FormatRenderSession {
 		if (this.railEl && this.railScrollListener) {
 			this.railEl.removeEventListener("scroll", this.railScrollListener);
 			this.railScrollListener = null;
+		}
+		if (this.resizeObserver) {
+			this.resizeObserver.disconnect();
+			this.resizeObserver = null;
 		}
 
 		if (this.activeSlideDispose) {

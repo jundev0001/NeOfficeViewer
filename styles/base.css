@@ -258,12 +258,12 @@
 	max-width: 100%;
 }
 
-.ne-office-layout-page .ne-office-paper {
+.ne-office-layout-page .ne-office-paper:not(.ne-ppt-slide-frame):not(.ne-ppt-thumb-preview) {
 	width: min(860px, 100%);
 	padding: 36px 40px;
 }
 
-.ne-office-layout-continuous .ne-office-paper {
+.ne-office-layout-continuous .ne-office-paper:not(.ne-ppt-slide-frame):not(.ne-ppt-thumb-preview) {
 	width: 100%;
 	max-width: 1120px;
 	padding: 24px 28px;
