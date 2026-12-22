@@ -1,4 +1,4 @@
-import { loadPptxDeck } from "../src/formats/ppt/pptx-loader";
+import { loadPptxDeck, PPTX_EMBEDDED_FONT_LIMITS } from "../src/formats/ppt/pptx-loader";
 import { unzipSync, zipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -589,6 +589,27 @@ describe("PowerPoint Viewer Suite (.pptx / .pptm)", () => {
 		try {
 			expect(deck.slides[0]?.bodyText).toContain("Slide body");
 			expect(deck.slides[0]?.speakerNotes).toBe("Speaker note");
+		} finally {
+			deck.disposeDeck();
+		}
+	});
+
+	it("passes raised CJK embedded-font limits to pptx-renderer without validation error", async () => {
+		expect(PPTX_EMBEDDED_FONT_LIMITS.maxFaces).toBeGreaterThanOrEqual(32);
+		expect(PPTX_EMBEDDED_FONT_LIMITS.maxInputBytesPerFace).toBeGreaterThanOrEqual(32 * 1024 * 1024);
+		expect(PPTX_EMBEDDED_FONT_LIMITS.maxDecompressedBytesPerFace).toBeGreaterThanOrEqual(48 * 1024 * 1024);
+		expect(PPTX_EMBEDDED_FONT_LIMITS.maxTotalDecompressedBytes).toBeGreaterThanOrEqual(128 * 1024 * 1024);
+		expect(PPTX_EMBEDDED_FONT_LIMITS.maxProcessingMs).toBeGreaterThanOrEqual(2000);
+
+		const deck = await loadPptxDeck(
+			buildSyntheticPptx([{ title: "CJK Font Limits", bodyShapesXml: buildSimpleBodyShapeXml("한글 폰트 테스트") }]),
+			{ extension: "pptx" }
+		);
+		try {
+			const rendered = deck.renderSlideElement(0, document);
+			await rendered.ready;
+			expect(rendered.element.textContent).toContain("한글 폰트 테스트");
+			rendered.dispose();
 		} finally {
 			deck.disposeDeck();
 		}

@@ -1,6 +1,7 @@
 import {
 	buildPresentation,
 	renderSlide,
+	type EmbeddedFontLimits,
 	type PptxFiles,
 	type PresentationData,
 	type SlideHandle,
@@ -17,6 +18,19 @@ import {
 
 export const PPT_MATH_MARKER_PREFIX = "\u27E6NEOFFICE_PPT_MATH_";
 export const PPT_MATH_MARKER_SUFFIX = "\u27E7";
+
+/**
+ * Raised embedded-font resource limits for CJK (Korean/Japanese/Chinese) PPTX decks.
+ * Default `@aiden0z/pptx-renderer` limits (8 MB input, 16 MB face, 32 MB total, 250 ms)
+ * can silently skip full CJK font faces during MTX decompression.
+ */
+export const PPTX_EMBEDDED_FONT_LIMITS: Readonly<Required<EmbeddedFontLimits>> = Object.freeze({
+	maxFaces: 32,
+	maxInputBytesPerFace: 32 * 1024 * 1024,
+	maxDecompressedBytesPerFace: 48 * 1024 * 1024,
+	maxTotalDecompressedBytes: 128 * 1024 * 1024,
+	maxProcessingMs: 2000,
+});
 
 const DRAWINGML_NS = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const DRAWINGML_NS_SET = new Set([DRAWINGML_NS, "http://purl.oclc.org/ooxml/drawingml/main"]);
@@ -1216,6 +1230,7 @@ export async function loadPptxDeck(input: ArrayBuffer | Uint8Array, options: Ppt
 			const handle = renderSlide(presentation, slideData, {
 				externalMedia: "block",
 				mediaUrlCache,
+				embeddedFontLimits: PPTX_EMBEDDED_FONT_LIMITS,
 				onNavigate: (target) => { if (typeof target.slideIndex === "number") onNavigateSlide?.(target.slideIndex); },
 			});
 			activeHandles.add(handle);
