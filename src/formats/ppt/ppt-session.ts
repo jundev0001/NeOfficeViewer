@@ -9,6 +9,7 @@ import {
 	type ViewerThemeMode,
 } from "../../contracts/types";
 import { createMathWidget, preloadMathJax } from "../../core/math";
+import { t } from "../../i18n";
 import {
 	PPT_MATH_MARKER_PREFIX,
 	type LoadedPptDeck,
@@ -262,8 +263,8 @@ export class PptRenderSession implements FormatRenderSession {
 			this.prevBtnEl = doc.createElement("button");
 			this.prevBtnEl.type = "button";
 			this.prevBtnEl.classList.add("ne-ppt-btn", "ne-ppt-prev-btn");
-			this.prevBtnEl.textContent = "Previous";
-			this.prevBtnEl.setAttribute("aria-label", "Previous slide");
+			this.prevBtnEl.textContent = t("ppt.previous");
+			this.prevBtnEl.setAttribute("aria-label", t("ppt.previousAria"));
 			this.prevBtnEl.addEventListener("click", () => {
 				this.stepSlide(-1);
 			});
@@ -273,7 +274,7 @@ export class PptRenderSession implements FormatRenderSession {
 
 			const counterLabelEl = doc.createElement("span");
 			counterLabelEl.classList.add("ne-ppt-counter-label");
-			counterLabelEl.textContent = "Slide";
+			counterLabelEl.textContent = t("ppt.slideLabel");
 
 			this.slideInputEl = doc.createElement("input");
 			this.slideInputEl.type = "number";
@@ -281,7 +282,7 @@ export class PptRenderSession implements FormatRenderSession {
 			this.slideInputEl.min = String(total > 0 ? this.minSlideIndex + 1 : 0);
 			this.slideInputEl.max = String(total > 0 ? this.maxSlideIndex + 1 : 0);
 			this.slideInputEl.setAttribute("inputmode", "numeric");
-			this.slideInputEl.setAttribute("aria-label", "Jump to slide number");
+			this.slideInputEl.setAttribute("aria-label", t("ppt.jumpAria"));
 			this.slideInputEl.addEventListener("focus", () => {
 				this.slideInputEl?.select();
 			});
@@ -322,8 +323,8 @@ export class PptRenderSession implements FormatRenderSession {
 			this.nextBtnEl = doc.createElement("button");
 			this.nextBtnEl.type = "button";
 			this.nextBtnEl.classList.add("ne-ppt-btn", "ne-ppt-next-btn");
-			this.nextBtnEl.textContent = "Next";
-			this.nextBtnEl.setAttribute("aria-label", "Next slide");
+			this.nextBtnEl.textContent = t("ppt.next");
+			this.nextBtnEl.setAttribute("aria-label", t("ppt.nextAria"));
 			this.nextBtnEl.addEventListener("click", () => {
 				this.stepSlide(1);
 			});
@@ -340,9 +341,9 @@ export class PptRenderSession implements FormatRenderSession {
 				this.railToggleBtnEl = doc.createElement("button");
 				this.railToggleBtnEl.type = "button";
 				this.railToggleBtnEl.classList.add("ne-ppt-btn", "ne-ppt-rail-toggle-btn", "is-active");
-				this.railToggleBtnEl.textContent = "Thumbnails";
+				this.railToggleBtnEl.textContent = t("ppt.thumbnails");
 				this.railToggleBtnEl.setAttribute("aria-pressed", "true");
-				this.railToggleBtnEl.setAttribute("aria-label", "Toggle slide thumbnails");
+				this.railToggleBtnEl.setAttribute("aria-label", t("ppt.thumbnailsAria"));
 				this.railToggleBtnEl.addEventListener("click", () => {
 					this.toggleThumbnailsRail();
 				});
@@ -354,9 +355,9 @@ export class PptRenderSession implements FormatRenderSession {
 					"ne-ppt-equations-toggle-btn",
 					"is-active"
 				);
-				this.equationsToggleBtnEl.textContent = "Equations";
+				this.equationsToggleBtnEl.textContent = t("ppt.equations");
 				this.equationsToggleBtnEl.setAttribute("aria-pressed", "true");
-				this.equationsToggleBtnEl.setAttribute("aria-label", "Toggle slide equations");
+				this.equationsToggleBtnEl.setAttribute("aria-label", t("ppt.equationsAria"));
 				this.equationsToggleBtnEl.addEventListener("click", () => {
 					this.toggleEquationsBar();
 				});
@@ -364,7 +365,7 @@ export class PptRenderSession implements FormatRenderSession {
 				this.notesToggleBtnEl = doc.createElement("button");
 				this.notesToggleBtnEl.type = "button";
 				this.notesToggleBtnEl.classList.add("ne-ppt-btn", "ne-ppt-notes-toggle-btn");
-				this.notesToggleBtnEl.textContent = "Speaker notes";
+				this.notesToggleBtnEl.textContent = t("ppt.speakerNotes");
 				this.notesToggleBtnEl.setAttribute("aria-pressed", "false");
 				this.notesToggleBtnEl.addEventListener("click", () => {
 					this.toggleSpeakerNotes(!this.speakerNotesVisible);
@@ -373,22 +374,22 @@ export class PptRenderSession implements FormatRenderSession {
 				const copyLinkBtn = doc.createElement("button");
 				copyLinkBtn.type = "button";
 				copyLinkBtn.classList.add("ne-ppt-btn");
-				copyLinkBtn.textContent = "Copy slide link";
+				copyLinkBtn.textContent = t("ppt.copySlideLink");
 				copyLinkBtn.addEventListener("click", () => {
 					const slideNum = this.currentSlideIndex + 1;
 					const link = formatLocationLink(this.filePath, {
 						kind: "slide",
 						slide: slideNum,
 					});
-					void copyTextSafe(link, "Copied slide link.");
+					void copyTextSafe(link, t("ppt.copiedSlideLink"));
 				});
 
 				this.focusToggleBtnEl = doc.createElement("button");
 				this.focusToggleBtnEl.type = "button";
 				this.focusToggleBtnEl.classList.add("ne-ppt-btn", "ne-ppt-focus-toggle-btn");
-				this.focusToggleBtnEl.textContent = "Focus";
+				this.focusToggleBtnEl.textContent = t("ppt.focus");
 				this.focusToggleBtnEl.setAttribute("aria-pressed", "false");
-				this.focusToggleBtnEl.setAttribute("aria-label", "Toggle focus mode");
+				this.focusToggleBtnEl.setAttribute("aria-label", t("ppt.focusAria"));
 				this.focusToggleBtnEl.addEventListener("click", () => {
 					this.toggleFocusMode();
 				});
@@ -443,7 +444,7 @@ export class PptRenderSession implements FormatRenderSession {
 
 		const eqHeader = doc.createElement("div");
 		eqHeader.classList.add("ne-ppt-equations-header");
-		eqHeader.textContent = "Slide equations (click to copy LaTeX)";
+		eqHeader.textContent = t("ppt.equationsHeader");
 		this.equationsBarEl.appendChild(eqHeader);
 
 		this.equationsListEl = doc.createElement("div");
@@ -454,18 +455,18 @@ export class PptRenderSession implements FormatRenderSession {
 		// Collapsible Speaker Notes Drawer
 		this.notesDrawerEl = doc.createElement("section");
 		this.notesDrawerEl.classList.add("ne-ppt-notes-drawer", "ne-ppt-hidden");
-		this.notesDrawerEl.setAttribute("aria-label", "Speaker notes");
+		this.notesDrawerEl.setAttribute("aria-label", t("ppt.speakerNotes"));
 
 		const notesHeader = doc.createElement("div");
 		notesHeader.classList.add("ne-ppt-notes-header");
 		const notesTitle = doc.createElement("span");
 		notesTitle.classList.add("ne-ppt-notes-title");
-		notesTitle.textContent = "Speaker notes";
+		notesTitle.textContent = t("ppt.speakerNotes");
 
 		this.notesCopyBtnEl = doc.createElement("button");
 		this.notesCopyBtnEl.type = "button";
 		this.notesCopyBtnEl.classList.add("ne-ppt-btn", "ne-ppt-notes-copy-btn");
-		this.notesCopyBtnEl.textContent = "Copy with slide link";
+		this.notesCopyBtnEl.textContent = t("ppt.copyNotesWithLink");
 		this.notesCopyBtnEl.addEventListener("click", () => {
 			const slide = this.getCurrentSlideModel();
 			if (!slide || !slide.speakerNotes) {
@@ -475,7 +476,7 @@ export class PptRenderSession implements FormatRenderSession {
 				kind: "slide",
 				slide: slide.slideNumber,
 			});
-			void copyTextSafe(`${slide.speakerNotes}\n\n${link}`, "Copied speaker notes with link.");
+			void copyTextSafe(`${slide.speakerNotes}\n\n${link}`, t("ppt.copiedNotesWithLink"));
 		});
 
 		notesHeader.appendChild(notesTitle);
@@ -493,13 +494,13 @@ export class PptRenderSession implements FormatRenderSession {
 		if (!this.isEmbedSingle && !this.isEmbedRange) {
 			this.focusFloatingBarEl = doc.createElement("div");
 			this.focusFloatingBarEl.classList.add("ne-ppt-focus-floating-bar", "ne-ppt-hidden");
-			this.focusFloatingBarEl.setAttribute("aria-label", "Focus mode controls");
+			this.focusFloatingBarEl.setAttribute("aria-label", t("ppt.focusControlsAria"));
 
 			this.focusPrevBtnEl = doc.createElement("button");
 			this.focusPrevBtnEl.type = "button";
 			this.focusPrevBtnEl.classList.add("ne-ppt-btn", "ne-ppt-focus-prev-btn");
-			this.focusPrevBtnEl.textContent = "Prev";
-			this.focusPrevBtnEl.setAttribute("aria-label", "Previous slide");
+			this.focusPrevBtnEl.textContent = t("ppt.prevShort");
+			this.focusPrevBtnEl.setAttribute("aria-label", t("ppt.previousAria"));
 			this.focusPrevBtnEl.addEventListener("click", () => {
 				this.stepSlide(-1);
 			});
@@ -510,8 +511,8 @@ export class PptRenderSession implements FormatRenderSession {
 			this.focusNextBtnEl = doc.createElement("button");
 			this.focusNextBtnEl.type = "button";
 			this.focusNextBtnEl.classList.add("ne-ppt-btn", "ne-ppt-focus-next-btn");
-			this.focusNextBtnEl.textContent = "Next";
-			this.focusNextBtnEl.setAttribute("aria-label", "Next slide");
+			this.focusNextBtnEl.textContent = t("ppt.next");
+			this.focusNextBtnEl.setAttribute("aria-label", t("ppt.nextAria"));
 			this.focusNextBtnEl.addEventListener("click", () => {
 				this.stepSlide(1);
 			});
@@ -519,8 +520,8 @@ export class PptRenderSession implements FormatRenderSession {
 			const focusExitBtnEl = doc.createElement("button");
 			focusExitBtnEl.type = "button";
 			focusExitBtnEl.classList.add("ne-ppt-btn", "ne-ppt-focus-exit-btn");
-			focusExitBtnEl.textContent = "Exit focus";
-			focusExitBtnEl.setAttribute("aria-label", "Exit focus mode");
+			focusExitBtnEl.textContent = t("ppt.exitFocus");
+			focusExitBtnEl.setAttribute("aria-label", t("ppt.exitFocusAria"));
 			focusExitBtnEl.addEventListener("click", () => {
 				this.toggleFocusMode(false);
 			});
@@ -896,7 +897,7 @@ export class PptRenderSession implements FormatRenderSession {
 		if (!notes) {
 			const emptyEl = this.notesBodyEl.ownerDocument.createElement("p");
 			emptyEl.classList.add("ne-ppt-notes-empty");
-			emptyEl.textContent = "No speaker notes for this slide.";
+			emptyEl.textContent = t("ppt.noSpeakerNotes");
 			this.notesBodyEl.appendChild(emptyEl);
 			this.notesCopyBtnEl.disabled = true;
 		} else {

@@ -180,6 +180,10 @@ function buildRichWordPackage(options?: { withMacros?: boolean }): Uint8Array {
     </w:p>
     <w:p>
       <w:r><w:t>Experimental benchmark protocol details.</w:t></w:r>
+      <w:r><w:br w:type="page"/></w:r>
+    </w:p>
+    <w:p>
+      <w:r><w:t>Methods continued on the next page.</w:t></w:r>
     </w:p>
     <w:tbl>
       <w:tr>
@@ -480,6 +484,8 @@ describe("Word Viewer Suite (.docx / .docm)", () => {
 		const embedText = embedHost.textContent ?? "";
 		expect(embedText).toContain("Methods");
 		expect(embedText).toContain("Experimental benchmark protocol details.");
+		expect(embedText).toContain("Methods continued on the next page.");
+		expect(embedText).not.toContain("Conclusion");
 		expect(embedText).not.toContain("Final summary paragraph for concluding remarks.");
 		embedSession.destroy();
 		embedHost.remove();

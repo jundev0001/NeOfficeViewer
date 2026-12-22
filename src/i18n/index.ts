@@ -129,6 +129,31 @@ const EN_STRINGS = {
 	"settings.clearCache.name": "Clear offline cache",
 	"settings.clearCache.desc": "Remove cached document renders and the local search index from browser IndexedDB.",
 	"settings.clearCache.button": "Clear cache",
+
+	// PowerPoint viewer controls
+	"ppt.previous": "Previous",
+	"ppt.previousAria": "Previous slide",
+	"ppt.prevShort": "Prev",
+	"ppt.next": "Next",
+	"ppt.nextAria": "Next slide",
+	"ppt.slideLabel": "Slide",
+	"ppt.jumpAria": "Jump to slide number",
+	"ppt.thumbnails": "Thumbnails",
+	"ppt.thumbnailsAria": "Toggle slide thumbnails",
+	"ppt.equations": "Equations",
+	"ppt.equationsAria": "Toggle slide equations",
+	"ppt.equationsHeader": "Slide equations (click to copy LaTeX)",
+	"ppt.speakerNotes": "Speaker notes",
+	"ppt.copySlideLink": "Copy slide link",
+	"ppt.copiedSlideLink": "Copied slide link.",
+	"ppt.copyNotesWithLink": "Copy with slide link",
+	"ppt.copiedNotesWithLink": "Copied speaker notes with link.",
+	"ppt.noSpeakerNotes": "No speaker notes for this slide.",
+	"ppt.focus": "Focus",
+	"ppt.focusAria": "Toggle focus mode",
+	"ppt.focusControlsAria": "Focus mode controls",
+	"ppt.exitFocus": "Exit focus",
+	"ppt.exitFocusAria": "Exit focus mode",
 } as const;
 
 export type TranslationKey = keyof typeof EN_STRINGS;
@@ -260,6 +285,31 @@ const KO_STRINGS: Record<TranslationKey, string> = {
 	"settings.clearCache.name": "오프라인 캐시 삭제",
 	"settings.clearCache.desc": "브라우저 IndexedDB에 저장된 문서 캐시와 로컬 검색 인덱스를 모두 삭제합니다.",
 	"settings.clearCache.button": "캐시 삭제",
+
+	// PowerPoint viewer controls
+	"ppt.previous": "이전",
+	"ppt.previousAria": "이전 슬라이드",
+	"ppt.prevShort": "이전",
+	"ppt.next": "다음",
+	"ppt.nextAria": "다음 슬라이드",
+	"ppt.slideLabel": "슬라이드",
+	"ppt.jumpAria": "이동할 슬라이드 번호 입력",
+	"ppt.thumbnails": "썸네일",
+	"ppt.thumbnailsAria": "슬라이드 썸네일 표시 전환",
+	"ppt.equations": "수식 바",
+	"ppt.equationsAria": "하단 수식 바 표시 전환",
+	"ppt.equationsHeader": "슬라이드 수식 (클릭하여 LaTeX 복사)",
+	"ppt.speakerNotes": "발표자 노트",
+	"ppt.copySlideLink": "슬라이드 링크 복사",
+	"ppt.copiedSlideLink": "슬라이드 링크를 복사했습니다.",
+	"ppt.copyNotesWithLink": "링크와 함께 복사",
+	"ppt.copiedNotesWithLink": "발표자 노트와 슬라이드 링크를 복사했습니다.",
+	"ppt.noSpeakerNotes": "이 슬라이드에는 발표자 노트가 없습니다.",
+	"ppt.focus": "집중 모드",
+	"ppt.focusAria": "집중 모드 전환",
+	"ppt.focusControlsAria": "집중 모드 컨트롤",
+	"ppt.exitFocus": "집중 종료",
+	"ppt.exitFocusAria": "집중 모드 종료",
 };
 
 export const TRANSLATIONS: Readonly<Record<LocaleCode, Readonly<Record<TranslationKey, string>>>> = {
