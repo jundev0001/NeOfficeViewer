@@ -1844,6 +1844,20 @@ describe("Security & Path Safety Invariants", () => {
 			{ numRuns: 200 }
 		);
 	});
+	it.each(["pkg-rel", "pkg.rel"])("sanitizes relationships with the %s namespace prefix", (prefix) => {
+		const xml = `<${prefix}:Relationships xmlns:${prefix}="http://schemas.openxmlformats.org/package/2006/relationships">
+			<${prefix}:Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.emf"/>
+			<${prefix}:Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="https://example.com/image.png" TargetMode="External"/>
+		</${prefix}:Relationships>`;
+		const result = sanitizeRelationshipsXml(xml, "word/_rels/document.xml.rels", {
+			renamedPartsLower: new Map([["word/media/image1.emf", "word/media/image1.svg"]]),
+		});
+		expect(result.changed).toBe(true);
+		expect(result.xml).toContain('Target="media/image1.svg"');
+		expect(result.svgRelIds.has("rId1")).toBe(true);
+		expect(result.externalTrackingBlocked).toBe(1);
+		expect(result.xml).not.toContain('Id="rId2"');
+	});
 	it("15i. sanitizeRelationshipsXml blocks XML-entity-obfuscated VBA, ActiveX, and external tracking relationships", async () => {
 		const idArb = fc.stringMatching(/^rId[0-9]{1,3}$/);
 		await fc.assert(

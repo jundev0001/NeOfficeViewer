@@ -430,7 +430,7 @@ export function sanitizeRelationshipsXml(
 		externalTrackingBlocked: 0, removedVbaTargets: [], removedActiveXTargets: [], svgRelIds: new Set<string>(),
 	};
 
-	if (!relsXml.includes("<!--") && !relsXml.includes("<![CDATA[") && !relsXml.includes("&")) {
+	if (!relsXml.includes("<!--") && !relsXml.includes("<![CDATA[") && !relsXml.includes("&") && !relsXml.includes(":Relationship")) {
 		let needsDom = false;
 		const fastSvgIds = new Set<string>();
 		REL_TAG_RE.lastIndex = 0;
