@@ -5,7 +5,11 @@ import {
 	type FormatRenderContext,
 	type SanitizationReport,
 } from "../src/contracts/types";
-import { pptFormatAdapter, PptRenderSession } from "../src/formats/ppt";
+import {
+	patchUnsupportedPptxMathInSlideXml,
+	pptFormatAdapter,
+	PptRenderSession,
+} from "../src/formats/ppt";
 
 const utf8Encoder = new TextEncoder();
 
@@ -488,6 +492,21 @@ describe("PowerPoint Viewer Suite (.pptx / .pptm)", () => {
 		vi.restoreAllMocks();
 	});
 
+	it.each(["#slide=1", "#slide=1-2"])("fits auto-height embeds by width for %s", async (subpath) => {
+		const deckBytes = buildSyntheticPptx([{ title: "First" }, { title: "Second" }]);
+		vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(500);
+		vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(100);
+		const session = await pptFormatAdapter.renderEmbed({
+			...makePptContext(hostEl, deckBytes),
+			target: parseEmbedSubpath(subpath),
+		});
+		const frame = hostEl.querySelector<HTMLElement>(".ne-ppt-slide-frame")!;
+		const deckWidth = parseFloat(frame.style.getPropertyValue("--ne-ppt-width"));
+		const scale = Number(frame.style.getPropertyValue("--ne-ppt-effective-scale"));
+		expect(scale).toBeCloseTo(Math.min(1, 480 / deckWidth), 4);
+		session.destroy();
+	});
+
 	it("Issue #76 regression: renders BOTH normal text AND <a14:m><m:oMath> equations from mc:AlternateContent Choice and exposes clickable LaTeX copy chips", async () => {
 		const deckBytes = buildSyntheticPptx([
 			{
@@ -717,5 +736,348 @@ describe("PowerPoint Viewer Suite (.pptx / .pptm)", () => {
 
 		session.destroy();
 		expect(hostEl.querySelector(".ne-ppt-root")).toBeNull();
+	});
+
+	it("supports direct slide number jump input with Enter, blur, Escape, clamping, range bounds, and 'g' shortcut", async () => {
+		const slideSpecs: SyntheticSlideSpec[] = Array.from({ length: 6 }, (_, idx) => ({
+			title: `Jump Slide ${idx + 1}`,
+			bodyShapesXml: buildSimpleBodyShapeXml(`Content on jump slide ${idx + 1}.`),
+		}));
+		const deckBytes = buildSyntheticPptx(slideSpecs);
+		const session = (await pptFormatAdapter.render(
+			makePptContext(hostEl, deckBytes)
+		)) as PptRenderSession;
+
+		const counter = hostEl.querySelector<HTMLElement>(".ne-ppt-counter");
+		const input = hostEl.querySelector<HTMLInputElement>(".ne-ppt-slide-input");
+		const totalEl = hostEl.querySelector<HTMLElement>(".ne-ppt-counter-total");
+		const rootEl = hostEl.querySelector<HTMLElement>(".ne-ppt-root");
+		expect(counter).not.toBeNull();
+		expect(input).not.toBeNull();
+		expect(totalEl?.textContent).toBe("/ 6");
+		expect(input?.min).toBe("1");
+		expect(input?.max).toBe("6");
+		expect(input?.getAttribute("inputmode")).toBe("numeric");
+		expect(input?.getAttribute("aria-label")).toBe("Jump to slide number");
+		expect(input?.value).toBe("1");
+
+		// Keyboard shortcut 'g' focuses and selects the input
+		rootEl?.focus();
+		const selectSpy = vi.spyOn(input!, "select");
+		rootEl?.dispatchEvent(new KeyboardEvent("keydown", { key: "g", bubbles: true }));
+		expect(document.activeElement).toBe(input);
+		expect(selectSpy).toHaveBeenCalled();
+
+		// Typing a valid slide number and pressing Enter jumps & blurs
+		input!.value = "4";
+		input!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+		expect(session.getCurrentSlideIndex()).toBe(3);
+		expect(input!.value).toBe("4");
+		expect(document.activeElement).not.toBe(input);
+
+		// Out-of-range high value clamps to max slide on blur
+		input!.value = "999";
+		input!.dispatchEvent(new Event("blur"));
+		expect(session.getCurrentSlideIndex()).toBe(5);
+		expect(input!.value).toBe("6");
+
+		// Out-of-range low value clamps to min slide on change
+		input!.value = "0";
+		input!.dispatchEvent(new Event("change"));
+		expect(session.getCurrentSlideIndex()).toBe(0);
+		expect(input!.value).toBe("1");
+
+		// Navigate to slide 3 then test empty / invalid revert on blur
+		session.goToSlide(2, true);
+		expect(input!.value).toBe("3");
+
+		input!.value = "";
+		input!.dispatchEvent(new Event("blur"));
+		expect(session.getCurrentSlideIndex()).toBe(2);
+		expect(input!.value).toBe("3");
+
+		// Escape reverts input to current slide number without navigating
+		input!.focus();
+		input!.value = "5";
+		input!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+		expect(session.getCurrentSlideIndex()).toBe(2);
+		expect(input!.value).toBe("3");
+		expect(document.activeElement).not.toBe(input);
+
+		session.destroy();
+
+		// Range embed keeps min..max bounds on the jump input
+		const rangeHost = document.createElement("div");
+		document.body.appendChild(rangeHost);
+		const rangeSession = (await pptFormatAdapter.renderEmbed({
+			...makePptContext(rangeHost, deckBytes),
+			target: { kind: "slide-range", startSlide: 2, endSlide: 4, raw: "#slide=2-4" },
+		})) as PptRenderSession;
+
+		const rangeInput = rangeHost.querySelector<HTMLInputElement>(".ne-ppt-slide-input");
+		expect(rangeInput?.min).toBe("2");
+		expect(rangeInput?.max).toBe("4");
+		expect(rangeInput?.value).toBe("2");
+
+		rangeInput!.value = "1";
+		rangeInput!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+		expect(rangeSession.getCurrentSlideIndex()).toBe(1);
+		expect(rangeInput!.value).toBe("2");
+
+		rangeInput!.value = "6";
+		rangeInput!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+		expect(rangeSession.getCurrentSlideIndex()).toBe(3);
+		expect(rangeInput!.value).toBe("4");
+
+		rangeSession.destroy();
+		rangeHost.remove();
+	});
+
+	it("toggles thumbnails rail, equations bar across slide navigation, and Focus mode with ancestor cleanup on destroy", async () => {
+		const deckBytes = buildSyntheticPptx([
+			{
+				title: "Equations Slide 1",
+				bodyShapesXml: buildIssue76EquationShapeXml(),
+			},
+			{
+				title: "Equations Slide 2",
+				bodyShapesXml: buildUnsupportedOmmlFallbackShapeXml(),
+			},
+			{
+				title: "Plain Slide 3",
+				bodyShapesXml: buildSimpleBodyShapeXml("No equations here."),
+			},
+		]);
+
+		const viewerAncestor = document.createElement("div");
+		viewerAncestor.classList.add("ne-office-viewer");
+		const toolbarEl = document.createElement("div");
+		toolbarEl.classList.add("ne-office-toolbar");
+		const innerHost = document.createElement("div");
+		viewerAncestor.appendChild(toolbarEl);
+		viewerAncestor.appendChild(innerHost);
+		hostEl.appendChild(viewerAncestor);
+
+		const session = (await pptFormatAdapter.render(
+			makePptContext(innerHost, deckBytes)
+		)) as PptRenderSession;
+
+		const rootEl = innerHost.querySelector<HTMLElement>(".ne-ppt-root");
+		const railEl = innerHost.querySelector<HTMLElement>(".ne-ppt-rail");
+		const railToggleBtn = innerHost.querySelector<HTMLButtonElement>(".ne-ppt-rail-toggle-btn");
+		const eqBarEl = innerHost.querySelector<HTMLElement>(".ne-ppt-equations-bar");
+		const eqToggleBtn = innerHost.querySelector<HTMLButtonElement>(".ne-ppt-equations-toggle-btn");
+		const focusToggleBtn = innerHost.querySelector<HTMLButtonElement>(".ne-ppt-focus-toggle-btn");
+		const floatingBarEl = innerHost.querySelector<HTMLElement>(".ne-ppt-focus-floating-bar");
+		const focusCounterEl = innerHost.querySelector<HTMLElement>(".ne-ppt-focus-counter");
+		const focusNextBtn = innerHost.querySelector<HTMLButtonElement>(".ne-ppt-focus-next-btn");
+		const focusExitBtn = innerHost.querySelector<HTMLButtonElement>(".ne-ppt-focus-exit-btn");
+
+		expect(railToggleBtn?.getAttribute("aria-pressed")).toBe("true");
+		expect(eqToggleBtn?.getAttribute("aria-pressed")).toBe("true");
+		expect(focusToggleBtn?.getAttribute("aria-pressed")).toBe("false");
+		expect(railEl?.classList.contains("ne-ppt-hidden")).toBe(false);
+		expect(eqBarEl?.classList.contains("ne-ppt-hidden")).toBe(false);
+		expect(floatingBarEl?.classList.contains("ne-ppt-hidden")).toBe(true);
+
+		// 1. Thumbnails toggle via button and 't' shortcut
+		railToggleBtn?.click();
+		expect(railEl?.classList.contains("ne-ppt-hidden")).toBe(true);
+		expect(railToggleBtn?.getAttribute("aria-pressed")).toBe("false");
+		expect(railToggleBtn?.classList.contains("is-active")).toBe(false);
+
+		rootEl?.dispatchEvent(new KeyboardEvent("keydown", { key: "t", bubbles: true }));
+		expect(railEl?.classList.contains("ne-ppt-hidden")).toBe(false);
+		expect(railToggleBtn?.getAttribute("aria-pressed")).toBe("true");
+		expect(railToggleBtn?.classList.contains("is-active")).toBe(true);
+
+		// 2. Equations bar toggle persists hidden state across slide navigation
+		eqToggleBtn?.click();
+		expect(eqBarEl?.classList.contains("ne-ppt-hidden")).toBe(true);
+		expect(eqToggleBtn?.getAttribute("aria-pressed")).toBe("false");
+
+		// Navigate to Slide 2 which also has an equation: bar MUST stay hidden
+		session.goToSlide(1, true);
+		expect(eqBarEl?.classList.contains("ne-ppt-hidden")).toBe(true);
+
+		// Toggle equations bar back on: immediately displays Slide 2's equation chip
+		eqToggleBtn?.click();
+		expect(eqBarEl?.classList.contains("ne-ppt-hidden")).toBe(false);
+		expect(eqToggleBtn?.getAttribute("aria-pressed")).toBe("true");
+		expect(innerHost.querySelectorAll(".ne-ppt-equation-chip").length).toBe(1);
+
+		// 3. Focus mode enter/exit via button, floating bar, 'f', Escape, and cleanup on destroy()
+		focusToggleBtn?.click();
+		expect(rootEl?.classList.contains("ne-ppt-focus-mode")).toBe(true);
+		expect(viewerAncestor.classList.contains("ne-ppt-focus-mode")).toBe(true);
+		expect(focusToggleBtn?.getAttribute("aria-pressed")).toBe("true");
+		expect(floatingBarEl?.classList.contains("ne-ppt-hidden")).toBe(false);
+		expect(focusCounterEl?.textContent).toBe("2 / 3");
+
+		// Floating bar Next advances slide and updates floating counter
+		focusNextBtn?.click();
+		expect(session.getCurrentSlideIndex()).toBe(2);
+		expect(focusCounterEl?.textContent).toBe("3 / 3");
+
+		// Exit focus via floating bar button
+		focusExitBtn?.click();
+		expect(rootEl?.classList.contains("ne-ppt-focus-mode")).toBe(false);
+		expect(viewerAncestor.classList.contains("ne-ppt-focus-mode")).toBe(false);
+		expect(floatingBarEl?.classList.contains("ne-ppt-hidden")).toBe(true);
+
+		// Re-enter via 'f' shortcut, exit via Escape
+		rootEl?.dispatchEvent(new KeyboardEvent("keydown", { key: "f", bubbles: true }));
+		expect(viewerAncestor.classList.contains("ne-ppt-focus-mode")).toBe(true);
+		rootEl?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+		expect(viewerAncestor.classList.contains("ne-ppt-focus-mode")).toBe(false);
+
+		// Enter focus mode again and verify destroy() cleans up ancestor class
+		session.toggleFocusMode(true);
+		expect(viewerAncestor.classList.contains("ne-ppt-focus-mode")).toBe(true);
+		session.destroy();
+		expect(viewerAncestor.classList.contains("ne-ppt-focus-mode")).toBe(false);
+	});
+
+	it("preserves DrawingML <a:rPr> (sz, b, solidFill) while stripping italic when patching unsupported <a14:m> math", async () => {
+		const styledUnsupportedMathShapeXml = `
+      <mc:AlternateContent xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main">
+        <mc:Choice Requires="a14">
+          <p:sp>
+            <p:nvSpPr>
+              <p:cNvPr id="7" name="Styled Vector Box"/>
+              <p:cNvSpPr txBox="1"/>
+              <p:nvPr/>
+            </p:nvSpPr>
+            <p:spPr>
+              <a:xfrm>
+                <a:off x="457200" y="1600200"/>
+                <a:ext cx="8229600" cy="1800000"/>
+              </a:xfrm>
+              <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+            </p:spPr>
+            <p:txBody>
+              <a:bodyPr wrap="square"/>
+              <a:lstStyle/>
+              <a:p>
+                <a14:m>
+                  <m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+                    <m:acc>
+                      <m:accPr>
+                        <m:chr m:val="\u0304"/>
+                        <m:ctrlPr>
+                          <a:rPr lang="en-US" smtClean="0"/>
+                        </m:ctrlPr>
+                      </m:accPr>
+                      <m:e>
+                        <m:r>
+                          <m:rPr><m:sty m:val="p"/></m:rPr>
+                          <a:rPr lang="en-US" sz="3800" b="1" i="1">
+                            <a:solidFill><a:srgbClr val="1F4E79"/></a:solidFill>
+                          </a:rPr>
+                          <m:t>u</m:t>
+                        </m:r>
+                      </m:e>
+                    </m:acc>
+                  </m:oMath>
+                </a14:m>
+              </a:p>
+            </p:txBody>
+          </p:sp>
+        </mc:Choice>
+        <mc:Fallback>
+          <p:sp>
+            <p:nvSpPr><p:cNvPr id="7" name="Fallback"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+            <p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1000000" cy="500000"/></a:xfrm></p:spPr>
+            <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>OLD_FALLBACK</a:t></a:r></a:p></p:txBody>
+          </p:sp>
+        </mc:Fallback>
+      </mc:AlternateContent>`;
+
+		const slideXml = buildSlideXml({
+			title: "Styled Overbar Vector",
+			bodyShapesXml: styledUnsupportedMathShapeXml,
+		});
+
+		const patched = patchUnsupportedPptxMathInSlideXml(slideXml);
+		expect(patched.changed).toBe(true);
+		expect(patched.placeholders.size).toBe(1);
+
+		const patchedDoc = new DOMParser().parseFromString(patched.xml, "application/xml");
+		const runs = Array.from(patchedDoc.getElementsByTagName("*")).filter(
+			(el) => (el.localName || el.tagName.split(":").pop()) === "r"
+		);
+		const markerRun = runs.find((run) =>
+			(run.textContent ?? "").includes("NEOFFICE_PPT_MATH_0")
+		);
+		expect(markerRun).toBeDefined();
+
+		const childEls = Array.from(markerRun!.childNodes).filter(
+			(node): node is Element => node.nodeType === 1
+		);
+		expect(childEls.length).toBe(2);
+		expect(childEls[0]?.localName || childEls[0]?.tagName.split(":").pop()).toBe("rPr");
+		expect(childEls[1]?.localName || childEls[1]?.tagName.split(":").pop()).toBe("t");
+
+		const preservedRPr = childEls[0]!;
+		expect(preservedRPr.getAttribute("sz")).toBe("3800");
+		expect(preservedRPr.getAttribute("b")).toBe("1");
+		expect(preservedRPr.getAttribute("i")).toBeNull();
+		const srgbClr = Array.from(preservedRPr.getElementsByTagName("*")).find(
+			(el) => (el.localName || el.tagName.split(":").pop()) === "srgbClr"
+		);
+		expect(srgbClr?.getAttribute("val")).toBe("1F4E79");
+
+		// Also verify end-to-end rendering passes the preserved font-size & color to the hydrated widget's span
+		const deckBytes = buildSyntheticPptx([
+			{
+				title: "Styled Overbar Vector",
+				bodyShapesXml: styledUnsupportedMathShapeXml,
+			},
+		]);
+		const session = await pptFormatAdapter.render(makePptContext(hostEl, deckBytes));
+		const widget = hostEl.querySelector<HTMLElement>(".ne-ppt-slide-canvas .ne-math-widget");
+		expect(widget).not.toBeNull();
+		const runSpan = widget?.parentElement;
+		expect(runSpan).not.toBeNull();
+		// sz="3800" => 38pt (pptx-renderer renders pt or px equivalent), color #1F4E79 => rgb(31, 78, 121)
+		expect(runSpan?.style.fontSize).toMatch(/^(38pt|50\.6\d*px)$/);
+		expect(runSpan?.style.color).toMatch(/(#1f4e79|rgb\(31,\s*78,\s*121\))/i);
+		expect(runSpan?.style.fontStyle).not.toBe("italic");
+		session.destroy();
+
+		// Also verify fallback to <m:ctrlPr><a:rPr> when <m:r> has no DrawingML <a:rPr>
+		const ctrlPrOnlyXml = buildSlideXml({
+			title: "CtrlPr Styled Math",
+			bodyShapesXml: `
+      <p:sp>
+        <p:nvSpPr><p:cNvPr id="8" name="CtrlPr Box"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+        <p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1000000" cy="500000"/></a:xfrm></p:spPr>
+        <p:txBody>
+          <a:bodyPr/><a:lstStyle/>
+          <a:p>
+            <a14:m xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main">
+              <m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+                <m:acc>
+                  <m:accPr>
+                    <m:chr m:val="^"/>
+                    <m:ctrlPr>
+                      <a:rPr lang="en-US" sz="2800" i="1">
+                        <a:solidFill><a:srgbClr val="C00000"/></a:solidFill>
+                      </a:rPr>
+                    </m:ctrlPr>
+                  </m:accPr>
+                  <m:e><m:r><m:t>v</m:t></m:r></m:e>
+                </m:acc>
+              </m:oMath>
+            </a14:m>
+          </a:p>
+        </p:txBody>
+      </p:sp>`,
+		});
+		const patchedCtrlPr = patchUnsupportedPptxMathInSlideXml(ctrlPrOnlyXml);
+		expect(patchedCtrlPr.changed).toBe(true);
+		expect(patchedCtrlPr.xml).toContain('sz="2800"');
+		expect(patchedCtrlPr.xml).toContain('val="C00000"');
+		expect(patchedCtrlPr.xml).not.toContain('i="1"');
 	});
 });

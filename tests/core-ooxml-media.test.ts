@@ -9,6 +9,7 @@ import {
 	decodeMetafileToSvg,
 	decodeTiffPages,
 	decryptOoxmlPackage,
+	detectMisnamedRaster,
 	detectOfficeEncryption,
 	detectOoxmlEncryption,
 	ensureBmpHeader,
@@ -22,6 +23,8 @@ import {
 	rgbaToPngBytes,
 	sanitizeSvgWithReport,
 	tiffFirstPageToPng,
+	tryDecodeEmfPlusImage,
+	tryRenderExtendedGdiEmf,
 } from "../src/core/media";
 
 const utf8Encoder = new TextEncoder();
@@ -544,6 +547,138 @@ function buildRawDibInfoHeader(
 	view.setUint32(32, paletteEntries, true);
 
 	return dib;
+}
+
+function pad4(bytes: Uint8Array): Uint8Array {
+	const rem = bytes.byteLength % 4;
+	if (rem === 0) {
+		return bytes;
+	}
+	const out = new Uint8Array(bytes.byteLength + (4 - rem));
+	out.set(bytes, 0);
+	return out;
+}
+
+function buildEmfFromRecords(
+	boundsW: number,
+	boundsH: number,
+	frameMm100W: number,
+	frameMm100H: number,
+	records: readonly Uint8Array[],
+	options?: { devCx?: number; devCy?: number; mmCx?: number; mmCy?: number }
+): Uint8Array {
+	const headerSize = 88;
+	const eofSize = 20;
+	let bodyBytes = 0;
+	for (const rec of records) {
+		bodyBytes += rec.byteLength;
+	}
+	const totalBytes = headerSize + bodyBytes + eofSize;
+
+	const header = new Uint8Array(headerSize);
+	const hv = new DataView(header.buffer);
+	hv.setUint32(0, 1, true); // EMR_HEADER
+	hv.setUint32(4, headerSize, true);
+	hv.setInt32(8, 0, true);
+	hv.setInt32(12, 0, true);
+	hv.setInt32(16, boundsW, true);
+	hv.setInt32(20, boundsH, true);
+	hv.setInt32(24, 0, true);
+	hv.setInt32(28, 0, true);
+	hv.setInt32(32, frameMm100W, true);
+	hv.setInt32(36, frameMm100H, true);
+	hv.setUint32(40, 0x464d4520, true); // " EMF"
+	hv.setUint32(44, 0x00010000, true);
+	hv.setUint32(48, totalBytes, true);
+	hv.setUint32(52, records.length + 2, true);
+	hv.setUint16(56, 16, true);
+	hv.setInt32(72, options?.devCx ?? 1920, true);
+	hv.setInt32(76, options?.devCy ?? 1080, true);
+	hv.setInt32(80, options?.mmCx ?? 508, true);
+	hv.setInt32(84, options?.mmCy ?? 286, true);
+
+	const eof = new Uint8Array(eofSize);
+	const ev = new DataView(eof.buffer);
+	ev.setUint32(0, 14, true); // EMR_EOF
+	ev.setUint32(4, eofSize, true);
+	ev.setUint32(8, 0, true);
+	ev.setUint32(12, 16, true);
+	ev.setUint32(16, eofSize, true);
+
+	return concatBytes(header, ...records, eof);
+}
+
+function buildEmrCommentEmfPlus(emfPlusRecords: readonly Uint8Array[]): Uint8Array {
+	const payload = concatBytes(...emfPlusRecords);
+	const dataSize = 4 + payload.byteLength;
+	const paddedDataLen = Math.ceil(dataSize / 4) * 4;
+	const recSize = 12 + paddedDataLen;
+	const rec = new Uint8Array(recSize);
+	const v = new DataView(rec.buffer);
+	v.setUint32(0, 70, true); // EMR_COMMENT
+	v.setUint32(4, recSize, true);
+	v.setUint32(8, dataSize, true);
+	v.setUint32(12, 0x2b464d45, true); // "EMF+"
+	rec.set(payload, 16);
+	return rec;
+}
+
+function buildEmfPlusRecord(type: number, flags: number, data: Uint8Array): Uint8Array {
+	const padded = pad4(data);
+	const size = 12 + padded.byteLength;
+	const rec = new Uint8Array(size);
+	const v = new DataView(rec.buffer);
+	v.setUint16(0, type, true);
+	v.setUint16(2, flags, true);
+	v.setUint32(4, size, true);
+	v.setUint32(8, data.byteLength, true);
+	rec.set(data, 12);
+	return rec;
+}
+
+function buildEmfPlusBitmapObjectData(
+	width: number,
+	height: number,
+	stride: number,
+	pixelFormat: number,
+	bitmapType: number,
+	payload: Uint8Array
+): Uint8Array {
+	const hdr = new Uint8Array(28);
+	const v = new DataView(hdr.buffer);
+	v.setUint32(0, 0xdbc01002, true); // version
+	v.setUint32(4, 1, true); // ImageDataTypeBitmap
+	v.setInt32(8, width, true);
+	v.setInt32(12, height, true);
+	v.setInt32(16, stride, true);
+	v.setUint32(20, pixelFormat, true);
+	v.setUint32(24, bitmapType, true);
+	return concatBytes(hdr, payload);
+}
+
+function base64ToUint8(b64: string): Uint8Array {
+	const binary = atob(b64);
+	const out = new Uint8Array(binary.length);
+	for (let i = 0; i < binary.length; i++) {
+		out[i] = binary.charCodeAt(i) & 0xff;
+	}
+	return out;
+}
+
+function decodePngRgbaPixels(pngBytes: Uint8Array): { width: number; height: number; rgba: Uint8Array } {
+	const view = new DataView(pngBytes.buffer, pngBytes.byteOffset, pngBytes.byteLength);
+	const width = view.getUint32(16, false);
+	const height = view.getUint32(20, false);
+	const idatOffset = 8 + (12 + 13);
+	const idatLen = view.getUint32(idatOffset, false);
+	const compressed = pngBytes.subarray(idatOffset + 8, idatOffset + 8 + idatLen);
+	const scanlines = unzlibSync(compressed);
+	const rowBytes = width * 4;
+	const rgba = new Uint8Array(rowBytes * height);
+	for (let y = 0; y < height; y++) {
+		rgba.set(scanlines.subarray(y * (rowBytes + 1) + 1, (y + 1) * (rowBytes + 1)), y * rowBytes);
+	}
+	return { width, height, rgba };
 }
 
 describe("MCE Compatibility Resolver (ISO/IEC 29500-3)", () => {
@@ -1084,6 +1219,474 @@ describe("Metafile Decoder (.emf/.wmf/.emz/.wmz) & Raw DIB-to-BMP Header Restora
 		const coreBmp = ensureBmpHeader(coreDib);
 		expect(isBmpBuffer(coreBmp)).toBe(true);
 		expect(new DataView(coreBmp.buffer).getUint32(10, true)).toBe(74);
+	});
+
+	it("detects misnamed PNG stored with .emf extension and writes native .png into preprocessed OOXML ZIP", async () => {
+		const rgba = new Uint8Array([
+			255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255, 10, 20, 30, 255,
+			40, 50, 60, 255,
+		]);
+		const realPng = rgbaToPngBytes(rgba, 3, 2);
+
+		const sniffed = detectMisnamedRaster(realPng);
+		expect(sniffed).not.toBeNull();
+		expect(sniffed?.ext).toBe("png");
+		expect(sniffed?.width).toBe(3);
+		expect(sniffed?.height).toBe(2);
+
+		const decoded = decodeMetafileToSvg(realPng, "emf");
+		expect(decoded.isFallback).toBe(false);
+		expect(decoded.width).toBe(3);
+		expect(decoded.height).toBe(2);
+		expect(decoded.rasterExt).toBe("png");
+		expect(decoded.rasterBytes).toEqual(realPng);
+		expect(decoded.svgString).toContain("<image");
+		expect(decoded.svgString).toContain("data:image/png;base64,");
+
+		// Also verify misnamed JPEG SOF dimension sniffing
+		const fakeJpeg = new Uint8Array([
+			0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x01, 0x20, 0x02, 0x40, 0x01, 0x01, 0x11,
+			0x00, 0xff, 0xd9,
+		]);
+		const sniffedJpg = detectMisnamedRaster(fakeJpeg);
+		expect(sniffedJpg?.ext).toBe("jpeg");
+		expect(sniffedJpg?.width).toBe(0x0240);
+		expect(sniffedJpg?.height).toBe(0x0120);
+
+		// End-to-end PPTX preprocessing writes .png directly instead of wrapping base64 in .svg
+		const pptxZip = zipSync({
+			"[Content_Types].xml": utf8Encoder.encode(`<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+</Types>`),
+			"ppt/slides/slide1.xml": utf8Encoder.encode(`<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>`),
+			"ppt/slides/_rels/slide1.xml.rels": utf8Encoder.encode(`<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/photo.emf"/>
+</Relationships>`),
+			"ppt/media/photo.emf": realPng,
+		});
+
+		const result = await preprocessOoxmlPackage(pptxZip, { format: "pptx" });
+		expect(result.transcodedMedia).toEqual([
+			{
+				originalPath: "ppt/media/photo.emf",
+				newPath: "ppt/media/photo.png",
+				sourceFormat: "emf",
+				targetFormat: "png",
+			},
+		]);
+		const entries = unzipSync(result.data);
+		expect(entries["ppt/media/photo.emf"]).toBeUndefined();
+		expect(entries["ppt/media/photo.svg"]).toBeUndefined();
+		expect(entries["ppt/media/photo.png"]).toEqual(realPng);
+		expect(utf8Decoder.decode(entries["ppt/slides/_rels/slide1.xml.rels"])).toContain(
+			'Target="../media/photo.png"'
+		);
+		expect(utf8Decoder.decode(entries["[Content_Types].xml"])).toContain('Extension="png"');
+	});
+
+	it("transforms ellipse control points in standalone and accumulated paths", () => {
+		const record = (type: number, values: number[] = [], floats = false): Uint8Array => {
+			const bytes = new Uint8Array(8 + values.length * 4);
+			const v = new DataView(bytes.buffer);
+			v.setUint32(0, type, true);
+			v.setUint32(4, bytes.length, true);
+			values.forEach((n, i) => {
+				if (floats) {
+					v.setFloat32(8 + i * 4, n, true);
+				} else {
+					v.setInt32(8 + i * 4, n, true);
+				}
+			});
+			return bytes;
+		};
+		const ellipse = record(42, [0, 0, 100, 40]);
+		for (const inPath of [false, true]) {
+			const records = inPath
+				? [record(59), ellipse, record(60), record(63, [0, 0, 200, 200])]
+				: [ellipse];
+			const render = (matrix: number[]): string | null => {
+				const emf = buildEmfFromRecords(200, 200, 0, 0, [record(35, matrix, true), ...records]);
+				return tryRenderExtendedGdiEmf(emf, {
+					...parseEmfHeaderDimensions(emf),
+					width: 200,
+					height: 200,
+				});
+			};
+			expect(render([0, 1, -1, 0, 100, 0])).toContain("M80 100C68.95 100 60 77.61 60 50");
+			expect(render([1, 0, 1, 1, 0, 0])).toContain("M120 20C131.05 31.05 117.61 40 90 40");
+		}
+	});
+
+	it("decodes EMF+ bitmap-only metafiles (multi-part 32bpp PARGB pixel bitmap & compressed PNG)", async () => {
+		// 1) 2x2 32bpp PARGB (0x000E200B) with negative stride (bottom-up) split across 2 continued chunks
+		// Top row (y=0 in final image, stored as row 1 because stride = -8):
+		//   (0,0): premultiplied BGRA = [0, 0, 128, 128] -> un-premultiplied RGBA = [255, 0, 0, 128]
+		//   (1,0): premultiplied BGRA = [0, 255, 0, 255] -> RGBA = [0, 255, 0, 255]
+		// Bottom row (y=1 in final image, stored as row 0 because stride = -8):
+		//   (0,1): premultiplied BGRA = [255, 0, 0, 255] -> RGBA = [0, 0, 255, 255]
+		//   (1,1): premultiplied BGRA = [0, 0, 0, 0]     -> RGBA = [0, 0, 0, 0]
+		const pargbPixels = new Uint8Array([
+			255, 0, 0, 255, 0, 0, 0, 0,
+			0, 0, 128, 128, 0, 255, 0, 255,
+		]);
+		const fullObjData = buildEmfPlusBitmapObjectData(
+			2,
+			2,
+			-8,
+			0x000e200b,
+			0,
+			pargbPixels
+		);
+		const splitAt = 20;
+		const totalSizeBuf = new Uint8Array(4);
+		new DataView(totalSizeBuf.buffer).setUint32(0, fullObjData.byteLength, true);
+		const chunk1 = buildEmfPlusRecord(
+			0x4008,
+			0x8000 | (5 << 8) | 1,
+			concatBytes(totalSizeBuf, fullObjData.subarray(0, splitAt))
+		);
+		const chunk2 = buildEmfPlusRecord(
+			0x4008,
+			(5 << 8) | 1,
+			fullObjData.subarray(splitAt)
+		);
+		const emfPlusRaw = buildEmfFromRecords(200, 200, 5080, 5080, [
+			buildEmrCommentEmfPlus([chunk1]),
+			buildEmrCommentEmfPlus([chunk2]),
+		]);
+
+		const decodedRaw = decodeMetafileToSvg(emfPlusRaw, "emf");
+		expect(decodedRaw.isFallback).toBe(false);
+		expect(decodedRaw.width).toBe(2);
+		expect(decodedRaw.height).toBe(2);
+		expect(decodedRaw.rasterExt).toBe("png");
+		expect(decodedRaw.rasterBytes).toBeDefined();
+		expect(decodedRaw.svgString).toContain("<image");
+
+		const decodedPx = decodePngRgbaPixels(decodedRaw.rasterBytes!);
+		expect(decodedPx.width).toBe(2);
+		expect(decodedPx.height).toBe(2);
+		expect(Array.from(decodedPx.rgba)).toEqual([
+			255, 0, 0, 128, 0, 255, 0, 255,
+			0, 0, 255, 255, 0, 0, 0, 0,
+		]);
+
+		// 2) Compressed PNG inside EMF+ EmfPlusObject(Image)
+		const embeddedPng = rgbaToPngBytes(
+			new Uint8Array([12, 34, 56, 255, 78, 90, 120, 255]),
+			2,
+			1
+		);
+		const compObjData = buildEmfPlusBitmapObjectData(2, 1, 0, 0, 1, embeddedPng);
+		const compRec = buildEmfPlusRecord(0x4008, (5 << 8) | 2, compObjData);
+		const emfPlusCompressed = buildEmfFromRecords(200, 100, 5080, 2540, [
+			buildEmrCommentEmfPlus([compRec]),
+		]);
+
+		const directImg = tryDecodeEmfPlusImage(emfPlusCompressed);
+		expect(directImg).not.toBeNull();
+		expect(directImg?.ext).toBe("png");
+		expect(directImg?.width).toBe(2);
+		expect(directImg?.height).toBe(1);
+
+		const decodedComp = decodeMetafileToSvg(emfPlusCompressed, "emf");
+		expect(decodedComp.isFallback).toBe(false);
+		expect(decodedComp.rasterExt).toBe("png");
+		expect(decodedComp.rasterBytes).toEqual(embeddedPng);
+
+		// Preprocessing writes native .png into the PPTX archive
+		const pptxZip = zipSync({
+			"[Content_Types].xml": utf8Encoder.encode(`<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+</Types>`),
+			"ppt/slides/slide1.xml": utf8Encoder.encode(`<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>`),
+			"ppt/slides/_rels/slide1.xml.rels": utf8Encoder.encode(`<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/emfplus.emf"/>
+</Relationships>`),
+			"ppt/media/emfplus.emf": emfPlusCompressed,
+		});
+		const pre = await preprocessOoxmlPackage(pptxZip, { format: "pptx" });
+		expect(pre.transcodedMedia[0]).toEqual({
+			originalPath: "ppt/media/emfplus.emf",
+			newPath: "ppt/media/emfplus.png",
+			sourceFormat: "emf",
+			targetFormat: "png",
+		});
+		const outEntries = unzipSync(pre.data);
+		expect(outEntries["ppt/media/emfplus.png"]).toEqual(embeddedPng);
+	});
+
+	it("renders classic GDI EMF with EMR_EXTTEXTOUTW, EMR_GRADIENTFILL, EMR_ALPHABLEND, and clip reset", () => {
+		// Build EMR_EXTCREATEFONTINDIRECTW (82) handle=1: Arial, height=-24, bold=700, italic=1, esc=0
+		const fontRec = new Uint8Array(104);
+		const fv = new DataView(fontRec.buffer);
+		fv.setUint32(0, 82, true);
+		fv.setUint32(4, 104, true);
+		fv.setUint32(8, 1, true); // ihFont
+		fv.setInt32(12, -24, true); // lfHeight
+		fv.setInt32(20, 0, true); // lfEscapement
+		fv.setInt32(28, 700, true); // lfWeight (bold)
+		fontRec[32] = 1; // lfItalic
+		fontRec.set(encodeUtf16Le("Arial\0"), 40);
+
+		const selectFontRec = new Uint8Array(12);
+		new DataView(selectFontRec.buffer).setUint32(0, 37, true);
+		new DataView(selectFontRec.buffer).setUint32(4, 12, true);
+		new DataView(selectFontRec.buffer).setUint32(8, 1, true);
+
+		const setTextColorRec = new Uint8Array(12);
+		new DataView(setTextColorRec.buffer).setUint32(0, 24, true);
+		new DataView(setTextColorRec.buffer).setUint32(4, 12, true);
+		new DataView(setTextColorRec.buffer).setUint32(8, 0x00cc3311, true); // R=0x11, G=0x33, B=0xcc
+
+		const setTextAlignRec = new Uint8Array(12);
+		new DataView(setTextAlignRec.buffer).setUint32(0, 22, true);
+		new DataView(setTextAlignRec.buffer).setUint32(4, 12, true);
+		new DataView(setTextAlignRec.buffer).setUint32(8, 6 | 24, true); // TA_CENTER | TA_BASELINE
+
+		// EMR_EXTTEXTOUTW (84): "CV Lecture"
+		const textStr = "CV Lecture";
+		const textUtf16 = pad4(encodeUtf16Le(textStr));
+		const textRecSize = 76 + textUtf16.byteLength;
+		const textRec = new Uint8Array(textRecSize);
+		const tv = new DataView(textRec.buffer);
+		tv.setUint32(0, 84, true);
+		tv.setUint32(4, textRecSize, true);
+		tv.setUint32(24, 2, true); // GM_ADVANCED
+		tv.setFloat32(28, 1, true);
+		tv.setFloat32(32, 1, true);
+		tv.setInt32(36, 100, true); // ptlReference.x
+		tv.setInt32(40, 50, true); // ptlReference.y
+		tv.setUint32(44, textStr.length, true); // nChars
+		tv.setUint32(48, 76, true); // offString
+		tv.setUint32(52, 0, true); // fOptions (normal Unicode)
+		textRec.set(textUtf16, 76);
+
+		// EMR_EXTTEXTOUTW (84) with ETO_GLYPH_INDEX (0x10) should be skipped rather than emit gibberish
+		const glyphRecSize = 76 + 4;
+		const glyphRec = new Uint8Array(glyphRecSize);
+		const glv = new DataView(glyphRec.buffer);
+		glv.setUint32(0, 84, true);
+		glv.setUint32(4, glyphRecSize, true);
+		glv.setInt32(36, 10, true);
+		glv.setInt32(40, 10, true);
+		glv.setUint32(44, 2, true);
+		glv.setUint32(48, 76, true);
+		glv.setUint32(52, 0x10, true); // ETO_GLYPH_INDEX
+		glyphRec.set(new Uint8Array([0x41, 0x00, 0x42, 0x00]), 76);
+
+		// EMR_GRADIENTFILL (118): horizontal rect gradient (0,0)-(200,40), red -> blue, Alpha=0 (ignored per GDI)
+		const gradRecSize = 36 + 2 * 16 + 8;
+		const gradRec = new Uint8Array(gradRecSize);
+		const gv = new DataView(gradRec.buffer);
+		gv.setUint32(0, 118, true);
+		gv.setUint32(4, gradRecSize, true);
+		gv.setUint32(24, 2, true); // nVer
+		gv.setUint32(28, 1, true); // nTri
+		gv.setUint32(32, 0, true); // GRADIENT_FILL_RECT_H
+		// Vertex 0: (0, 0) #ff0000 Alpha=0
+		gv.setInt32(36, 0, true);
+		gv.setInt32(40, 0, true);
+		gv.setUint16(44, 0xff00, true);
+		gv.setUint16(46, 0x0000, true);
+		gv.setUint16(48, 0x0000, true);
+		gv.setUint16(50, 0x0000, true);
+		// Vertex 1: (200, 40) #0000ff Alpha=0
+		gv.setInt32(52, 200, true);
+		gv.setInt32(56, 40, true);
+		gv.setUint16(60, 0x0000, true);
+		gv.setUint16(62, 0x0000, true);
+		gv.setUint16(64, 0xff00, true);
+		gv.setUint16(66, 0x0000, true);
+		// Mesh: (0, 1)
+		gv.setUint32(68, 0, true);
+		gv.setUint32(72, 1, true);
+
+		// EMR_ALPHABLEND (114): 2x1 32bpp premultiplied DIB with AC_SRC_ALPHA and SourceConstantAlpha=255
+		const bmi = new Uint8Array(40);
+		const bmiv = new DataView(bmi.buffer);
+		bmiv.setUint32(0, 40, true);
+		bmiv.setInt32(4, 2, true); // width
+		bmiv.setInt32(8, -1, true); // top-down height=1
+		bmiv.setUint16(12, 1, true);
+		bmiv.setUint16(14, 32, true); // 32bpp
+		bmiv.setUint32(16, 0, true); // BI_RGB
+		// Pixel 0: premultiplied BGRA (0, 64, 128, 128) -> RGBA (255, 128, 0, 128)
+		// Pixel 1: premultiplied BGRA (200, 100, 50, 255) -> RGBA (50, 100, 200, 255)
+		const bits = new Uint8Array([0, 64, 128, 128, 200, 100, 50, 255]);
+		const alphaRecSize = 108 + bmi.byteLength + bits.byteLength;
+		const alphaRec = new Uint8Array(alphaRecSize);
+		const av = new DataView(alphaRec.buffer);
+		av.setUint32(0, 114, true);
+		av.setUint32(4, alphaRecSize, true);
+		av.setInt32(24, 10, true); // xDest
+		av.setInt32(28, 60, true); // yDest
+		av.setInt32(32, 80, true); // cxDest
+		av.setInt32(36, 30, true); // cyDest
+		alphaRec[40] = 0; // AC_SRC_OVER
+		alphaRec[41] = 0;
+		alphaRec[42] = 255; // SourceConstantAlpha
+		alphaRec[43] = 1; // AC_SRC_ALPHA
+		av.setInt32(44, 0, true); // xSrc
+		av.setInt32(48, 0, true); // ySrc
+		av.setFloat32(52, 1, true); // xformSrc.eM11
+		av.setFloat32(64, 1, true); // xformSrc.eM22
+		av.setUint32(84, 108, true); // offBmiSrc
+		av.setUint32(88, bmi.byteLength, true);
+		av.setUint32(92, 108 + bmi.byteLength, true); // offBitsSrc
+		av.setUint32(96, bits.byteLength, true);
+		av.setInt32(100, 2, true); // cxSrc
+		av.setInt32(104, 1, true); // cySrc
+		alphaRec.set(bmi, 108);
+		alphaRec.set(bits, 108 + bmi.byteLength);
+
+		// Clip path + EXTSELECTCLIPRGN(RGN_COPY=5, cbRgnData=0) reset
+		const beginPath = new Uint8Array(8);
+		new DataView(beginPath.buffer).setUint32(0, 59, true);
+		new DataView(beginPath.buffer).setUint32(4, 8, true);
+		const clipRect = new Uint8Array(24);
+		const crv = new DataView(clipRect.buffer);
+		crv.setUint32(0, 43, true);
+		crv.setUint32(4, 24, true);
+		crv.setInt32(8, 0, true);
+		crv.setInt32(12, 0, true);
+		crv.setInt32(16, 200, true);
+		crv.setInt32(20, 100, true);
+		const endPath = new Uint8Array(8);
+		new DataView(endPath.buffer).setUint32(0, 60, true);
+		new DataView(endPath.buffer).setUint32(4, 8, true);
+		const selectClipPath = new Uint8Array(12);
+		new DataView(selectClipPath.buffer).setUint32(0, 67, true);
+		new DataView(selectClipPath.buffer).setUint32(4, 12, true);
+		new DataView(selectClipPath.buffer).setUint32(8, 5, true); // RGN_COPY
+		const resetClipRgn = new Uint8Array(16);
+		const rcv = new DataView(resetClipRgn.buffer);
+		rcv.setUint32(0, 75, true); // EMR_EXTSELECTCLIPRGN
+		rcv.setUint32(4, 16, true);
+		rcv.setUint32(8, 0, true); // cbRgnData = 0 (reset!)
+		rcv.setUint32(12, 5, true); // RGN_COPY
+
+		const gdiEmf = buildEmfFromRecords(200, 100, 5080, 2540, [
+			beginPath,
+			clipRect,
+			endPath,
+			selectClipPath,
+			gradRec,
+			resetClipRgn,
+			fontRec,
+			selectFontRec,
+			setTextColorRec,
+			setTextAlignRec,
+			textRec,
+			glyphRec,
+			alphaRec,
+		]);
+
+		const decoded = decodeMetafileToSvg(gdiEmf, "emf");
+		expect(decoded.isFallback).toBe(false);
+		expect(decoded.rasterBytes).toBeUndefined();
+		expect(decoded.width).toBe(192);
+		expect(decoded.height).toBe(96);
+
+		// Verify gradient, clipPath, text, and alpha-blended image all rendered into valid sanitized SVG
+		const doc = new DOMParser().parseFromString(decoded.svgString, "image/svg+xml");
+		expect(doc.getElementsByTagName("parsererror")).toHaveLength(0);
+
+		const gradients = doc.getElementsByTagName("linearGradient");
+		expect(gradients.length).toBeGreaterThanOrEqual(1);
+		expect(decoded.svgString).toContain("#ff0000");
+		expect(decoded.svgString).toContain("#0000ff");
+
+		const clipPaths = doc.getElementsByTagName("clipPath");
+		expect(clipPaths).toHaveLength(1);
+
+		const texts = doc.getElementsByTagName("text");
+		expect(texts).toHaveLength(1); // ETO_GLYPH_INDEX skipped
+		expect(texts[0]?.textContent).toBe("CV Lecture");
+		expect(texts[0]?.getAttribute("fill")).toBe("#1133cc");
+		expect(texts[0]?.getAttribute("font-family")).toBe("Arial");
+		expect(texts[0]?.getAttribute("font-weight")).toBe("700");
+		expect(texts[0]?.getAttribute("font-style")).toBe("italic");
+		expect(texts[0]?.getAttribute("text-anchor")).toBe("middle");
+
+		const images = doc.getElementsByTagName("image");
+		expect(images).toHaveLength(1);
+		const href = images[0]?.getAttribute("href") ?? "";
+		expect(href.startsWith("data:image/png;base64,")).toBe(true);
+		const pngDecoded = decodePngRgbaPixels(
+			base64ToUint8(href.slice("data:image/png;base64,".length))
+		);
+		expect(pngDecoded.width).toBe(2);
+		expect(pngDecoded.height).toBe(1);
+		expect(Array.from(pngDecoded.rgba)).toEqual([255, 128, 0, 128, 50, 100, 200, 255]);
+	});
+
+	it("renders dense EMR_GRADIENTFILL meshes (4,056 strips + triangle mode) compactly with deduplicated defs", () => {
+		const stripCount = 4056;
+		const records: Uint8Array[] = [];
+		for (let i = 0; i < stripCount; i++) {
+			const recSize = 36 + 2 * 16 + 8;
+			const rec = new Uint8Array(recSize);
+			const v = new DataView(rec.buffer);
+			v.setUint32(0, 118, true);
+			v.setUint32(4, recSize, true);
+			v.setUint32(24, 2, true);
+			v.setUint32(28, 1, true);
+			v.setUint32(32, 1, true); // GRADIENT_FILL_RECT_V
+			const c0 = ((i % 16) * 16) << 8;
+			const c1 = ((((i % 16) + 1) * 15) & 0xff) << 8;
+			v.setInt32(36, i, true);
+			v.setInt32(40, 0, true);
+			v.setUint16(44, c0, true);
+			v.setUint16(46, c0, true);
+			v.setUint16(48, 0xff00, true);
+			v.setInt32(52, i + 1, true);
+			v.setInt32(56, 200, true);
+			v.setUint16(60, c1, true);
+			v.setUint16(62, c1, true);
+			v.setUint16(64, 0xff00, true);
+			v.setUint32(68, 0, true);
+			v.setUint32(72, 1, true);
+			records.push(rec);
+		}
+		// Plus a GRADIENT_FILL_TRIANGLE (mode 2) record
+		const triRecSize = 36 + 3 * 16 + 12;
+		const triRec = new Uint8Array(triRecSize);
+		const tv = new DataView(triRec.buffer);
+		tv.setUint32(0, 118, true);
+		tv.setUint32(4, triRecSize, true);
+		tv.setUint32(24, 3, true);
+		tv.setUint32(28, 1, true);
+		tv.setUint32(32, 2, true); // GRADIENT_FILL_TRIANGLE
+		tv.setInt32(36, 0, true);
+		tv.setInt32(40, 0, true);
+		tv.setUint16(44, 0xff00, true);
+		tv.setInt32(52, 100, true);
+		tv.setInt32(56, 0, true);
+		tv.setUint16(62, 0xff00, true);
+		tv.setInt32(68, 50, true);
+		tv.setInt32(72, 100, true);
+		tv.setUint16(80, 0xff00, true);
+		tv.setUint32(84, 0, true);
+		tv.setUint32(88, 1, true);
+		tv.setUint32(92, 2, true);
+		records.push(triRec);
+
+		const denseEmf = buildEmfFromRecords(stripCount, 200, 25400, 12700, records);
+		const decoded = decodeMetafileToSvg(denseEmf, "emf");
+		expect(decoded.isFallback).toBe(false);
+		const doc = new DOMParser().parseFromString(decoded.svgString, "image/svg+xml");
+		expect(doc.getElementsByTagName("parsererror")).toHaveLength(0);
+		expect(doc.getElementsByTagName("rect")).toHaveLength(stripCount);
+		expect(doc.getElementsByTagName("polygon")).toHaveLength(1);
+		// Deduplicated linearGradients: at most 16 unique color pairs across 4,056 strips
+		expect(doc.getElementsByTagName("linearGradient").length).toBeLessThanOrEqual(16);
 	});
 });
 

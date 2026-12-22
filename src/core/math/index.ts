@@ -10,6 +10,7 @@ export {
 export {
 	createMathWidget,
 	formatLatexForClipboard,
+	preloadMathJax,
 	type MathRendererAdapter,
 	type MathWidgetOptions,
 } from "./math-widget";

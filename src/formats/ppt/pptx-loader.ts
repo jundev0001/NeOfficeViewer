@@ -329,7 +329,36 @@ function isOmmlSupportedByPptxRenderer(a14MathEl: Element): boolean {
 	return hasOmmlRoot;
 }
 
-function patchUnsupportedPptxMathInSlideXml(
+function findFirstDrawingMlRunProps(mathWrapper: Element): Element | null {
+	const descendants = mathWrapper.getElementsByTagName("*");
+	let fallbackRPr: Element | null = null;
+	for (let i = 0; i < descendants.length; i += 1) {
+		const el = descendants[i];
+		if (!el || getLocalName(el) !== "rPr") {
+			continue;
+		}
+		const ns = el.namespaceURI ?? "";
+		const isDrawingMl =
+			DRAWINGML_NS_SET.has(ns) || (!OMML_NS_SET.has(ns) && el.tagName === "a:rPr");
+		if (!isDrawingMl) {
+			continue;
+		}
+		if (!fallbackRPr) {
+			fallbackRPr = el;
+		}
+		const hasStyle =
+			el.hasAttribute("sz") ||
+			el.hasAttribute("b") ||
+			el.hasAttribute("u") ||
+			el.getElementsByTagName("*").length > 0;
+		if (hasStyle) {
+			return el;
+		}
+	}
+	return fallbackRPr;
+}
+
+export function patchUnsupportedPptxMathInSlideXml(
 	slideXml: string
 ): { xml: string; placeholders: Map<number, PptMathPlaceholder>; changed: boolean } {
 	const placeholders = new Map<number, PptMathPlaceholder>();
@@ -383,6 +412,15 @@ function patchUnsupportedPptxMathInSlideXml(
 		});
 
 		const runEl = doc.createElementNS(DRAWINGML_NS, "a:r");
+		const sourceRPr = findFirstDrawingMlRunProps(mathWrapper);
+		if (sourceRPr) {
+			const clonedRPr = sourceRPr.cloneNode(true) as Element;
+			const italicAttr = clonedRPr.getAttribute("i");
+			if (italicAttr === "1" || italicAttr === "true") {
+				clonedRPr.removeAttribute("i");
+			}
+			runEl.appendChild(clonedRPr);
+		}
 		const textEl = doc.createElementNS(DRAWINGML_NS, "a:t");
 		textEl.textContent = marker;
 		runEl.appendChild(textEl);

@@ -2,6 +2,15 @@ import { gunzipSync } from "fflate";
 import * as EMFJS from "rtf.js/dist/EMFJS.bundle";
 import * as WMFJS from "rtf.js/dist/WMFJS.bundle";
 import { sanitizeSvg } from "../ooxml/sanitizer";
+import {
+	analyzeEmfRecords,
+	buildRasterWrapperSvg,
+	detectMisnamedRaster,
+	tryDecodeEmfPlusImage,
+	tryRenderExtendedGdiEmf,
+	type DecodedRasterExt,
+	type DetectedRasterImage,
+} from "./emf-extended";
 
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 const GZIP_MAGIC_0 = 0x1f;
@@ -42,6 +51,104 @@ export interface DecodedMetafileSvg {
 	svgBytes: Uint8Array;
 	svgElement: SVGElement;
 	isFallback: boolean;
+	rasterBytes?: Uint8Array;
+	rasterExt?: DecodedRasterExt;
+}
+
+const DRAWABLE_SVG_TAGS: ReadonlySet<string> = new Set([
+	"path",
+	"rect",
+	"circle",
+	"ellipse",
+	"line",
+	"polyline",
+	"polygon",
+	"text",
+	"image",
+	"use",
+]);
+
+function hasDrawableSvgElements(svgEl: SVGElement): boolean {
+	const descendants = svgEl.getElementsByTagName("*");
+	for (let i = 0; i < descendants.length; i++) {
+		const el = descendants[i];
+		if (!el) {
+			continue;
+		}
+		if (!DRAWABLE_SVG_TAGS.has(el.localName.toLowerCase())) {
+			continue;
+		}
+		let parent: Node | null = el.parentNode;
+		let insideDefs = false;
+		while (parent && parent !== svgEl) {
+			if (parent.nodeType === 1) {
+				const parentTag = (parent as Element).localName.toLowerCase();
+				if (
+					parentTag === "defs" ||
+					parentTag === "clippath" ||
+					parentTag === "mask" ||
+					parentTag === "pattern"
+				) {
+					insideDefs = true;
+					break;
+				}
+			}
+			parent = parent.parentNode;
+		}
+		if (!insideDefs) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function createRasterDecodedResult(
+	format: "emf" | "wmf",
+	raster: DetectedRasterImage
+): DecodedMetafileSvg {
+	const safeDims = clampAspectDimensions(raster.width, raster.height);
+	const rawSvg = buildRasterWrapperSvg({
+		...raster,
+		width: safeDims.width,
+		height: safeDims.height,
+	});
+	const sanitizedString = sanitizeSvg(rawSvg);
+	const svgElement = createSvgElementFromSanitizedString(
+		sanitizedString,
+		safeDims.width,
+		safeDims.height
+	);
+	return {
+		format,
+		width: safeDims.width,
+		height: safeDims.height,
+		svgString: sanitizedString,
+		svgBytes: new TextEncoder().encode(sanitizedString),
+		svgElement,
+		isFallback: false,
+		rasterBytes: raster.bytes,
+		rasterExt: raster.ext,
+	};
+}
+
+function buildSanitizedSvgResult(
+	format: "emf" | "wmf",
+	rawSvgString: string,
+	width: number,
+	height: number
+): DecodedMetafileSvg {
+	const sanitizedString = sanitizeSvg(rawSvgString);
+	const svgElement = createSvgElementFromSanitizedString(sanitizedString, width, height);
+	const svgBytes = new TextEncoder().encode(sanitizedString);
+	return {
+		format,
+		width,
+		height,
+		svgString: sanitizedString,
+		svgBytes,
+		svgElement,
+		isFallback: false,
+	};
 }
 
 let loggingDisabled = false;
@@ -302,12 +409,51 @@ export function decodeMetafileToSvg(
 		}
 	}
 
+	// Step 1: Detect misnamed raster files (PNG/JPEG/GIF/WebP/BMP/TIFF) stored with metafile extensions.
+	const hintFormat: "emf" | "wmf" =
+		formatHint === "wmz" || formatHint === "wmf" ? "wmf" : "emf";
+	const misnamedRaster = detectMisnamedRaster(payload);
+	if (misnamedRaster) {
+		return createRasterDecodedResult(hintFormat, misnamedRaster);
+	}
+
 	const detected = detectFormat(payload, formatHint);
 	const dims =
 		detected === "emf"
 			? parseEmfHeaderDimensions(payload)
 			: parseWmfHeaderDimensions(payload);
 
+	let triedExtendedGdi = false;
+	if (detected === "emf" && isEmfBuffer(payload)) {
+		const analysis = analyzeEmfRecords(payload);
+
+		// Step 2: EMF+ bitmap-only metafiles (no classic GDI draw records).
+		if (analysis.hasEmfPlus && !analysis.hasGdiDrawRecords) {
+			const emfPlusImage = tryDecodeEmfPlusImage(payload);
+			if (emfPlusImage) {
+				return createRasterDecodedResult("emf", emfPlusImage);
+			}
+		}
+
+		// Step 3: Classic GDI EMFs containing records ignored by rtf.js (text, gradients, bitmaps).
+		if (analysis.hasExtendedGdiRecords) {
+			triedExtendedGdi = true;
+			const extendedSvg = tryRenderExtendedGdiEmf(payload, dims);
+			if (extendedSvg) {
+				const result = buildSanitizedSvgResult(
+					"emf",
+					extendedSvg,
+					dims.width,
+					dims.height
+				);
+				if (hasDrawableSvgElements(result.svgElement)) {
+					return result;
+				}
+			}
+		}
+	}
+
+	// Step 4: Standard rtf.js renderer, with EMF+/extended-GDI rescue on empty SVGs or errors.
 	try {
 		let renderedSvg: SVGElement;
 		const buffer = toExactArrayBuffer(payload);
@@ -334,24 +480,51 @@ export function decodeMetafileToSvg(
 		}
 
 		const rawSvgString = new XMLSerializer().serializeToString(renderedSvg);
-		const sanitizedString = sanitizeSvg(rawSvgString);
-		const svgElement = createSvgElementFromSanitizedString(
-			sanitizedString,
-			dims.width,
-			dims.height
-		);
-		const svgBytes = new TextEncoder().encode(sanitizedString);
+		const result = buildSanitizedSvgResult(detected, rawSvgString, dims.width, dims.height);
 
-		return {
-			format: detected,
-			width: dims.width,
-			height: dims.height,
-			svgString: sanitizedString,
-			svgBytes,
-			svgElement,
-			isFallback: false,
-		};
+		if (detected === "emf" && !hasDrawableSvgElements(result.svgElement)) {
+			const emfPlusImage = tryDecodeEmfPlusImage(payload);
+			if (emfPlusImage) {
+				return createRasterDecodedResult("emf", emfPlusImage);
+			}
+			if (!triedExtendedGdi && isEmfBuffer(payload)) {
+				const extendedSvg = tryRenderExtendedGdiEmf(payload, dims);
+				if (extendedSvg) {
+					const rescued = buildSanitizedSvgResult(
+						"emf",
+						extendedSvg,
+						dims.width,
+						dims.height
+					);
+					if (hasDrawableSvgElements(rescued.svgElement)) {
+						return rescued;
+					}
+				}
+			}
+		}
+
+		return result;
 	} catch {
+		if (detected === "emf" && isEmfBuffer(payload)) {
+			const emfPlusImage = tryDecodeEmfPlusImage(payload);
+			if (emfPlusImage) {
+				return createRasterDecodedResult("emf", emfPlusImage);
+			}
+			if (!triedExtendedGdi) {
+				const extendedSvg = tryRenderExtendedGdiEmf(payload, dims);
+				if (extendedSvg) {
+					const rescued = buildSanitizedSvgResult(
+						"emf",
+						extendedSvg,
+						dims.width,
+						dims.height
+					);
+					if (hasDrawableSvgElements(rescued.svgElement)) {
+						return rescued;
+					}
+				}
+			}
+		}
 		return createFallbackSvg(detected, dims.width, dims.height);
 	}
 }

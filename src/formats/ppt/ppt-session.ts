@@ -8,7 +8,7 @@ import {
 	type SanitizationReport,
 	type ViewerThemeMode,
 } from "../../contracts/types";
-import { createMathWidget } from "../../core/math";
+import { createMathWidget, preloadMathJax } from "../../core/math";
 import {
 	PPT_MATH_MARKER_PREFIX,
 	type LoadedPptDeck,
@@ -70,6 +70,7 @@ function hydrateFallbackMathMarkers(
 	if (placeholders.size === 0) {
 		return;
 	}
+	void preloadMathJax();
 	const doc = root.ownerDocument;
 	const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
 	const targets: Text[] = [];
@@ -100,7 +101,9 @@ function hydrateFallbackMathMarkers(
 				fragment.appendChild(
 					createMathWidget({
 						latex: meta.latex,
-						display: meta.display,
+						// Inside positioned slide shapes, render inline so MathJax does not
+						// inject full-width display margins that push lines out of bounds.
+						display: false,
 						enableClickCopy: enableMathClickCopy,
 					})
 				);
@@ -149,6 +152,16 @@ export class PptRenderSession implements FormatRenderSession {
 	private readonly prevBtnEl: HTMLButtonElement | null;
 	private readonly nextBtnEl: HTMLButtonElement | null;
 	private readonly counterEl: HTMLElement | null;
+	private readonly slideInputEl: HTMLInputElement | null;
+	private readonly counterTotalEl: HTMLElement | null;
+	private readonly railToggleBtnEl: HTMLButtonElement | null;
+	private readonly equationsToggleBtnEl: HTMLButtonElement | null;
+	private readonly notesToggleBtnEl: HTMLButtonElement | null;
+	private readonly focusToggleBtnEl: HTMLButtonElement | null;
+	private readonly focusFloatingBarEl: HTMLElement | null;
+	private readonly focusPrevBtnEl: HTMLButtonElement | null;
+	private readonly focusCounterEl: HTMLElement | null;
+	private readonly focusNextBtnEl: HTMLButtonElement | null;
 
 	private readonly outline: DocumentOutlineItem[];
 	private readonly renderedThumbs = new Map<
@@ -158,7 +171,11 @@ export class PptRenderSession implements FormatRenderSession {
 
 	private currentSlideIndex: number;
 	private activeSlideDispose: (() => void) | null = null;
+	private railVisible = true;
+	private equationsBarVisible = true;
 	private speakerNotesVisible = false;
+	private focusMode = false;
+	private focusAncestorEl: HTMLElement | null = null;
 	private fitScale = 1;
 	private zoom = 1;
 	private navVersion = 0;
@@ -254,6 +271,54 @@ export class PptRenderSession implements FormatRenderSession {
 			this.counterEl = doc.createElement("span");
 			this.counterEl.classList.add("ne-ppt-counter");
 
+			const counterLabelEl = doc.createElement("span");
+			counterLabelEl.classList.add("ne-ppt-counter-label");
+			counterLabelEl.textContent = "Slide";
+
+			this.slideInputEl = doc.createElement("input");
+			this.slideInputEl.type = "number";
+			this.slideInputEl.classList.add("ne-ppt-slide-input");
+			this.slideInputEl.min = String(total > 0 ? this.minSlideIndex + 1 : 0);
+			this.slideInputEl.max = String(total > 0 ? this.maxSlideIndex + 1 : 0);
+			this.slideInputEl.setAttribute("inputmode", "numeric");
+			this.slideInputEl.setAttribute("aria-label", "Jump to slide number");
+			this.slideInputEl.addEventListener("focus", () => {
+				this.slideInputEl?.select();
+			});
+			this.slideInputEl.addEventListener("click", () => {
+				this.slideInputEl?.select();
+			});
+			this.slideInputEl.addEventListener("keydown", (evt: KeyboardEvent) => {
+				if (evt.key === "Enter") {
+					evt.preventDefault();
+					evt.stopPropagation();
+					this.commitSlideInput();
+					this.slideInputEl?.blur();
+				} else if (evt.key === "Escape") {
+					evt.preventDefault();
+					evt.stopPropagation();
+					if (this.slideInputEl) {
+						this.slideInputEl.value = String(
+							this.deck.slides.length > 0 ? this.currentSlideIndex + 1 : 0
+						);
+						this.slideInputEl.blur();
+					}
+				}
+			});
+			this.slideInputEl.addEventListener("change", () => {
+				this.commitSlideInput();
+			});
+			this.slideInputEl.addEventListener("blur", () => {
+				this.commitSlideInput();
+			});
+
+			this.counterTotalEl = doc.createElement("span");
+			this.counterTotalEl.classList.add("ne-ppt-counter-total");
+
+			this.counterEl.appendChild(counterLabelEl);
+			this.counterEl.appendChild(this.slideInputEl);
+			this.counterEl.appendChild(this.counterTotalEl);
+
 			this.nextBtnEl = doc.createElement("button");
 			this.nextBtnEl.type = "button";
 			this.nextBtnEl.classList.add("ne-ppt-btn", "ne-ppt-next-btn");
@@ -272,6 +337,39 @@ export class PptRenderSession implements FormatRenderSession {
 				const actions = doc.createElement("div");
 				actions.classList.add("ne-ppt-nav-group");
 
+				this.railToggleBtnEl = doc.createElement("button");
+				this.railToggleBtnEl.type = "button";
+				this.railToggleBtnEl.classList.add("ne-ppt-btn", "ne-ppt-rail-toggle-btn", "is-active");
+				this.railToggleBtnEl.textContent = "Thumbnails";
+				this.railToggleBtnEl.setAttribute("aria-pressed", "true");
+				this.railToggleBtnEl.setAttribute("aria-label", "Toggle slide thumbnails");
+				this.railToggleBtnEl.addEventListener("click", () => {
+					this.toggleThumbnailsRail();
+				});
+
+				this.equationsToggleBtnEl = doc.createElement("button");
+				this.equationsToggleBtnEl.type = "button";
+				this.equationsToggleBtnEl.classList.add(
+					"ne-ppt-btn",
+					"ne-ppt-equations-toggle-btn",
+					"is-active"
+				);
+				this.equationsToggleBtnEl.textContent = "Equations";
+				this.equationsToggleBtnEl.setAttribute("aria-pressed", "true");
+				this.equationsToggleBtnEl.setAttribute("aria-label", "Toggle slide equations");
+				this.equationsToggleBtnEl.addEventListener("click", () => {
+					this.toggleEquationsBar();
+				});
+
+				this.notesToggleBtnEl = doc.createElement("button");
+				this.notesToggleBtnEl.type = "button";
+				this.notesToggleBtnEl.classList.add("ne-ppt-btn", "ne-ppt-notes-toggle-btn");
+				this.notesToggleBtnEl.textContent = "Speaker notes";
+				this.notesToggleBtnEl.setAttribute("aria-pressed", "false");
+				this.notesToggleBtnEl.addEventListener("click", () => {
+					this.toggleSpeakerNotes(!this.speakerNotesVisible);
+				});
+
 				const copyLinkBtn = doc.createElement("button");
 				copyLinkBtn.type = "button";
 				copyLinkBtn.classList.add("ne-ppt-btn");
@@ -285,17 +383,27 @@ export class PptRenderSession implements FormatRenderSession {
 					void copyTextSafe(link, "Copied slide link.");
 				});
 
-				const notesToggleBtn = doc.createElement("button");
-				notesToggleBtn.type = "button";
-				notesToggleBtn.classList.add("ne-ppt-btn", "ne-ppt-notes-toggle-btn");
-				notesToggleBtn.textContent = "Speaker notes";
-				notesToggleBtn.addEventListener("click", () => {
-					this.toggleSpeakerNotes(!this.speakerNotesVisible);
+				this.focusToggleBtnEl = doc.createElement("button");
+				this.focusToggleBtnEl.type = "button";
+				this.focusToggleBtnEl.classList.add("ne-ppt-btn", "ne-ppt-focus-toggle-btn");
+				this.focusToggleBtnEl.textContent = "Focus";
+				this.focusToggleBtnEl.setAttribute("aria-pressed", "false");
+				this.focusToggleBtnEl.setAttribute("aria-label", "Toggle focus mode");
+				this.focusToggleBtnEl.addEventListener("click", () => {
+					this.toggleFocusMode();
 				});
 
+				actions.appendChild(this.railToggleBtnEl);
+				actions.appendChild(this.equationsToggleBtnEl);
+				actions.appendChild(this.notesToggleBtnEl);
 				actions.appendChild(copyLinkBtn);
-				actions.appendChild(notesToggleBtn);
+				actions.appendChild(this.focusToggleBtnEl);
 				navBar.appendChild(actions);
+			} else {
+				this.railToggleBtnEl = null;
+				this.equationsToggleBtnEl = null;
+				this.notesToggleBtnEl = null;
+				this.focusToggleBtnEl = null;
 			}
 
 			stageAreaEl.appendChild(navBar);
@@ -303,6 +411,12 @@ export class PptRenderSession implements FormatRenderSession {
 			this.prevBtnEl = null;
 			this.nextBtnEl = null;
 			this.counterEl = null;
+			this.slideInputEl = null;
+			this.counterTotalEl = null;
+			this.railToggleBtnEl = null;
+			this.equationsToggleBtnEl = null;
+			this.notesToggleBtnEl = null;
+			this.focusToggleBtnEl = null;
 		}
 
 		// Slide viewport & paper canvas
@@ -375,6 +489,54 @@ export class PptRenderSession implements FormatRenderSession {
 		stageAreaEl.appendChild(this.notesDrawerEl);
 
 		this.rootEl.appendChild(stageAreaEl);
+
+		if (!this.isEmbedSingle && !this.isEmbedRange) {
+			this.focusFloatingBarEl = doc.createElement("div");
+			this.focusFloatingBarEl.classList.add("ne-ppt-focus-floating-bar", "ne-ppt-hidden");
+			this.focusFloatingBarEl.setAttribute("aria-label", "Focus mode controls");
+
+			this.focusPrevBtnEl = doc.createElement("button");
+			this.focusPrevBtnEl.type = "button";
+			this.focusPrevBtnEl.classList.add("ne-ppt-btn", "ne-ppt-focus-prev-btn");
+			this.focusPrevBtnEl.textContent = "Prev";
+			this.focusPrevBtnEl.setAttribute("aria-label", "Previous slide");
+			this.focusPrevBtnEl.addEventListener("click", () => {
+				this.stepSlide(-1);
+			});
+
+			this.focusCounterEl = doc.createElement("span");
+			this.focusCounterEl.classList.add("ne-ppt-focus-counter");
+
+			this.focusNextBtnEl = doc.createElement("button");
+			this.focusNextBtnEl.type = "button";
+			this.focusNextBtnEl.classList.add("ne-ppt-btn", "ne-ppt-focus-next-btn");
+			this.focusNextBtnEl.textContent = "Next";
+			this.focusNextBtnEl.setAttribute("aria-label", "Next slide");
+			this.focusNextBtnEl.addEventListener("click", () => {
+				this.stepSlide(1);
+			});
+
+			const focusExitBtnEl = doc.createElement("button");
+			focusExitBtnEl.type = "button";
+			focusExitBtnEl.classList.add("ne-ppt-btn", "ne-ppt-focus-exit-btn");
+			focusExitBtnEl.textContent = "Exit focus";
+			focusExitBtnEl.setAttribute("aria-label", "Exit focus mode");
+			focusExitBtnEl.addEventListener("click", () => {
+				this.toggleFocusMode(false);
+			});
+
+			this.focusFloatingBarEl.appendChild(this.focusPrevBtnEl);
+			this.focusFloatingBarEl.appendChild(this.focusCounterEl);
+			this.focusFloatingBarEl.appendChild(this.focusNextBtnEl);
+			this.focusFloatingBarEl.appendChild(focusExitBtnEl);
+			this.rootEl.appendChild(this.focusFloatingBarEl);
+		} else {
+			this.focusFloatingBarEl = null;
+			this.focusPrevBtnEl = null;
+			this.focusCounterEl = null;
+			this.focusNextBtnEl = null;
+		}
+
 		init.containerEl.appendChild(this.rootEl);
 
 		this.setThemeMode(init.themeMode);
@@ -387,6 +549,7 @@ export class PptRenderSession implements FormatRenderSession {
 			this.renderVisibleThumbnails();
 		} else {
 			this.slideCanvasEl.textContent = "No slides found in this presentation.";
+			this.updateNavigationChrome();
 		}
 		this.updateFitScale();
 
@@ -435,6 +598,22 @@ export class PptRenderSession implements FormatRenderSession {
 			} else if (evt.key === "End") {
 				evt.preventDefault();
 				this.goToSlide(this.maxSlideIndex, true);
+			} else if (evt.key === "Escape" && this.focusMode) {
+				evt.preventDefault();
+				this.toggleFocusMode(false);
+			} else if (!evt.ctrlKey && !evt.metaKey && !evt.altKey) {
+				const lowerKey = evt.key.toLowerCase();
+				if (lowerKey === "g" && this.slideInputEl && !this.focusMode) {
+					evt.preventDefault();
+					this.slideInputEl.focus();
+					this.slideInputEl.select();
+				} else if (lowerKey === "t" && !this.isEmbedSingle && !this.isEmbedRange) {
+					evt.preventDefault();
+					this.toggleThumbnailsRail();
+				} else if (lowerKey === "f" && !this.isEmbedSingle && !this.isEmbedRange) {
+					evt.preventDefault();
+					this.toggleFocusMode();
+				}
 			}
 		};
 		this.keydownListener = onKeyDown;
@@ -621,29 +800,71 @@ export class PptRenderSession implements FormatRenderSession {
 		return true;
 	}
 
-	private updateNavigationChrome(): void {
-		const slideNumber = this.currentSlideIndex + 1;
-		const total = this.deck.slides.length;
+	private commitSlideInput(): void {
+		if (!this.slideInputEl || this.destroyed || this.deck.slides.length === 0) {
+			return;
+		}
+		const raw = this.slideInputEl.value.trim();
+		if (!raw) {
+			this.slideInputEl.value = String(this.currentSlideIndex + 1);
+			return;
+		}
+		const parsed = Number(raw);
+		if (!Number.isFinite(parsed)) {
+			this.slideInputEl.value = String(this.currentSlideIndex + 1);
+			return;
+		}
+		const minSlide = this.minSlideIndex + 1;
+		const maxSlide = this.maxSlideIndex + 1;
+		const clamped = Math.max(minSlide, Math.min(maxSlide, Math.trunc(parsed)));
+		this.slideInputEl.value = String(clamped);
+		if (clamped - 1 !== this.currentSlideIndex) {
+			this.goToSlide(clamped - 1, true);
+		}
+	}
 
-		if (this.counterEl) {
-			if (this.isEmbedRange) {
-				this.counterEl.textContent = `Slide ${slideNumber} (${this.minSlideIndex + 1}–${this.maxSlideIndex + 1})`;
+	private updateNavigationChrome(): void {
+		const total = this.deck.slides.length;
+		const slideNumber = total > 0 ? this.currentSlideIndex + 1 : 0;
+
+		if (this.slideInputEl) {
+			this.slideInputEl.value = String(slideNumber);
+			this.slideInputEl.min = String(total > 0 ? this.minSlideIndex + 1 : 0);
+			this.slideInputEl.max = String(total > 0 ? this.maxSlideIndex + 1 : 0);
+			this.slideInputEl.disabled = total === 0;
+		}
+
+		if (this.counterTotalEl) {
+			if (this.isEmbedRange && total > 0) {
+				this.counterTotalEl.textContent = `/ ${total} (${this.minSlideIndex + 1}–${this.maxSlideIndex + 1})`;
 			} else {
-				this.counterEl.textContent = `Slide ${slideNumber} / ${total}`;
+				this.counterTotalEl.textContent = `/ ${total}`;
 			}
 		}
 
+		if (this.focusCounterEl) {
+			this.focusCounterEl.textContent = `${slideNumber} / ${total}`;
+		}
+
+		const atStart = total === 0 || this.currentSlideIndex <= this.minSlideIndex;
+		const atEnd = total === 0 || this.currentSlideIndex >= this.maxSlideIndex;
 		if (this.prevBtnEl) {
-			this.prevBtnEl.disabled = this.currentSlideIndex <= this.minSlideIndex;
+			this.prevBtnEl.disabled = atStart;
 		}
 		if (this.nextBtnEl) {
-			this.nextBtnEl.disabled = this.currentSlideIndex >= this.maxSlideIndex;
+			this.nextBtnEl.disabled = atEnd;
+		}
+		if (this.focusPrevBtnEl) {
+			this.focusPrevBtnEl.disabled = atStart;
+		}
+		if (this.focusNextBtnEl) {
+			this.focusNextBtnEl.disabled = atEnd;
 		}
 	}
 
 	private updateEquationsBar(slide: PptSlideModel | null): void {
 		clearElement(this.equationsListEl);
-		if (!slide || slide.equations.length === 0) {
+		if (!this.equationsBarVisible || !slide || slide.equations.length === 0) {
 			this.equationsBarEl.classList.add("ne-ppt-hidden");
 			return;
 		}
@@ -870,7 +1091,7 @@ export class PptRenderSession implements FormatRenderSession {
 		const availH = Math.max(0, this.slideViewportEl.clientHeight - 20);
 		const deckW = Math.max(1, this.deck.width);
 		const deckH = Math.max(1, this.deck.height);
-		if (availW > 0 && availH > 0) {
+		if (!this.isEmbedSingle && !this.isEmbedRange && availW > 0 && availH > 0) {
 			this.fitScale = Math.min(1, availW / deckW, availH / deckH);
 		} else if (availW > 0) {
 			this.fitScale = Math.min(1, availW / deckW);
@@ -896,11 +1117,104 @@ export class PptRenderSession implements FormatRenderSession {
 		this.rootEl.setAttribute("data-theme-mode", mode);
 	}
 
+	private scheduleFitScale(): void {
+		this.updateFitScale();
+		const win =
+			this.rootEl.ownerDocument.defaultView ??
+			(typeof window !== "undefined" ? window : null);
+		if (win && typeof win.requestAnimationFrame === "function") {
+			win.requestAnimationFrame(() => {
+				if (!this.destroyed) {
+					this.updateFitScale();
+				}
+			});
+		}
+	}
+
+	toggleThumbnailsRail(visible?: boolean): void {
+		if (this.destroyed || this.isEmbedSingle || this.isEmbedRange || !this.railEl) {
+			return;
+		}
+		const next = visible ?? !this.railVisible;
+		this.railVisible = next;
+		this.railEl.classList.toggle("ne-ppt-hidden", !next);
+		this.railToggleBtnEl?.classList.toggle("is-active", next);
+		this.railToggleBtnEl?.setAttribute("aria-pressed", String(next));
+		if (next) {
+			this.ensureActiveThumbnailVisible();
+			this.renderVisibleThumbnails();
+		}
+		this.scheduleFitScale();
+	}
+
+	toggleEquationsBar(visible?: boolean): void {
+		if (this.destroyed || this.isEmbedSingle || this.isEmbedRange) {
+			return;
+		}
+		const next = visible ?? !this.equationsBarVisible;
+		this.equationsBarVisible = next;
+		this.equationsToggleBtnEl?.classList.toggle("is-active", next);
+		this.equationsToggleBtnEl?.setAttribute("aria-pressed", String(next));
+		this.updateEquationsBar(this.getCurrentSlideModel());
+		this.scheduleFitScale();
+	}
+
+	toggleFocusMode(enabled?: boolean): void {
+		if (this.destroyed || this.isEmbedSingle || this.isEmbedRange) {
+			return;
+		}
+		const next = enabled ?? !this.focusMode;
+		this.focusMode = next;
+		this.rootEl.classList.toggle("ne-ppt-focus-mode", next);
+
+		if (next) {
+			const ancestor = this.rootEl.closest<HTMLElement>(
+				".ne-office-viewer, .ne-office-view, .workspace-leaf-content"
+			);
+			if (this.focusAncestorEl && this.focusAncestorEl !== ancestor) {
+				this.focusAncestorEl.classList.remove("ne-ppt-focus-mode");
+			}
+			this.focusAncestorEl = ancestor;
+			this.focusAncestorEl?.classList.add("ne-ppt-focus-mode");
+		} else {
+			this.focusAncestorEl?.classList.remove("ne-ppt-focus-mode");
+			this.focusAncestorEl = null;
+		}
+
+		this.focusFloatingBarEl?.classList.toggle("ne-ppt-hidden", !next);
+		this.focusToggleBtnEl?.classList.toggle("is-active", next);
+		this.focusToggleBtnEl?.setAttribute("aria-pressed", String(next));
+
+		if (next) {
+			try {
+				this.rootEl.focus({ preventScroll: true });
+			} catch {
+				this.rootEl.focus();
+			}
+		}
+
+		this.scheduleFitScale();
+	}
+
+	isThumbnailsRailVisible(): boolean {
+		return this.railVisible;
+	}
+
+	isEquationsBarVisible(): boolean {
+		return this.equationsBarVisible;
+	}
+
+	isFocusMode(): boolean {
+		return this.focusMode;
+	}
+
 	toggleSpeakerNotes(visible: boolean): void {
 		this.speakerNotesVisible = visible;
 		this.notesDrawerEl.classList.toggle("ne-ppt-hidden", !visible);
-		const toggleBtn = this.rootEl.querySelector(".ne-ppt-notes-toggle-btn");
+		const toggleBtn = this.notesToggleBtnEl ?? this.rootEl.querySelector(".ne-ppt-notes-toggle-btn");
 		toggleBtn?.classList.toggle("is-active", visible);
+		toggleBtn?.setAttribute("aria-pressed", String(visible));
+		this.scheduleFitScale();
 	}
 
 	toMarkdown(): string {
@@ -936,6 +1250,12 @@ export class PptRenderSession implements FormatRenderSession {
 			return;
 		}
 		this.destroyed = true;
+		this.focusMode = false;
+		this.rootEl.classList.remove("ne-ppt-focus-mode");
+		if (this.focusAncestorEl) {
+			this.focusAncestorEl.classList.remove("ne-ppt-focus-mode");
+			this.focusAncestorEl = null;
+		}
 		this.clearSearch();
 
 		if (this.keydownListener) {
