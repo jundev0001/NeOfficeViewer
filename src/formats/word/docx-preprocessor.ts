@@ -1,4 +1,4 @@
-import { unzipSync, zipSync, type Zippable } from "fflate";
+import { zipSync, type Zippable } from "fflate";
 import {
 	CorruptedDocumentError,
 	type DocumentOutlineItem,
@@ -20,7 +20,6 @@ import {
 	getDirectChildren,
 	getLocalName,
 	getZipText,
-	indexZipEntries,
 	parseRelsMap,
 	parseXmlDoc,
 	serializeXml,
@@ -336,13 +335,14 @@ export async function prepareDocxPackage(
 		resolveMce: true,
 		upgradeSvgBlips: true,
 		transcodeUnsupportedMedia: true,
+		skipRepack: true,
 	});
 
-	let unzipped: Record<string, Uint8Array>;
-	try { unzipped = unzipSync(preprocessed.data); }
-	catch (error) { throw new CorruptedDocumentError("Failed to unpack preprocessed Word OOXML package.", options.extension, error); }
-
-	const { files, lowerToPath } = indexZipEntries(unzipped);
+	const files = preprocessed.entries;
+	const lowerToPath = preprocessed.lowerToPath;
+	if (!files || !lowerToPath) {
+		throw new CorruptedDocumentError("Failed to unpack preprocessed Word OOXML package.", options.extension);
+	}
 	const themeXml = getZipText(files, lowerToPath, "word/theme/theme1.xml");
 	const theme = themeXml ? parseThemeColors(themeXml) : DEFAULT_OFFICE_THEME_COLORS;
 	const styleHeadingLevels = parseStyleHeadingLevels(getZipText(files, lowerToPath, "word/styles.xml"));
@@ -355,7 +355,6 @@ export async function prepareDocxPackage(
 	let mathCounter = 0;
 	let chartCounter = 0;
 	let smartArtCounter = 0;
-	let anyModified = false;
 	let parsedDocumentDoc: Document | null = null;
 
 	const targetPaths = Array.from(files.keys())
@@ -439,7 +438,7 @@ export async function prepareDocxPackage(
 		}
 
 		if (isMainDoc) parsedDocumentDoc = doc;
-		if (modified) { files.set(partPath, utf8Encoder.encode(serializeXml(doc))); anyModified = true; }
+		if (modified) files.set(partPath, utf8Encoder.encode(serializeXml(doc)));
 	}
 
 	const fallbackTitle = (options.fileName ?? "Document").replace(/\.[^.]+$/, "");
@@ -447,14 +446,10 @@ export async function prepareDocxPackage(
 		? extractDocumentStructure(parsedDocumentDoc, styleHeadingLevels, mathByMarker, chartByMarker, fallbackTitle)
 		: { headings: [], outline: [], markdown: "", sections: [], title: fallbackTitle };
 
-	let zipBytes = preprocessed.data;
-	let arrayBuffer = preprocessed.arrayBuffer;
-	if (anyModified) {
-		const zippable: Zippable = {};
-		for (const [p, b] of files) zippable[p] = b;
-		zipBytes = zipSync(zippable, { level: 6 });
-		arrayBuffer = toExactArrayBuffer(zipBytes);
-	}
+	const zippable: Zippable = {};
+	for (const [p, b] of files) zippable[p] = b;
+	const zipBytes = zipSync(zippable, { level: 0 });
+	const arrayBuffer = toExactArrayBuffer(zipBytes);
 
 	return {
 		zipBytes,

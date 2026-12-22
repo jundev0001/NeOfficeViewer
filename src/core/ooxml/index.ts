@@ -1,6 +1,6 @@
 export {
 	assertNotEncrypted, CFB_SIGNATURE, decryptOoxmlPackage, detectOfficeEncryption,
-	detectOoxmlEncryption, isCfbContainer, isZipContainer,
+	detectOoxmlEncryption, isCfbContainer, isZipContainer, sha1Sync, sha256Sync,
 	type EncryptionDetectionResult, type EncryptionScheme,
 } from "./encryption-detector";
 export {

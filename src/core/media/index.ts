@@ -18,7 +18,7 @@ export {
 	isVbaExecutablePath, isVbaRelationshipType, isZipContainer, MCE_NAMESPACE, normalizeZipPath,
 	preprocessOoxmlPackage, resolveMceDocument, resolveMceXml, resolveMceXmlWithStats,
 	resolveOoxmlTargetPath, sanitizeContentTypesXml, sanitizeRelationshipsXml, sanitizeSvg,
-	sanitizeSvgWithReport, upgradeSvgBlipsInXml,
+	sanitizeSvgWithReport, sha1Sync, sha256Sync, upgradeSvgBlipsInXml,
 	type ContentTypesUpdateOptions, type EncryptionDetectionResult, type EncryptionScheme,
 	type MceResolverOptions, type MceResolveXmlResult, type PreprocessOoxmlOptions,
 	type PreprocessOoxmlResult, type RelationshipsSanitizationOptions,

@@ -1,5 +1,6 @@
 import { webcrypto } from "node:crypto";
 import * as CFB from "cfb";
+import * as fc from "fast-check";
 import { gzipSync, unzlibSync, unzipSync, zipSync } from "fflate";
 import UTIF from "utif2";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -22,6 +23,8 @@ import {
 	resolveMceXml,
 	rgbaToPngBytes,
 	sanitizeSvgWithReport,
+	sha1Sync,
+	sha256Sync,
 	tiffFirstPageToPng,
 	tryDecodeEmfPlusImage,
 	tryRenderExtendedGdiEmf,
@@ -1859,5 +1862,63 @@ describe("OOXML Encryption Detection & ECMA-376 Agile/Standard Decryption", () =
 		expect(rc4Detection.isEncrypted).toBe(true);
 		expect(rc4Detection.scheme).toBe("ooxml-rc4");
 		expect(rc4Detection.decryptable).toBe(false);
+	});
+
+	it("matches WebCrypto crypto.subtle.digest for synchronous SHA-1 and SHA-256 across boundary lengths and random payloads", async () => {
+		const lengths = [0, 1, 3, 20, 32, 54, 55, 56, 57, 63, 64, 65, 119, 120, 127, 128, 129, 256, 1024];
+		for (const len of lengths) {
+			const payload = new Uint8Array(len);
+			for (let i = 0; i < len; i++) {
+				payload[i] = (i * 131 + 37) & 0xff;
+			}
+			const expectedSha1 = new Uint8Array(await crypto.subtle.digest("SHA-1", toArrayBuffer(payload)));
+			const expectedSha256 = new Uint8Array(await crypto.subtle.digest("SHA-256", toArrayBuffer(payload)));
+			expect(Array.from(sha1Sync(payload))).toEqual(Array.from(expectedSha1));
+			expect(Array.from(sha256Sync(payload))).toEqual(Array.from(expectedSha256));
+		}
+
+		// Verify subarrays with non-zero byteOffset work identically to standalone buffers.
+		const backing = new Uint8Array(200);
+		for (let i = 0; i < backing.byteLength; i++) backing[i] = (i * 73 + 11) & 0xff;
+		const slice = backing.subarray(17, 17 + 65);
+		expect(Array.from(sha1Sync(slice))).toEqual(
+			Array.from(new Uint8Array(await crypto.subtle.digest("SHA-1", toArrayBuffer(slice))))
+		);
+		expect(Array.from(sha256Sync(slice))).toEqual(
+			Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", toArrayBuffer(slice))))
+		);
+
+		// Property check across arbitrary byte payloads.
+		await fc.assert(
+			fc.property(fc.uint8Array({ minLength: 0, maxLength: 320 }), async (bytes) => {
+				const webSha1 = new Uint8Array(await crypto.subtle.digest("SHA-1", toArrayBuffer(bytes)));
+				const webSha256 = new Uint8Array(await crypto.subtle.digest("SHA-256", toArrayBuffer(bytes)));
+				expect(Array.from(sha1Sync(bytes))).toEqual(Array.from(webSha1));
+				expect(Array.from(sha256Sync(bytes))).toEqual(Array.from(webSha256));
+			}),
+			{ numRuns: 60 }
+		);
+	});
+
+	it("supports skipRepack: true in preprocessOoxmlPackage returning entries and lowerToPath without re-zipping", async () => {
+		const docxZip = zipSync({
+			"[Content_Types].xml": utf8Encoder.encode(
+				`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>`
+			),
+			"word/document.xml": utf8Encoder.encode(
+				`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Fast handoff</w:t></w:r></w:p></w:body></w:document>`
+			),
+			"word/vbaProject.bin": new Uint8Array([0xd0, 0xcf, 0x11, 0xe0]),
+		});
+
+		const result = await preprocessOoxmlPackage(docxZip, { format: "docm", skipRepack: true });
+		expect(result.data.byteLength).toBe(0);
+		expect(result.arrayBuffer.byteLength).toBe(0);
+		expect(result.sanitizationReport.macrosStripped).toBe(true);
+		expect(result.entries).toBeDefined();
+		expect(result.lowerToPath).toBeDefined();
+		expect(result.entries?.has("word/vbaProject.bin")).toBe(false);
+		expect(result.lowerToPath?.get("word/document.xml")).toBe("word/document.xml");
+		expect(utf8Decoder.decode(result.entries?.get("word/document.xml"))).toContain("Fast handoff");
 	});
 });
