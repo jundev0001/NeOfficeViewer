@@ -9,7 +9,7 @@
 | Family | Extensions | Highlights |
 | --- | --- | --- |
 | **Word** | `.docx`, `.docm`, `.dotx`, `.dotm`, `.doc` | Paginated & continuous reading layouts, outline sidebar, OMML math to LaTeX, OOXML charts & SmartArt SVG, legacy binary `.doc` parser with RTF fallback |
-| **PowerPoint** | `.pptx`, `.pptm`, `.ppsx`, `.potx`, `.potm`, `.ppt` | Virtualized slide thumbnail rail, keyboard navigation, toggleable speaker notes, OMML math & chart rendering, legacy `.ppt` support |
+| **PowerPoint** | `.pptx`, `.pptm`, `.ppsx`, `.potx`, `.potm`, `.ppt` | Virtualized slide thumbnail rail (toggleable with `t`), direct slide number jump (`g`), Focus mode (`f`/`Esc`), toggleable equations bar & speaker notes, OMML math & chart rendering, EMF/EMF+ decoding, legacy `.ppt` support |
 | **Excel & Tables** | `.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.xls`, `.csv`, `.tsv` | 60fps virtualized grid (50,000+ rows), frozen panes, merged cells, formula bar, live Sum/Avg/Count selection stats, automatic UTF-8 / EUC-KR (CP949) CSV decoding |
 | **Hangul (한글)** | `.hwp`, `.hwpx` | Offline `@rhwp/core` WebAssembly engine (inlined gzip WASM), Page View (SVG) & Continuous Reading View (HTML), Hangul equation script to LaTeX, distribution & password-protected docs |
 | **TIFF Images** | `.tif`, `.tiff` | Pure-JS `utif2` decoder, single-page and multi-page thumbnail rail, fit/zoom/rotate (`±90°`), DPI/dimension metadata, PNG clipboard copy |
@@ -21,7 +21,7 @@
 - Click any rendered equation or equation chip to copy its LaTeX source straight to the clipboard for pasting into Obsidian notes.
 
 ### Legacy Media Decoding & Active Content Sanitization
-- Decodes embedded **TIFF**, **EMF / EMZ**, **WMF / WMZ**, **DIB / BMP**, and **SVG** assets completely offline.
+- Decodes embedded **TIFF**, **EMF / EMF+ / EMZ**, **WMF / WMZ**, **DIB / BMP**, and **SVG** assets completely offline.
 - Strips **VBA macros** (`.docm`, `.dotm`, `.pptm`, `.potm`, `.xlsm`, `.xltm`), **ActiveX** controls, and **remote tracking pixels**; sanitizes rendered HTML and SVG with **DOMPurify** and displays a toolbar sanitization badge whenever active content was neutralized.
 - Supports ECMA-376 Agile/Standard password-encrypted OOXML files and password-protected Hangul documents via a masked password prompt.
 

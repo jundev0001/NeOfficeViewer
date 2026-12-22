@@ -9,7 +9,7 @@
 | 형식 패밀리 | 지원 확장자 | 주요 기능 |
 | --- | --- | --- |
 | **Word 문서** | `.docx`, `.docm`, `.dotx`, `.dotm`, `.doc` | 페이지 보기/연속 보기 전환, 목차(Outline) 사이드바, OMML 수식 LaTeX 변환, OOXML 차트·SmartArt SVG 렌더링, 구형 바이너리 `.doc` 및 RTF 폴백 파서 |
-| **PowerPoint 프레젠테이션** | `.pptx`, `.pptm`, `.ppsx`, `.potx`, `.potm`, `.ppt` | 가상화 슬라이드 썸네일 레일, 키보드 슬라이드 탐색, 발표자 노트 토글, OMML 수식 및 차트 렌더링, 구형 `.ppt` 지원 |
+| **PowerPoint 프레젠테이션** | `.pptx`, `.pptm`, `.ppsx`, `.potx`, `.potm`, `.ppt` | 가상화 슬라이드 썸네일 레일(`t` 토글), 슬라이드 번호 직접 입력 이동(`g`), 집중 모드(`f`/`Esc`), 수식 바·발표자 노트 토글, OMML 수식·차트·EMF/EMF+ 렌더링, 구형 `.ppt` 지원 |
 | **Excel 및 표 데이터** | `.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.xls`, `.csv`, `.tsv` | 5만 행 이상 60fps 가상화 그리드, 틀 고정(Frozen Panes), 병합 셀, 수식 입력줄, 선택 영역 합계/평균/개수 자동 계산, GFM 마크다운 표 복사, UTF-8 / EUC-KR(CP949) CSV 자동 감지 |
 | **한글 문서 (Hangul)** | `.hwp`, `.hwpx` | `@rhwp/core` 오프라인 WebAssembly 엔진(인라인 gzip WASM 지연 초기화), 페이지 보기(SVG) + 연속 보기(리플로우 HTML), 한글 수식 스크립트 LaTeX 변환, 배포용 문서 및 암호 문서 지원 |
 | **TIFF 이미지** | `.tif`, `.tiff` | 순수 JS `utif2` 디코더, 단일/다중 페이지 썸네일 레일, 맞춤/확대·축소/90° 회전, 해상도·DPI 메타데이터 표시, 현재 페이지 PNG 클립보드 복사 |
@@ -21,7 +21,7 @@
 - 문서 내 수식이나 페이지 하단 수식 칩을 클릭하면 즉시 클립보드에 LaTeX 코드가 복사되어 Obsidian 노트에 바로 붙여넣을 수 있습니다.
 
 ### 2. 레거시 미디어 디코딩 및 보안 무해화(Sanitization)
-- 문서 내부에 포함된 **TIFF, EMF/EMZ, WMF/WMZ, DIB/BMP, SVG** 이미지를 오프라인으로 직접 디코딩해 깨짐 없이 표시합니다.
+- 문서 내부에 포함된 **TIFF, EMF/EMF+/EMZ, WMF/WMZ, DIB/BMP, SVG** 이미지를 오프라인으로 직접 디코딩해 깨짐 없이 표시합니다.
 - 매크로 포함 문서(`.docm`, `.dotm`, `.pptm`, `.potm`, `.xlsm`, `.xltm`)에서 **VBA 매크로**와 **ActiveX 컨트롤**, 외부 **추적 픽셀(Tracking Pixel)**을 제거하고 모든 HTML/SVG를 **DOMPurify**로 정화합니다. 활성 콘텐츠가 제거되면 툴바에 안전 처리 배지가 표시됩니다.
 - ECMA-376 표준/Agile 암호화 OOXML 문서와 암호 설정된 HWP/HWPX 문서를 안전한 비밀번호 입력 모달로 열어볼 수 있습니다.
 

@@ -1,4 +1,5 @@
 import * as XLSX from "@e965/xlsx";
+import { VirtualExcelGrid } from "../src/formats/excel/virtual-grid";
 import { unzipSync, zipSync, type Zippable } from "fflate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -155,6 +156,44 @@ describe("Excel & CSV Virtualized Viewer Suite (.xlsx / .xlsm / .csv)", () => {
 		expect(sheet1?.frozenRows).toBe(1);
 		expect(sheet1?.frozenCols).toBe(1);
 		expect(sheet1?.merges.length).toBe(1);
+
+		if (!sheet1) {
+			throw new Error("Missing first sheet");
+		}
+		const gridHost = document.createElement("div");
+		const grid = new VirtualExcelGrid(gridHost, {
+			...sheet1,
+			frozenRows: 0,
+			frozenCols: 0,
+			merges: [{ s: { r: 0, c: 3 }, e: { r: 100, c: 3 } }],
+		}, { onSelectionChange: vi.fn() });
+		try {
+			// Scroll far enough to exclude the origin while retaining the merged range.
+			grid.selectRange({ s: { r: 60, c: 0 }, e: { r: 60, c: 0 } });
+			const visibleMerges = gridHost.querySelectorAll(".ne-excel-cell--merged");
+			expect(visibleMerges).toHaveLength(1);
+			expect(visibleMerges[0]?.textContent).toBe("Merged Banner");
+
+			const anchor = { r: 5, c: 4 };
+			grid.selectRange({ s: anchor, e: anchor });
+			const shell = gridHost.querySelector(".ne-excel-grid-shell");
+			const extend = (key: string) => {
+				shell?.dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey: true }));
+			};
+			extend("ArrowUp");
+			extend("ArrowUp");
+			extend("ArrowLeft");
+			extend("ArrowLeft");
+			expect(grid.getSelection()).toEqual({
+				anchor,
+				range: { s: { r: 3, c: 2 }, e: anchor },
+			});
+			extend("ArrowDown");
+			extend("ArrowRight");
+			expect(grid.getSelection().range).toEqual({ s: { r: 4, c: 3 }, e: anchor });
+		} finally {
+			grid.destroy();
+		}
 
 		// Verify formatted number cells and formula metadata
 		expect(sheet1?.getCell(0, 1)?.formula).toBe("=SUM(A1:A10)");
