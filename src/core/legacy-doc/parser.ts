@@ -3,754 +3,271 @@ import { CorruptedDocumentError, PasswordRequiredError } from "../../contracts/t
 import { parseFib } from "./fib";
 import { extractLegacyPicture } from "./pictures";
 import { parsePieceTable } from "./piece-table";
+import { assignHeadingIdsAndBuildOutline, renderLegacyDocToDom, renderLegacyDocToMarkdown, renderLegacyDocToPlainText } from "./renderer";
+import { extractFallbackBlocksFromBinary, isRtfDocument, parseRtfBlocks } from "./rtf-fallback";
 import {
-	assignHeadingIdsAndBuildOutline,
-	renderLegacyDocToDom,
-	renderLegacyDocToMarkdown,
-	renderLegacyDocToPlainText,
-} from "./renderer";
-import {
-	extractFallbackBlocksFromBinary,
-	isRtfDocument,
-	parseRtfBlocks,
-} from "./rtf-fallback";
-import {
-	parseBookmarks,
-	parseChpxSpans,
-	parseFontTable,
-	parseFootnoteRanges,
-	parsePapxSpans,
-	parseStyleSheet,
-	type CpStyledSpan,
-	type ParagraphProps,
-	type StyleSheetMap,
+	parseBookmarks, parseChpxSpans, parseFontTable, parseFootnoteRanges, parsePapxSpans, parseStyleSheet,
+	type CpStyledSpan, type ParagraphProps, type StyleSheetMap,
 } from "./sprm-fkp";
 import type {
-	LegacyDocBlock,
-	LegacyDocBookmark,
-	LegacyDocDocument,
-	LegacyDocFootnote,
-	LegacyDocHeaderFooter,
-	LegacyDocImage,
-	LegacyDocListItem,
-	LegacyDocParagraphBlock,
-	LegacyDocRenderOptions,
-	LegacyDocRun,
-	LegacyDocRunStyle,
-	LegacyDocSourceKind,
-	LegacyDocTableCell,
-	LegacyDocTableRow,
+	LegacyDocBlock, LegacyDocBookmark, LegacyDocDocument, LegacyDocFootnote, LegacyDocHeaderFooter,
+	LegacyDocImage, LegacyDocListItem, LegacyDocParagraphBlock, LegacyDocRenderOptions,
+	LegacyDocRun, LegacyDocRunStyle, LegacyDocSourceKind, LegacyDocTableCell, LegacyDocTableRow,
 } from "./types";
 
-function toUint8Array(input: ArrayBuffer | Uint8Array): Uint8Array {
-	if (input instanceof Uint8Array) {
-		return input;
-	}
-	return new Uint8Array(input);
+const toBytes = (c: CFB.CFB$Blob | undefined): Uint8Array | null =>
+	!c ? null : c instanceof Uint8Array ? c : new Uint8Array(c);
+
+function findStream(container: CFB.CFB$Container, name: string): Uint8Array | null {
+	const direct = CFB.find(container, `/${name}`) ?? CFB.find(container, name);
+	if (direct) return toBytes(direct.content);
+	const lower = name.toLowerCase();
+	const entry = container.FileIndex.find((e) => e.name.toLowerCase() === lower);
+	return entry ? toBytes(entry.content) : null;
 }
 
-function toStreamBytes(content: CFB.CFB$Blob | undefined): Uint8Array | null {
-	if (!content) {
-		return null;
-	}
-	if (content instanceof Uint8Array) {
-		return content;
-	}
-	return new Uint8Array(content);
-}
+const sameStyle = (a: LegacyDocRunStyle, b: LegacyDocRunStyle): boolean =>
+	Boolean(a.bold) === Boolean(b.bold) && Boolean(a.italic) === Boolean(b.italic) &&
+	Boolean(a.strike) === Boolean(b.strike) && Boolean(a.underline) === Boolean(b.underline) &&
+	a.script === b.script && a.fontSizePt === b.fontSizePt && a.color === b.color && a.fontIndex === b.fontIndex;
 
-function findCfbStream(container: CFB.CFB$Container, streamName: string): Uint8Array | null {
-	const direct = CFB.find(container, `/${streamName}`) ?? CFB.find(container, streamName);
-	if (direct) {
-		return toStreamBytes(direct.content);
-	}
-	const targetLower = streamName.toLowerCase();
-	for (let i = 0; i < container.FileIndex.length; i += 1) {
-		const entry = container.FileIndex[i];
-		if (entry && entry.name.toLowerCase() === targetLower) {
-			return toStreamBytes(entry.content);
-		}
-	}
-	return null;
-}
-
-function stylesMatch(a: LegacyDocRunStyle, b: LegacyDocRunStyle): boolean {
-	return (
-		Boolean(a.bold) === Boolean(b.bold) &&
-		Boolean(a.italic) === Boolean(b.italic) &&
-		Boolean(a.strike) === Boolean(b.strike) &&
-		Boolean(a.underline) === Boolean(b.underline) &&
-		a.script === b.script &&
-		a.fontSizePt === b.fontSizePt &&
-		a.color === b.color &&
-		a.fontIndex === b.fontIndex
-	);
-}
-
-function resolveStyleAtCp(
-	cp: number,
-	chpxSpans: readonly CpStyledSpan<LegacyDocRunStyle>[],
-	fonts: readonly string[]
-): LegacyDocRunStyle {
+function styleAt(cp: number, spans: readonly CpStyledSpan<LegacyDocRunStyle>[], fonts: readonly string[]): LegacyDocRunStyle {
 	let merged: LegacyDocRunStyle = {};
-	for (const span of chpxSpans) {
-		if (span.cpStart > cp) {
-			break;
-		}
-		if (cp >= span.cpStart && cp < span.cpEnd) {
-			merged = { ...merged, ...span.props };
-		}
+	for (const s of spans) {
+		if (s.cpStart > cp) break;
+		if (cp >= s.cpStart && cp < s.cpEnd) merged = { ...merged, ...s.props };
 	}
-	if (merged.fontIndex !== undefined && fonts[merged.fontIndex]) {
-		merged.fontName = fonts[merged.fontIndex];
-	}
+	if (merged.fontIndex !== undefined && fonts[merged.fontIndex]) merged.fontName = fonts[merged.fontIndex];
 	return merged;
 }
 
-function resolvePapxAtCp(
-	cp: number,
-	papxSpans: readonly CpStyledSpan<ParagraphProps>[]
-): ParagraphProps | undefined {
-	let resolved: ParagraphProps | undefined;
-	for (const span of papxSpans) {
-		if (span.cpStart > cp) {
-			break;
-		}
-		if (cp >= span.cpStart && cp < span.cpEnd) {
-			resolved = span.props;
-		}
-	}
-	return resolved;
+function papxAt(cp: number, spans: readonly CpStyledSpan<ParagraphProps>[]): ParagraphProps | undefined {
+	let out: ParagraphProps | undefined;
+	for (const s of spans) { if (s.cpStart > cp) break; if (cp >= s.cpStart && cp < s.cpEnd) out = s.props; }
+	return out;
 }
 
-interface RawParagraphSegment {
-	cpStart: number;
-	cpEnd: number;
-	terminator: string;
-	props: ParagraphProps;
-	runs: LegacyDocRun[];
-	hasPageBreakBefore: boolean;
+interface RawSegment { cpStart: number; cpEnd: number; term: string; props: ParagraphProps; runs: LegacyDocRun[]; }
+interface RunBuilderCtx {
+	fullText: string; chpx: readonly CpStyledSpan<LegacyDocRunStyle>[]; fonts: readonly string[];
+	dataStream: Uint8Array | null; images: LegacyDocImage[]; imgByLoc: Map<number, LegacyDocImage>;
 }
 
-interface FieldFilterState {
-	depth: number;
-	inInstructionStack: boolean[];
-}
-
-function buildRunsForRange(
-	fullText: string,
-	cpStart: number,
-	cpEnd: number,
-	chpxSpans: readonly CpStyledSpan<LegacyDocRunStyle>[],
-	fonts: readonly string[],
-	dataStream: Uint8Array | null,
-	images: LegacyDocImage[],
-	imageByLoc: Map<number, LegacyDocImage>,
-	fieldState: FieldFilterState
-): LegacyDocRun[] {
+function buildRuns(ctx: RunBuilderCtx, cpStart: number, cpEnd: number, fieldStack: boolean[]): LegacyDocRun[] {
 	const runs: LegacyDocRun[] = [];
-
 	for (let cp = cpStart; cp < cpEnd; cp += 1) {
-		const code = fullText.charCodeAt(cp);
+		const code = ctx.fullText.charCodeAt(cp);
+		if (code === 0x13) { fieldStack.push(true); continue; }
+		if (code === 0x14) { if (fieldStack.length > 0) fieldStack[fieldStack.length - 1] = false; continue; }
+		if (code === 0x15) { fieldStack.pop(); continue; }
+		if (fieldStack.some(Boolean)) continue;
 
-		// MS-DOC field control characters: 0x13 (begin), 0x14 (separator), 0x15 (end)
-		if (code === 0x13) {
-			fieldState.depth += 1;
-			fieldState.inInstructionStack.push(true);
-			continue;
-		}
-		if (code === 0x14) {
-			if (fieldState.inInstructionStack.length > 0) {
-				fieldState.inInstructionStack[fieldState.inInstructionStack.length - 1] = false;
-			}
-			continue;
-		}
-		if (code === 0x15) {
-			if (fieldState.depth > 0) {
-				fieldState.depth -= 1;
-			}
-			fieldState.inInstructionStack.pop();
-			continue;
-		}
-
-		// Skip field instruction codes (e.g. HYPERLINK, TOC, MERGEFIELD) while keeping display text.
-		if (fieldState.inInstructionStack.some((flag) => flag)) {
-			continue;
-		}
-
-		// Embedded picture or inline object marker (0x01 with sprmCFSpec + sprmCPicLocation)
 		if (code === 0x01) {
-			const style = resolveStyleAtCp(cp, chpxSpans, fonts);
-			if (style.isSpecial && style.picLocation !== undefined && dataStream) {
-				let img = imageByLoc.get(style.picLocation);
+			const st = styleAt(cp, ctx.chpx, ctx.fonts);
+			if (st.isSpecial && st.picLocation !== undefined && ctx.dataStream) {
+				let img = ctx.imgByLoc.get(st.picLocation);
 				if (!img) {
-					const imageId = `doc-img-${images.length + 1}`;
-					const extracted = extractLegacyPicture(dataStream, style.picLocation, imageId);
-					if (extracted) {
-						img = extracted;
-						images.push(extracted);
-						imageByLoc.set(style.picLocation, extracted);
-					}
+					const extracted = extractLegacyPicture(ctx.dataStream, st.picLocation, `doc-img-${ctx.images.length + 1}`);
+					if (extracted) { img = extracted; ctx.images.push(extracted); ctx.imgByLoc.set(st.picLocation, extracted); }
 				}
-				if (img) {
-					runs.push({ text: "", style, imageId: img.id });
-				}
+				if (img) runs.push({ text: "", style: st, imageId: img.id });
 			}
 			continue;
 		}
+		if (code === 0x00 || code === 0x02 || code === 0x05 || code === 0x08 || code === 0x0e || code === 0x1f) continue;
+		const ch = code === 0x0b ? "\n" : code === 0x09 ? "\t" : code === 0x1e ? "-" : code < 0x20 ? "" : ctx.fullText.charAt(cp);
+		if (!ch) continue;
 
-		// Skip Word auto-footnote/annotation markers and stray binary control chars.
-		if (
-			code === 0x02 ||
-			code === 0x05 ||
-			code === 0x08 ||
-			code === 0x0e ||
-			code === 0x00
-		) {
-			continue;
-		}
-
-		let ch: string;
-		if (code === 0x0b) {
-			ch = "\n";
-		} else if (code === 0x09) {
-			ch = "\t";
-		} else if (code === 0x1e) {
-			ch = "-";
-		} else if (code === 0x1f) {
-			continue;
-		} else if (code < 0x20) {
-			continue;
-		} else {
-			ch = fullText.charAt(cp);
-		}
-
-		const style = resolveStyleAtCp(cp, chpxSpans, fonts);
+		const st = styleAt(cp, ctx.chpx, ctx.fonts);
 		const last = runs[runs.length - 1];
-		if (last && !last.imageId && stylesMatch(last.style, style)) {
-			last.text += ch;
-		} else {
-			runs.push({ text: ch, style });
-		}
+		if (last && !last.imageId && sameStyle(last.style, st)) last.text += ch;
+		else runs.push({ text: ch, style: st });
 	}
-
 	return runs;
 }
 
-function resolveHeadingLevel(
-	props: ParagraphProps,
-	styleSheet: StyleSheetMap
-): number | undefined {
-	if (props.outlineLevel !== undefined && props.outlineLevel >= 1 && props.outlineLevel <= 9) {
-		return props.outlineLevel;
-	}
-	const styleEntry = styleSheet.byIstd.get(props.istd);
-	if (styleEntry?.headingLevel && styleEntry.headingLevel >= 1 && styleEntry.headingLevel <= 9) {
-		return styleEntry.headingLevel;
-	}
-	if (props.istd >= 1 && props.istd <= 9) {
-		return props.istd;
-	}
-	return undefined;
-}
+const BULLET_RE = /^([•●○▪▫■□◆◇★☆\-*–—])\s+(.+)$/;
+const ORDERED_RE = /^(\d+[.)]|[a-zA-Z][.)])\s+(.+)$/;
 
-const BULLET_PREFIX_PATTERN = /^([•●○▪▫■□◆◇★☆\-*–—])\s+(.+)$/;
-const ORDERED_PREFIX_PATTERN = /^(\d+[.)]|[a-zA-Z][.)])\s+(.+)$/;
-
-function detectExplicitListMarker(
-	runs: LegacyDocRun[]
-): { ordered: boolean; marker: string; strippedRuns: LegacyDocRun[] } | null {
+function detectListMarker(runs: LegacyDocRun[]): { ordered: boolean; marker: string; stripped: LegacyDocRun[] } | null {
 	const first = runs[0];
-	if (!first || first.imageId) {
-		return null;
-	}
-	const bulletMatch = BULLET_PREFIX_PATTERN.exec(first.text);
-	if (bulletMatch?.[1] && bulletMatch[2]) {
-		const stripped: LegacyDocRun[] = [
-			{ ...first, text: bulletMatch[2] },
-			...runs.slice(1),
-		];
-		return { ordered: false, marker: bulletMatch[1], strippedRuns: stripped };
-	}
-	const orderedMatch = ORDERED_PREFIX_PATTERN.exec(first.text);
-	if (orderedMatch?.[1] && orderedMatch[2]) {
-		const stripped: LegacyDocRun[] = [
-			{ ...first, text: orderedMatch[2] },
-			...runs.slice(1),
-		];
-		return { ordered: true, marker: orderedMatch[1], strippedRuns: stripped };
-	}
+	if (!first || first.imageId) return null;
+	const bm = BULLET_RE.exec(first.text);
+	if (bm?.[1] && bm[2]) return { ordered: false, marker: bm[1], stripped: [{ ...first, text: bm[2] }, ...runs.slice(1)] };
+	const om = ORDERED_RE.exec(first.text);
+	if (om?.[1] && om[2]) return { ordered: true, marker: om[1], stripped: [{ ...first, text: om[2] }, ...runs.slice(1)] };
 	return null;
 }
 
-function assembleBlocks(
-	segments: readonly RawParagraphSegment[],
-	styleSheet: StyleSheetMap,
-	images: readonly LegacyDocImage[]
-): LegacyDocBlock[] {
-	const imageById = new Map<string, LegacyDocImage>();
-	for (const img of images) {
-		imageById.set(img.id, img);
-	}
+function resolveHeading(props: ParagraphProps, stsh: StyleSheetMap): number | undefined {
+	if (props.outlineLevel && props.outlineLevel >= 1 && props.outlineLevel <= 9) return props.outlineLevel;
+	const entry = stsh.byIstd.get(props.istd);
+	if (entry?.headingLevel && entry.headingLevel >= 1 && entry.headingLevel <= 9) return entry.headingLevel;
+	return props.istd >= 1 && props.istd <= 9 ? props.istd : undefined;
+}
 
+function assembleBlocks(segments: readonly RawSegment[], stsh: StyleSheetMap, images: readonly LegacyDocImage[]): LegacyDocBlock[] {
+	const imgMap = new Map(images.map((i) => [i.id, i]));
 	const blocks: LegacyDocBlock[] = [];
-	let pendingTableRows: LegacyDocTableRow[] = [];
-	let currentRowCells: LegacyDocTableCell[] = [];
-	let currentCellParas: LegacyDocParagraphBlock[] = [];
+	let rows: LegacyDocTableRow[] = [], cells: LegacyDocTableCell[] = [], cellParas: LegacyDocParagraphBlock[] = [];
+	let listItems: LegacyDocListItem[] = [], listOrdered = false;
 
-	let pendingListItems: LegacyDocListItem[] = [];
-	let pendingListOrdered = false;
-
-	const flushList = (): void => {
-		if (pendingListItems.length > 0) {
-			blocks.push({
-				kind: "list",
-				ordered: pendingListOrdered,
-				items: pendingListItems,
-			});
-			pendingListItems = [];
-		}
+	const flushList = (): void => { if (listItems.length > 0) { blocks.push({ kind: "list", ordered: listOrdered, items: listItems }); listItems = []; } };
+	const flushRow = (): void => {
+		if (cellParas.length > 0) { cells.push({ paragraphs: cellParas }); cellParas = []; }
+		if (cells.length > 0) { rows.push({ cells, isHeader: rows.length === 0 }); cells = []; }
 	};
-
-	const flushTable = (): void => {
-		if (currentCellParas.length > 0) {
-			currentRowCells.push({ paragraphs: currentCellParas });
-			currentCellParas = [];
-		}
-		if (currentRowCells.length > 0) {
-			pendingTableRows.push({
-				cells: currentRowCells,
-				isHeader: pendingTableRows.length === 0,
-			});
-			currentRowCells = [];
-		}
-		if (pendingTableRows.length > 0) {
-			blocks.push({ kind: "table", rows: pendingTableRows });
-			pendingTableRows = [];
-		}
-	};
+	const flushTable = (): void => { flushRow(); if (rows.length > 0) { blocks.push({ kind: "table", rows }); rows = []; } };
 
 	for (const seg of segments) {
-		const isCellOrRowMark = seg.terminator === "\x07";
-		const inTable = Boolean(
-			seg.props.inTable || seg.props.innerTableCell || isCellOrRowMark
-		);
-
-		if (inTable) {
+		const isCellMark = seg.term === "\x07";
+		if (seg.props.inTable || seg.props.innerTableCell || isCellMark) {
 			flushList();
 			const isRowEnd = Boolean(
-				seg.props.isTableRowEnd ||
-					seg.props.innerTableRowEnd ||
-					(isCellOrRowMark &&
-						seg.runs.every((r) => !r.imageId && r.text.trim().length === 0) &&
-						currentRowCells.length > 0 &&
-						currentCellParas.length === 0)
+				seg.props.isTableRowEnd || seg.props.innerTableRowEnd ||
+				(isCellMark && seg.runs.every((r) => !r.imageId && !r.text.trim()) && cells.length > 0 && cellParas.length === 0)
 			);
-
-			if (isRowEnd) {
-				if (currentCellParas.length > 0) {
-					currentRowCells.push({ paragraphs: currentCellParas });
-					currentCellParas = [];
-				}
-				if (currentRowCells.length > 0) {
-					pendingTableRows.push({
-						cells: currentRowCells,
-						isHeader: pendingTableRows.length === 0,
-					});
-					currentRowCells = [];
-				}
-				continue;
-			}
-
-			currentCellParas.push({
-				kind: "paragraph",
-				alignment: seg.props.alignment,
-				runs: seg.runs.length > 0 ? seg.runs : [{ text: "", style: {} }],
-			});
-
-			if (isCellOrRowMark) {
-				currentRowCells.push({ paragraphs: currentCellParas });
-				currentCellParas = [];
-			}
+			if (isRowEnd) { flushRow(); continue; }
+			cellParas.push({ kind: "paragraph", alignment: seg.props.alignment, runs: seg.runs.length > 0 ? seg.runs : [{ text: "", style: {} }] });
+			if (isCellMark) { cells.push({ paragraphs: cellParas }); cellParas = []; }
 			continue;
 		}
-
 		flushTable();
-
-		if (seg.hasPageBreakBefore) {
+		if (seg.props.pageBreakBefore) { flushList(); blocks.push({ kind: "page-break" }); }
+		const hasContent = seg.runs.some((r) => Boolean(r.imageId) || r.text.trim().length > 0);
+		if (!hasContent) {
 			flushList();
-			blocks.push({ kind: "page-break" });
-		}
-
-		const isOnlyPageBreak =
-			seg.terminator === "\x0c" &&
-			seg.runs.every((r) => !r.imageId && r.text.trim().length === 0);
-		if (isOnlyPageBreak) {
-			flushList();
-			blocks.push({ kind: "page-break" });
+			if (seg.term === "\x0c") blocks.push({ kind: "page-break" });
 			continue;
 		}
 
-		const hasAnyContent = seg.runs.some(
-			(r) => Boolean(r.imageId) || r.text.trim().length > 0
-		);
-		if (!hasAnyContent) {
+		const firstImg = seg.runs.length === 1 && seg.runs[0]?.imageId ? imgMap.get(seg.runs[0].imageId) : undefined;
+		const hLvl = resolveHeading(seg.props, stsh);
+		const marker = detectListMarker(seg.runs);
+		if (firstImg) {
 			flushList();
-			continue;
-		}
-
-		// Standalone image paragraph
-		if (seg.runs.length === 1 && seg.runs[0]?.imageId) {
-			const img = imageById.get(seg.runs[0].imageId);
-			if (img) {
-				flushList();
-				blocks.push({ kind: "image", image: img, alt: img.id });
-				if (seg.terminator === "\x0c") {
-					blocks.push({ kind: "page-break" });
-				}
-				continue;
-			}
-		}
-
-		// Heading check (sprmPOutLvl or STSH / built-in istd 1..9)
-		const headingLevel = resolveHeadingLevel(seg.props, styleSheet);
-		if (headingLevel !== undefined) {
+			blocks.push({ kind: "image", image: firstImg, alt: firstImg.id });
+		} else if (hLvl !== undefined) {
 			flushList();
-			const clamped = Math.min(6, Math.max(1, headingLevel)) as 1 | 2 | 3 | 4 | 5 | 6;
+			blocks.push({ kind: "heading", id: "", level: Math.min(6, Math.max(1, hLvl)) as 1 | 2 | 3 | 4 | 5 | 6, alignment: seg.props.alignment, runs: seg.runs });
+		} else if ((seg.props.listFormatId ?? 0) > 0 || marker) {
+			const ordered = marker ? marker.ordered : false;
+			if (listItems.length > 0 && listOrdered !== ordered) flushList();
+			listOrdered = ordered;
+			listItems.push({ level: seg.props.listLevel ?? 0, ordered, marker: marker?.marker, runs: marker ? marker.stripped : seg.runs });
+		} else {
+			flushList();
 			blocks.push({
-				kind: "heading",
-				id: "",
-				level: clamped,
-				alignment: seg.props.alignment,
-				runs: seg.runs,
+				kind: "paragraph", alignment: seg.props.alignment, indentLeftPt: seg.props.indentLeftPt,
+				spaceBeforePt: seg.props.spaceBeforePt, spaceAfterPt: seg.props.spaceAfterPt, runs: seg.runs,
 			});
-			if (seg.terminator === "\x0c") {
-				blocks.push({ kind: "page-break" });
-			}
-			continue;
 		}
-
-		// List check (Word list format override ilfo > 0 or explicit bullet/numbered marker)
-		const isSprmList = (seg.props.listFormatId ?? 0) > 0;
-		const markerInfo = detectExplicitListMarker(seg.runs);
-		if (isSprmList || markerInfo) {
-			const ordered = markerInfo ? markerInfo.ordered : false;
-			const itemRuns = markerInfo ? markerInfo.strippedRuns : seg.runs;
-			const level = seg.props.listLevel ?? 0;
-
-			if (pendingListItems.length > 0 && pendingListOrdered !== ordered) {
-				flushList();
-			}
-			pendingListOrdered = ordered;
-			pendingListItems.push({
-				level,
-				ordered,
-				marker: markerInfo?.marker,
-				runs: itemRuns,
-			});
-			if (seg.terminator === "\x0c") {
-				flushList();
-				blocks.push({ kind: "page-break" });
-			}
-			continue;
-		}
-
-		flushList();
-		blocks.push({
-			kind: "paragraph",
-			alignment: seg.props.alignment,
-			indentLeftPt: seg.props.indentLeftPt,
-			spaceBeforePt: seg.props.spaceBeforePt,
-			spaceAfterPt: seg.props.spaceAfterPt,
-			runs: seg.runs,
-		});
-
-		if (seg.terminator === "\x0c") {
-			blocks.push({ kind: "page-break" });
-		}
+		if (seg.term === "\x0c") { flushList(); blocks.push({ kind: "page-break" }); }
 	}
-
 	flushList();
 	flushTable();
 	return blocks;
 }
 
-function createDocumentObject(
-	sourceKind: LegacyDocSourceKind,
-	blocks: LegacyDocBlock[],
-	footnotes: LegacyDocFootnote[],
-	headers: LegacyDocHeaderFooter[],
-	bookmarks: LegacyDocBookmark[],
-	images: LegacyDocImage[],
-	fonts: string[]
+function splitSubdocRuns(ctx: RunBuilderCtx, start: number, end: number): Array<{ text: string; runs: LegacyDocRun[] }> {
+	const out: Array<{ text: string; runs: LegacyDocRun[] }> = [];
+	const fieldStack: boolean[] = [];
+	let segStart = start;
+	for (let cp = start; cp <= end; cp += 1) {
+		if (cp === end || ctx.fullText.charCodeAt(cp) === 0x0d) {
+			const runs = buildRuns(ctx, segStart, cp, fieldStack);
+			const text = runs.map((r) => r.text).join("").trim();
+			if (text) out.push({ text, runs });
+			segStart = cp + 1;
+		}
+	}
+	return out;
+}
+
+function createDoc(
+	sourceKind: LegacyDocSourceKind, blocks: LegacyDocBlock[], footnotes: LegacyDocFootnote[] = [],
+	headers: LegacyDocHeaderFooter[] = [], bookmarks: LegacyDocBookmark[] = [],
+	images: LegacyDocImage[] = [], fonts: string[] = []
 ): LegacyDocDocument {
 	const outline = assignHeadingIdsAndBuildOutline(blocks);
-
 	const docObj: LegacyDocDocument = {
-		sourceKind,
-		blocks,
-		footnotes,
-		headers,
-		bookmarks,
-		images,
-		fonts,
-		outline,
-		toMarkdown(): string {
-			return renderLegacyDocToMarkdown(blocks, footnotes, images);
-		},
-		toPlainText(): string {
-			return renderLegacyDocToPlainText(blocks, footnotes, headers);
-		},
-		renderToDom(container: HTMLElement, options?: LegacyDocRenderOptions): void {
-			renderLegacyDocToDom(docObj, container, options);
-		},
+		sourceKind, blocks, footnotes, headers, bookmarks, images, fonts, outline,
+		toMarkdown: () => renderLegacyDocToMarkdown(blocks, footnotes, images),
+		toPlainText: () => renderLegacyDocToPlainText(blocks, footnotes, headers),
+		renderToDom: (container: HTMLElement, options?: LegacyDocRenderOptions) => renderLegacyDocToDom(docObj, container, options),
 	};
-
 	return docObj;
 }
 
-/**
- * Pure-browser MS-DOC (Word 97–2003 `.doc`) binary parser with RTF-as-`.doc` detection,
- * encryption detection (`PasswordRequiredError`), piece table decoding (CP1252 + UTF-16LE),
- * PAPX/CHPX FKP SPRM formatting, StyleSheet headings, tables, embedded pictures, footnotes,
- * headers, bookmarks, and graceful corrupted-stream fallback.
- */
 export function parseLegacyDoc(input: ArrayBuffer | Uint8Array): LegacyDocDocument {
-	const bytes = toUint8Array(input);
-	if (bytes.byteLength === 0) {
-		throw new CorruptedDocumentError("Empty legacy Word document.", "doc");
-	}
+	const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+	if (bytes.byteLength === 0) throw new CorruptedDocumentError("Empty legacy Word document.", "doc");
+	if (isRtfDocument(bytes)) return createDoc("rtf", parseRtfBlocks(bytes));
 
-	// 1. Detect RTF files saved with a `.doc` extension (very common in real-world exports).
-	if (isRtfDocument(bytes)) {
-		const rtfBlocks = parseRtfBlocks(bytes);
-		return createDocumentObject("rtf", rtfBlocks, [], [], [], [], []);
-	}
-
-	// 2. Parse OLE2 Compound File Binary container using cfb@1.2.2 in pure browser array mode.
 	let container: CFB.CFB$Container;
-	try {
-		container = CFB.read(bytes, { type: "array" });
-	} catch (err) {
-		throw new CorruptedDocumentError(
-			"Input is neither a valid OLE2 Compound File Binary nor an RTF document.",
-			"doc",
-			err
-		);
-	}
+	try { container = CFB.read(bytes, { type: "array" }); }
+	catch (err) { throw new CorruptedDocumentError("Input is neither a valid OLE2 Compound File Binary nor an RTF document.", "doc", err); }
 
-	const wordStream = findCfbStream(container, "WordDocument");
-	if (!wordStream) {
-		throw new CorruptedDocumentError(
-			"OLE2 container does not contain a WordDocument stream.",
-			"doc"
-		);
-	}
+	const wordStream = findStream(container, "WordDocument");
+	if (!wordStream) throw new CorruptedDocumentError("OLE2 container does not contain a WordDocument stream.", "doc");
 
-	// 3. Parse FIB header & check encryption bit immediately.
 	const fib = parseFib(wordStream);
-	if (fib.fEncrypted) {
-		throw new PasswordRequiredError("doc", "missing", "Encrypted legacy Word document");
-	}
+	if (fib.fEncrypted) throw new PasswordRequiredError("doc", "missing", "Encrypted legacy Word document");
 
-	// 4. Select Table stream (1Table vs 0Table via FibBase.fWhichTblStm bit 0x0200).
-	const primaryTableName = fib.fWhichTblStm ? "1Table" : "0Table";
-	const fallbackTableName = fib.fWhichTblStm ? "0Table" : "1Table";
-	const tableStream =
-		findCfbStream(container, primaryTableName) ??
-		findCfbStream(container, fallbackTableName);
-	const dataStream = findCfbStream(container, "Data");
-
-	// 5. Parse Clx Piece Table; gracefully fall back to binary text scan if missing/corrupted.
-	const pieceTable = tableStream
-		? parsePieceTable(wordStream, tableStream, fib.clx)
-		: null;
-
-	if (!pieceTable) {
-		const fallbackBlocks = extractFallbackBlocksFromBinary(wordStream);
-		return createDocumentObject("fallback", fallbackBlocks, [], [], [], [], []);
-	}
+	const tableStream = findStream(container, fib.fWhichTblStm ? "1Table" : "0Table") ?? findStream(container, fib.fWhichTblStm ? "0Table" : "1Table");
+	const dataStream = findStream(container, "Data");
+	const pieceTable = tableStream ? parsePieceTable(wordStream, tableStream, fib.clx) : null;
+	if (!pieceTable) return createDoc("fallback", extractFallbackBlocksFromBinary(wordStream));
 
 	const safeTable = tableStream ?? new Uint8Array(0);
 	const styleSheet = parseStyleSheet(safeTable, fib.stshf);
 	const fonts = parseFontTable(safeTable, fib.sttbfFfn);
 	const bookmarks = parseBookmarks(safeTable, fib.sttbfBkmk, fib.plcfBkf);
-	const chpxSpans = parseChpxSpans(wordStream, safeTable, fib.plcfBteChpx, pieceTable.pieces);
-	const papxSpans = parsePapxSpans(wordStream, safeTable, fib.plcfBtePapx, pieceTable.pieces);
+	const chpx = parseChpxSpans(wordStream, safeTable, fib.plcfBteChpx, pieceTable.pieces);
+	const papx = parsePapxSpans(wordStream, safeTable, fib.plcfBtePapx, pieceTable.pieces);
 
 	const { fullText } = pieceTable;
-	const mainTextEnd =
-		fib.ccpText > 0 ? Math.min(fib.ccpText, fullText.length) : fullText.length;
-
+	const mainEnd = fib.ccpText > 0 ? Math.min(fib.ccpText, fullText.length) : fullText.length;
 	const images: LegacyDocImage[] = [];
-	const imageByLoc = new Map<number, LegacyDocImage>();
+	const ctx: RunBuilderCtx = { fullText, chpx, fonts, dataStream, images, imgByLoc: new Map() };
 
-	// 6. Segment main document body [0, mainTextEnd) into paragraphs, cells, and page breaks.
-	const segments: RawParagraphSegment[] = [];
-	const fieldState: FieldFilterState = { depth: 0, inInstructionStack: [] };
+	const segments: RawSegment[] = [];
+	const fieldStack: boolean[] = [];
 	let paraStart = 0;
-
-	for (let cp = 0; cp < mainTextEnd; cp += 1) {
+	for (let cp = 0; cp < mainEnd; cp += 1) {
 		const code = fullText.charCodeAt(cp);
 		if (code === 0x0d || code === 0x07 || code === 0x0c) {
-			const terminator = String.fromCharCode(code);
-			// In MS-DOC, paragraph PAPX covers through the paragraph terminator CP.
-			const props =
-				resolvePapxAtCp(cp, papxSpans) ??
-				resolvePapxAtCp(paraStart, papxSpans) ?? { istd: 0 };
-			const runs = buildRunsForRange(
-				fullText,
-				paraStart,
-				cp,
-				chpxSpans,
-				fonts,
-				dataStream,
-				images,
-				imageByLoc,
-				fieldState
-			);
-			segments.push({
-				cpStart: paraStart,
-				cpEnd: cp + 1,
-				terminator,
-				props,
-				runs,
-				hasPageBreakBefore: Boolean(props.pageBreakBefore),
-			});
+			const props = papxAt(cp, papx) ?? papxAt(paraStart, papx) ?? { istd: 0 };
+			segments.push({ cpStart: paraStart, cpEnd: cp + 1, term: String.fromCharCode(code), props, runs: buildRuns(ctx, paraStart, cp, fieldStack) });
 			paraStart = cp + 1;
 		}
 	}
-
-	if (paraStart < mainTextEnd) {
-		const props = resolvePapxAtCp(paraStart, papxSpans) ?? { istd: 0 };
-		const runs = buildRunsForRange(
-			fullText,
-			paraStart,
-			mainTextEnd,
-			chpxSpans,
-			fonts,
-			dataStream,
-			images,
-			imageByLoc,
-			fieldState
-		);
-		segments.push({
-			cpStart: paraStart,
-			cpEnd: mainTextEnd,
-			terminator: "",
-			props,
-			runs,
-			hasPageBreakBefore: Boolean(props.pageBreakBefore),
-		});
+	if (paraStart < mainEnd) {
+		segments.push({ cpStart: paraStart, cpEnd: mainEnd, term: "", props: papxAt(paraStart, papx) ?? { istd: 0 }, runs: buildRuns(ctx, paraStart, mainEnd, fieldStack) });
 	}
-
 	const blocks = assembleBlocks(segments, styleSheet, images);
 
-	// 7. Extract footnotes from [ccpText, ccpText + ccpFtn).
 	const footnotes: LegacyDocFootnote[] = [];
-	if (fib.ccpFtn > 0 && mainTextEnd < fullText.length) {
-		const footnoteRanges = parseFootnoteRanges(
-			safeTable,
-			fib.plcfFndRef,
-			fib.plcfFndTxt,
-			mainTextEnd,
-			fib.ccpFtn
-		);
-		const fnFieldState: FieldFilterState = { depth: 0, inInstructionStack: [] };
-
-		if (footnoteRanges.length > 0) {
-			for (const range of footnoteRanges) {
-				const safeEnd = Math.min(range.cpTxtEnd, fullText.length);
-				const runs = buildRunsForRange(
-					fullText,
-					range.cpTxtStart,
-					safeEnd,
-					chpxSpans,
-					fonts,
-					dataStream,
-					images,
-					imageByLoc,
-					fnFieldState
-				);
-				const text = runs.map((r) => r.text).join("").trim();
-				if (text.length > 0) {
-					footnotes.push({
-						index: range.index,
-						cpRef: range.cpRef,
-						text,
-						runs,
-					});
-				}
+	if (fib.ccpFtn > 0 && mainEnd < fullText.length) {
+		const ranges = parseFootnoteRanges(safeTable, fib.plcfFndRef, fib.plcfFndTxt, mainEnd, fib.ccpFtn);
+		if (ranges.length > 0) {
+			const fnFields: boolean[] = [];
+			for (const r of ranges) {
+				const runs = buildRuns(ctx, r.cpTxtStart, Math.min(r.cpTxtEnd, fullText.length), fnFields);
+				const text = runs.map((x) => x.text).join("").trim();
+				if (text) footnotes.push({ index: r.index, cpRef: r.cpRef, text, runs });
 			}
 		} else {
-			// Fallback: split footnote subdocument text by \r
-			const fnEnd = Math.min(mainTextEnd + fib.ccpFtn, fullText.length);
-			let fnStart = mainTextEnd;
-			for (let cp = mainTextEnd; cp <= fnEnd; cp += 1) {
-				if (cp === fnEnd || fullText.charCodeAt(cp) === 0x0d) {
-					const runs = buildRunsForRange(
-						fullText,
-						fnStart,
-						cp,
-						chpxSpans,
-						fonts,
-						dataStream,
-						images,
-						imageByLoc,
-						fnFieldState
-					);
-					const text = runs.map((r) => r.text).join("").trim();
-					if (text.length > 0) {
-						footnotes.push({
-							index: footnotes.length + 1,
-							text,
-							runs,
-						});
-					}
-					fnStart = cp + 1;
-				}
+			for (const item of splitSubdocRuns(ctx, mainEnd, Math.min(mainEnd + fib.ccpFtn, fullText.length))) {
+				footnotes.push({ index: footnotes.length + 1, ...item });
 			}
 		}
 	}
 
-	// 8. Extract header/footer text from [ccpText + ccpFtn, ccpText + ccpFtn + ccpHdd).
-	const headers: LegacyDocHeaderFooter[] = [];
-	if (fib.ccpHdd > 0) {
-		const hddBase = mainTextEnd + fib.ccpFtn;
-		const hddEnd = Math.min(hddBase + fib.ccpHdd, fullText.length);
-		if (hddBase < hddEnd) {
-			const hdrFieldState: FieldFilterState = { depth: 0, inInstructionStack: [] };
-			let hdrStart = hddBase;
-			for (let cp = hddBase; cp <= hddEnd; cp += 1) {
-				if (cp === hddEnd || fullText.charCodeAt(cp) === 0x0d) {
-					const runs = buildRunsForRange(
-						fullText,
-						hdrStart,
-						cp,
-						chpxSpans,
-						fonts,
-						dataStream,
-						images,
-						imageByLoc,
-						hdrFieldState
-					);
-					const text = runs.map((r) => r.text).join("").trim();
-					if (text.length > 0) {
-						headers.push({ text, runs });
-					}
-					hdrStart = cp + 1;
-				}
-			}
-		}
-	}
+	const hddBase = mainEnd + fib.ccpFtn;
+	const headers: LegacyDocHeaderFooter[] = fib.ccpHdd > 0 && hddBase < Math.min(hddBase + fib.ccpHdd, fullText.length)
+		? splitSubdocRuns(ctx, hddBase, Math.min(hddBase + fib.ccpHdd, fullText.length))
+		: [];
 
-	return createDocumentObject(
-		"ms-doc",
-		blocks,
-		footnotes,
-		headers,
-		bookmarks,
-		images,
-		fonts
-	);
+	return createDoc("ms-doc", blocks, footnotes, headers, bookmarks, images, fonts);
 }

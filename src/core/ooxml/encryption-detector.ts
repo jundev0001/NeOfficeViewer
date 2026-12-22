@@ -8,52 +8,28 @@ import {
 
 export const CFB_SIGNATURE: readonly number[] = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
 
-const CFB_ENTRY_TYPE_STREAM = 2;
+const BLOCK_KEY_VERIFIER_IN = new Uint8Array([0xfe, 0xa7, 0xd2, 0x76, 0x3b, 0x4b, 0x9e, 0x79]);
+const BLOCK_KEY_VERIFIER_VAL = new Uint8Array([0xd7, 0xaa, 0x0f, 0x6d, 0x30, 0x61, 0x34, 0x4e]);
+const BLOCK_KEY_ENC_KEY = new Uint8Array([0x14, 0x6e, 0x0b, 0xe7, 0xab, 0xac, 0xd0, 0xd6]);
+const PASSWORD_KEY_URI = "http://schemas.microsoft.com/office/2006/keyEncryptor/password";
 
-const ZIP_LOCAL_HEADER_MAGIC = 0x04034b50;
-const ZIP_EOCD_MAGIC = 0x06054b50;
-const ZIP_SPANNED_MAGIC = 0x08074b50;
-
-const BLOCK_KEY_VERIFIER_HASH_INPUT = new Uint8Array([
-	0xfe, 0xa7, 0xd2, 0x76, 0x3b, 0x4b, 0x9e, 0x79,
-]);
-const BLOCK_KEY_VERIFIER_HASH_VALUE = new Uint8Array([
-	0xd7, 0xaa, 0x0f, 0x6d, 0x30, 0x61, 0x34, 0x4e,
-]);
-const BLOCK_KEY_ENCRYPTED_KEY_VALUE = new Uint8Array([
-	0x14, 0x6e, 0x0b, 0xe7, 0xab, 0xac, 0xd0, 0xd6,
-]);
-
-const PASSWORD_KEY_ENCRYPTOR_URI =
-	"http://schemas.microsoft.com/office/2006/keyEncryptor/password";
-
-const AES_BLOCK_SIZE = 16;
-const AGILE_SEGMENT_SIZE = 4096;
-const STANDARD_SPIN_COUNT = 50_000;
-const MAX_SAFE_SPIN_COUNT = 10_000_000;
-
-const ALG_ID_RC4 = 0x00006801;
-const ALG_ID_AES_128 = 0x0000660e;
-const ALG_ID_AES_192 = 0x0000660f;
-const ALG_ID_AES_256 = 0x00006610;
-const ALG_ID_SHA1 = 0x00008004;
-
-const STANDARD_FLAG_AES = 0x00000020;
-
-const PPT_ENCRYPTED_HEADER_TOKEN = 0xf3d1c4df;
-const BIFF_RECORD_EOF = 0x000a;
-const BIFF_RECORD_FILEPASS = 0x002f;
+const AES_BLOCK = 16;
+const AGILE_SEGMENT = 4096;
+const STD_SPIN = 50_000;
+const MAX_SPIN = 10_000_000;
+const ALG_RC4 = 0x6801;
+const ALG_AES_128 = 0x660e;
+const ALG_AES_192 = 0x660f;
+const ALG_AES_256 = 0x6610;
+const ALG_SHA1 = 0x8004;
+const VALID_KEY_BITS = new Set([128, 192, 256]);
+const HASH_MAP: Readonly<Record<string, WebCryptoHash>> = {
+	SHA1: "SHA-1", SHA256: "SHA-256", SHA384: "SHA-384", SHA512: "SHA-512",
+};
 
 export type EncryptionScheme =
-	| "none"
-	| "ooxml-agile"
-	| "ooxml-standard"
-	| "ooxml-extensible"
-	| "ooxml-rc4"
-	| "legacy-word-encrypted"
-	| "legacy-excel-encrypted"
-	| "legacy-ppt-encrypted"
-	| "unknown-encrypted";
+	| "none" | "ooxml-agile" | "ooxml-standard" | "ooxml-extensible" | "ooxml-rc4"
+	| "legacy-word-encrypted" | "legacy-excel-encrypted" | "legacy-ppt-encrypted" | "unknown-encrypted";
 
 export interface EncryptionDetectionResult {
 	isEncrypted: boolean;
@@ -65,1151 +41,432 @@ export interface EncryptionDetectionResult {
 	detail?: string;
 }
 
-type SupportedWebCryptoHash = "SHA-1" | "SHA-256" | "SHA-384" | "SHA-512";
+type DocFormat = OfficeFormatFamily | OfficeExtension;
+type WebCryptoHash = "SHA-1" | "SHA-256" | "SHA-384" | "SHA-512";
 
 interface AgileKeyData {
-	saltSize: number;
-	blockSize: number;
-	keyBits: number;
-	hashSize: number;
-	cipherAlgorithm: string;
-	cipherChaining: string;
-	hashAlgorithm: SupportedWebCryptoHash;
-	saltValue: Uint8Array;
+	saltSize: number; blockSize: number; keyBits: number; hashSize: number;
+	cipherAlgorithm: string; cipherChaining: string; hashAlgorithm: WebCryptoHash; saltValue: Uint8Array;
 }
-
-interface AgilePasswordKeyEncryptor {
+interface AgilePasswordEncryptor extends AgileKeyData {
 	spinCount: number;
-	saltSize: number;
-	blockSize: number;
-	keyBits: number;
-	hashSize: number;
-	cipherAlgorithm: string;
-	cipherChaining: string;
-	hashAlgorithm: SupportedWebCryptoHash;
-	saltValue: Uint8Array;
 	encryptedVerifierHashInput: Uint8Array;
 	encryptedVerifierHashValue: Uint8Array;
 	encryptedKeyValue: Uint8Array;
 }
-
-interface StandardEncryptionDescriptor {
-	keyBits: number;
-	salt: Uint8Array;
-	encryptedVerifier: Uint8Array;
-	verifierHashSize: number;
-	encryptedVerifierHash: Uint8Array;
+interface StandardDescriptor {
+	keyBits: number; salt: Uint8Array; encryptedVerifier: Uint8Array;
+	verifierHashSize: number; encryptedVerifierHash: Uint8Array;
 }
+
+const NONE_RESULT: EncryptionDetectionResult = { isEncrypted: false, scheme: "none", decryptable: false };
+const utf8Decoder = new TextDecoder("utf-8");
+let domParser: DOMParser | null = null;
+
+const encRes = (scheme: EncryptionScheme, decryptable: boolean, detail: string, extra?: Partial<EncryptionDetectionResult>): EncryptionDetectionResult =>
+	({ isEncrypted: true, scheme, decryptable, detail, ...extra });
+const failUnsupported = (format: DocFormat, msg: string): never => { throw new PasswordRequiredError(format, "unsupported-encryption", msg); };
 
 export function isCfbContainer(bytes: Uint8Array): boolean {
-	if (bytes.byteLength < CFB_SIGNATURE.length) {
-		return false;
-	}
-	for (let i = 0; i < CFB_SIGNATURE.length; i++) {
-		if (bytes[i] !== CFB_SIGNATURE[i]) {
-			return false;
-		}
-	}
+	if (bytes.byteLength < CFB_SIGNATURE.length) return false;
+	for (let i = 0; i < CFB_SIGNATURE.length; i++) if (bytes[i] !== CFB_SIGNATURE[i]) return false;
 	return true;
 }
-
 export function isZipContainer(bytes: Uint8Array): boolean {
-	if (bytes.byteLength < 4) {
-		return false;
-	}
-	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-	const magic = view.getUint32(0, true);
-	return (
-		magic === ZIP_LOCAL_HEADER_MAGIC ||
-		magic === ZIP_EOCD_MAGIC ||
-		magic === ZIP_SPANNED_MAGIC
-	);
+	if (bytes.byteLength < 4) return false;
+	const magic = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, true);
+	return magic === 0x04034b50 || magic === 0x06054b50 || magic === 0x08074b50;
 }
-
-function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-	const copy = new ArrayBuffer(bytes.byteLength);
-	new Uint8Array(copy).set(bytes);
-	return copy;
-}
-
-function cfbContentToUint8Array(content: CFB.CFB$Blob): Uint8Array {
-	return content instanceof Uint8Array ? content : Uint8Array.from(content);
-}
+const toBuf = (b: Uint8Array): ArrayBuffer =>
+	b.byteOffset === 0 && b.byteLength === b.buffer.byteLength && b.buffer instanceof ArrayBuffer ? b.buffer : b.slice().buffer;
+const readCfb = (bytes: Uint8Array): CFB.CFB$Container | null => { try { return CFB.read(bytes, { type: "array" }); } catch { return null; } };
+const getEncStreams = (c: CFB.CFB$Container): { info: Uint8Array | null; pkg: Uint8Array | null } =>
+	({ info: findCfbStream(c, "/EncryptionInfo"), pkg: findCfbStream(c, "/EncryptedPackage") });
 
 function findCfbStream(container: CFB.CFB$Container, path: string): Uint8Array | null {
+	const toU8 = (c: CFB.CFB$Blob): Uint8Array => (c instanceof Uint8Array ? c : Uint8Array.from(c));
 	const direct = CFB.find(container, path);
-	if (direct && direct.type === CFB_ENTRY_TYPE_STREAM) {
-		return cfbContentToUint8Array(direct.content);
-	}
-	const targetLower = path.replace(/^\/+/, "").toLowerCase();
+	if (direct?.type === 2) return toU8(direct.content);
+	const target = path.replace(/^\/+/, "").toLowerCase();
 	for (let i = 0; i < container.FullPaths.length; i++) {
-		const fullPath = container.FullPaths[i] ?? "";
-		const normalized = fullPath.replace(/^Root Entry\//i, "").replace(/^\/+/, "").toLowerCase();
+		const norm = (container.FullPaths[i] ?? "").replace(/^Root Entry\//i, "").replace(/^\/+/, "").toLowerCase();
 		const entry = container.FileIndex[i];
-		if (
-			entry &&
-			entry.type === CFB_ENTRY_TYPE_STREAM &&
-			(normalized === targetLower || entry.name.toLowerCase() === targetLower)
-		) {
-			return cfbContentToUint8Array(entry.content);
-		}
+		if (entry?.type === 2 && (norm === target || entry.name.toLowerCase() === target)) return toU8(entry.content);
 	}
 	return null;
 }
 
-function decodeBase64(base64: string): Uint8Array {
-	const cleaned = base64.replace(/\s+/g, "");
-	const binary = atob(cleaned);
-	const bytes = new Uint8Array(binary.length);
-	for (let i = 0; i < binary.length; i++) {
-		bytes[i] = binary.charCodeAt(i) & 0xff;
-	}
-	return bytes;
-}
-
+const decodeBase64 = (b64: string): Uint8Array => Uint8Array.from(atob(b64.replace(/\s+/g, "")), (c) => c.charCodeAt(0) & 0xff);
 function encodeUtf16Le(text: string): Uint8Array {
-	const bytes = new Uint8Array(text.length * 2);
-	for (let i = 0; i < text.length; i++) {
-		const code = text.charCodeAt(i);
-		bytes[i * 2] = code & 0xff;
-		bytes[i * 2 + 1] = (code >>> 8) & 0xff;
-	}
-	return bytes;
-}
-
-function uint32LeBytes(value: number): Uint8Array {
-	const out = new Uint8Array(4);
-	new DataView(out.buffer).setUint32(0, value >>> 0, true);
+	const out = new Uint8Array(text.length * 2);
+	for (let i = 0; i < text.length; i++) { const c = text.charCodeAt(i); out[i * 2] = c & 0xff; out[i * 2 + 1] = (c >>> 8) & 0xff; }
 	return out;
 }
-
 function concatBytes(...arrays: readonly Uint8Array[]): Uint8Array {
-	let total = 0;
-	for (const arr of arrays) {
-		total += arr.byteLength;
-	}
-	const out = new Uint8Array(total);
-	let offset = 0;
-	for (const arr of arrays) {
-		out.set(arr, offset);
-		offset += arr.byteLength;
-	}
+	const out = new Uint8Array(arrays.reduce((s, a) => s + a.byteLength, 0));
+	for (let off = 0, i = 0; i < arrays.length; i++) { const a = arrays[i]; if (a) { out.set(a, off); off += a.byteLength; } }
 	return out;
 }
-
-function resizeBytes(source: Uint8Array, length: number, padByte: number): Uint8Array {
-	const out = new Uint8Array(length);
-	if (source.byteLength >= length) {
-		out.set(source.subarray(0, length), 0);
-	} else {
-		out.set(source, 0);
-		out.fill(padByte, source.byteLength);
-	}
+function resizeBytes(src: Uint8Array, len: number, padByte: number): Uint8Array {
+	const out = new Uint8Array(len);
+	if (src.byteLength >= len) out.set(src.subarray(0, len), 0); else { out.set(src, 0); out.fill(padByte, src.byteLength); }
 	return out;
 }
-
-function constantTimeEquals(a: Uint8Array, b: Uint8Array): boolean {
-	if (a.byteLength !== b.byteLength) {
-		return false;
-	}
+function constTimeEq(a: Uint8Array, b: Uint8Array): boolean {
+	if (a.byteLength !== b.byteLength) return false;
 	let diff = 0;
-	for (let i = 0; i < a.byteLength; i++) {
-		diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
-	}
+	for (let i = 0; i < a.byteLength; i++) diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
 	return diff === 0;
 }
 
-function mapHashAlgorithm(name: string): SupportedWebCryptoHash | null {
-	const normalized = name.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-	switch (normalized) {
-		case "SHA1":
-			return "SHA-1";
-		case "SHA256":
-			return "SHA-256";
-		case "SHA384":
-			return "SHA-384";
-		case "SHA512":
-			return "SHA-512";
-		default:
-			return null;
-	}
-}
+const digestBytes = async (subtle: SubtleCrypto, alg: WebCryptoHash, data: Uint8Array): Promise<Uint8Array> =>
+	new Uint8Array(await subtle.digest(alg, toBuf(data)));
 
-function getSubtleCrypto(format: OfficeFormatFamily | OfficeExtension): SubtleCrypto {
-	const subtle = typeof crypto !== "undefined" ? crypto.subtle : undefined;
-	if (!subtle) {
-		throw new PasswordRequiredError(
-			format,
-			"unsupported-encryption",
-			"Web Crypto SubtleCrypto API is unavailable in this environment."
-		);
-	}
-	return subtle;
-}
-
-async function digestBytes(
-	subtle: SubtleCrypto,
-	algorithm: SupportedWebCryptoHash,
-	data: Uint8Array
-): Promise<Uint8Array> {
-	const digest = await subtle.digest(algorithm, toArrayBuffer(data));
-	return new Uint8Array(digest);
-}
-
-async function importAesKey(
-	subtle: SubtleCrypto,
-	rawKey: Uint8Array,
-	format: OfficeFormatFamily | OfficeExtension
-): Promise<CryptoKey> {
+async function importAesKey(subtle: SubtleCrypto, rawKey: Uint8Array, format: DocFormat): Promise<CryptoKey> {
 	try {
-		return await subtle.importKey(
-			"raw",
-			toArrayBuffer(rawKey),
-			{ name: "AES-CBC" },
-			false,
-			["encrypt", "decrypt"]
-		);
+		return await subtle.importKey("raw", toBuf(rawKey), { name: "AES-CBC" }, false, ["encrypt", "decrypt"]);
 	} catch {
-		throw new PasswordRequiredError(
-			format,
-			"unsupported-encryption",
-			`AES-${rawKey.byteLength * 8} is not supported by Web Crypto in this environment.`
-		);
+		return failUnsupported(format, `AES-${rawKey.byteLength * 8} is not supported by Web Crypto.`);
 	}
 }
 
-async function aesEncryptSingleBlock(
-	subtle: SubtleCrypto,
-	key: CryptoKey,
-	block16: Uint8Array
-): Promise<Uint8Array> {
-	const encrypted = new Uint8Array(
-		await subtle.encrypt(
-			{ name: "AES-CBC", iv: new ArrayBuffer(AES_BLOCK_SIZE) },
-			key,
-			toArrayBuffer(block16)
-		)
+async function aesEncryptBlock(subtle: SubtleCrypto, key: CryptoKey, block16: Uint8Array): Promise<Uint8Array> {
+	const enc = new Uint8Array(
+		await subtle.encrypt({ name: "AES-CBC", iv: new ArrayBuffer(AES_BLOCK) }, key, toBuf(block16))
 	);
-	return encrypted.subarray(0, AES_BLOCK_SIZE);
+	return enc.subarray(0, AES_BLOCK);
 }
 
-/**
- * Decrypts block-aligned AES-CBC ciphertext without PKCS#7 padding using standard Web Crypto.
- * Appends one synthetic block that decrypts to 16 bytes of 0x10 so Web Crypto strips exactly that block.
- */
 async function aesCbcDecryptNoPad(
-	subtle: SubtleCrypto,
-	key: CryptoKey,
-	iv: Uint8Array,
-	ciphertext: Uint8Array
+	subtle: SubtleCrypto, key: CryptoKey, iv: Uint8Array, ct: Uint8Array
 ): Promise<Uint8Array> {
-	if (ciphertext.byteLength === 0) {
-		return new Uint8Array(0);
-	}
-	if (ciphertext.byteLength % AES_BLOCK_SIZE !== 0) {
-		throw new Error("AES-CBC ciphertext length must be a multiple of 16 bytes.");
-	}
-	const lastCipherBlock = ciphertext.subarray(ciphertext.byteLength - AES_BLOCK_SIZE);
-	const padInput = new Uint8Array(AES_BLOCK_SIZE);
-	for (let i = 0; i < AES_BLOCK_SIZE; i++) {
-		padInput[i] = (lastCipherBlock[i] ?? 0) ^ AES_BLOCK_SIZE;
-	}
-	const syntheticPadBlock = await aesEncryptSingleBlock(subtle, key, padInput);
-	const extended = concatBytes(ciphertext, syntheticPadBlock);
-	const decrypted = await subtle.decrypt(
-		{ name: "AES-CBC", iv: toArrayBuffer(iv) },
-		key,
-		toArrayBuffer(extended)
+	if (ct.byteLength === 0) return new Uint8Array(0);
+	if (ct.byteLength % AES_BLOCK !== 0) throw new Error("AES-CBC ciphertext must be a multiple of 16 bytes.");
+	const last = ct.subarray(ct.byteLength - AES_BLOCK);
+	const padIn = new Uint8Array(AES_BLOCK);
+	for (let i = 0; i < AES_BLOCK; i++) padIn[i] = (last[i] ?? 0) ^ AES_BLOCK;
+	const synthPad = await aesEncryptBlock(subtle, key, padIn);
+	return new Uint8Array(
+		await subtle.decrypt({ name: "AES-CBC", iv: toBuf(iv) }, key, toBuf(concatBytes(ct, synthPad)))
 	);
-	return new Uint8Array(decrypted);
 }
 
-/**
- * Decrypts block-aligned AES-ECB ciphertext in a single Web Crypto AES-CBC pass.
- * Since CBC decrypt produces Y_i = D_K(C_i) XOR C_{i-1} (with C_{-1} = 0), XORing Y_i with C_{i-1} yields D_K(C_i).
- */
-async function aesEcbDecryptNoPad(
-	subtle: SubtleCrypto,
-	key: CryptoKey,
-	ciphertext: Uint8Array
-): Promise<Uint8Array> {
-	if (ciphertext.byteLength === 0) {
-		return new Uint8Array(0);
-	}
-	const zeroIv = new Uint8Array(AES_BLOCK_SIZE);
-	const cbcPlain = await aesCbcDecryptNoPad(subtle, key, zeroIv, ciphertext);
-	for (let offset = AES_BLOCK_SIZE; offset < cbcPlain.byteLength; offset++) {
-		cbcPlain[offset] = (cbcPlain[offset] ?? 0) ^ (ciphertext[offset - AES_BLOCK_SIZE] ?? 0);
-	}
-	return cbcPlain;
-}
-
-/**
- * Decrypts block-aligned AES-CFB-128 ciphertext using Web Crypto single-block AES encryption.
- */
-async function aesCfbDecryptNoPad(
-	subtle: SubtleCrypto,
-	key: CryptoKey,
-	iv: Uint8Array,
-	ciphertext: Uint8Array
-): Promise<Uint8Array> {
-	if (ciphertext.byteLength === 0) {
-		return new Uint8Array(0);
-	}
-	const output = new Uint8Array(ciphertext.byteLength);
-	let feedback = iv.slice(0, AES_BLOCK_SIZE);
-	for (let offset = 0; offset < ciphertext.byteLength; offset += AES_BLOCK_SIZE) {
-		const keystream = await aesEncryptSingleBlock(subtle, key, feedback);
-		const blockLen = Math.min(AES_BLOCK_SIZE, ciphertext.byteLength - offset);
-		const nextFeedback = new Uint8Array(AES_BLOCK_SIZE);
-		for (let i = 0; i < blockLen; i++) {
-			const c = ciphertext[offset + i] ?? 0;
-			output[offset + i] = c ^ (keystream[i] ?? 0);
-			nextFeedback[i] = c;
-		}
-		feedback = nextFeedback;
-	}
-	return output;
+async function aesEcbDecryptNoPad(subtle: SubtleCrypto, key: CryptoKey, ct: Uint8Array): Promise<Uint8Array> {
+	if (ct.byteLength === 0) return new Uint8Array(0);
+	const plain = await aesCbcDecryptNoPad(subtle, key, new Uint8Array(AES_BLOCK), ct);
+	for (let i = AES_BLOCK; i < plain.byteLength; i++) plain[i] = (plain[i] ?? 0) ^ (ct[i - AES_BLOCK] ?? 0);
+	return plain;
 }
 
 async function aesDecryptNoPad(
-	subtle: SubtleCrypto,
-	key: CryptoKey,
-	iv: Uint8Array,
-	ciphertext: Uint8Array,
-	chainingMode: string
+	subtle: SubtleCrypto, key: CryptoKey, iv: Uint8Array, ct: Uint8Array, chaining: string
 ): Promise<Uint8Array> {
-	if (chainingMode === "ChainingModeCBC") {
-		return aesCbcDecryptNoPad(subtle, key, iv, ciphertext);
-	}
-	if (chainingMode === "ChainingModeCFB") {
-		return aesCfbDecryptNoPad(subtle, key, iv, ciphertext);
-	}
-	throw new Error(`Unsupported cipher chaining mode: ${chainingMode}`);
-}
-
-function readUint64LeAsSafeNumber(bytes: Uint8Array, offset: number): number {
-	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-	const low = view.getUint32(offset, true);
-	const high = view.getUint32(offset + 4, true);
-	return high * 0x100000000 + low;
-}
-
-function parseIntAttr(el: Element, attrName: string): number {
-	const raw = el.getAttribute(attrName);
-	if (raw === null) {
-		return Number.NaN;
-	}
-	return Number.parseInt(raw, 10);
-}
-
-function findFirstElementByLocalName(root: Document | Element, localName: string): Element | null {
-	const elements = root.getElementsByTagName("*");
-	for (let i = 0; i < elements.length; i++) {
-		const el = elements[i];
-		if (el && el.localName === localName) {
-			return el;
+	if (chaining === "ChainingModeCBC") return aesCbcDecryptNoPad(subtle, key, iv, ct);
+	if (chaining !== "ChainingModeCFB") throw new Error(`Unsupported cipher chaining mode: ${chaining}`);
+	if (ct.byteLength === 0) return new Uint8Array(0);
+	const out = new Uint8Array(ct.byteLength);
+	let fb = iv.slice(0, AES_BLOCK);
+	for (let off = 0; off < ct.byteLength; off += AES_BLOCK) {
+		const ks = await aesEncryptBlock(subtle, key, fb);
+		const n = Math.min(AES_BLOCK, ct.byteLength - off);
+		const nextFb = new Uint8Array(AES_BLOCK);
+		for (let i = 0; i < n; i++) {
+			const c = ct[off + i] ?? 0;
+			out[off + i] = c ^ (ks[i] ?? 0);
+			nextFb[i] = c;
 		}
+		fb = nextFb;
 	}
+	return out;
+}
+
+function findLocal(root: Document | Element, name: string): Element | null {
+	const els = root.getElementsByTagName("*");
+	for (let i = 0; i < els.length; i++) if (els[i]?.localName === name) return els[i] ?? null;
 	return null;
 }
 
-function parseAgileEncryptionXml(
-	encryptionInfo: Uint8Array,
-	format: OfficeFormatFamily | OfficeExtension
-): { keyData: AgileKeyData; passwordEncryptor: AgilePasswordKeyEncryptor } {
-	const xmlBytes = encryptionInfo.subarray(8);
-	const rawXml = new TextDecoder("utf-8").decode(xmlBytes).replace(/\0+$/g, "").trim();
-	const doc = new DOMParser().parseFromString(rawXml, "application/xml");
+function parseAgileKeyAttrs(el: Element, label: string, format: DocFormat): AgileKeyData {
+	const rawHash = el.getAttribute("hashAlgorithm") ?? "";
+	const hashAlgorithm = HASH_MAP[rawHash.trim().toUpperCase().replace(/[^A-Z0-9]/g, "")] ?? null;
+	const cipherAlgorithm = el.getAttribute("cipherAlgorithm") ?? "";
+	const cipherChaining = el.getAttribute("cipherChaining") ?? "";
+	if (!hashAlgorithm || cipherAlgorithm !== "AES" || (cipherChaining !== "ChainingModeCBC" && cipherChaining !== "ChainingModeCFB")) {
+		failUnsupported(format, `Unsupported Agile ${label} (${cipherAlgorithm}/${cipherChaining}/${rawHash || "unknown"}).`);
+	}
+	const intA = (n: string): number => Number.parseInt(el.getAttribute(n) ?? "", 10);
+	const blockSize = intA("blockSize");
+	const keyBits = intA("keyBits");
+	if (blockSize !== AES_BLOCK || !VALID_KEY_BITS.has(keyBits)) {
+		failUnsupported(format, "Unsupported AES key size or block size in Agile EncryptionInfo.");
+	}
+	return {
+		saltSize: intA("saltSize"), blockSize, keyBits, hashSize: intA("hashSize"),
+		cipherAlgorithm, cipherChaining, hashAlgorithm: hashAlgorithm!,
+		saltValue: decodeBase64(el.getAttribute("saltValue") ?? ""),
+	};
+}
+
+function parseAgileXml(encInfo: Uint8Array, format: DocFormat): { keyData: AgileKeyData; pe: AgilePasswordEncryptor } {
+	const xml = utf8Decoder.decode(encInfo.subarray(8)).replace(/\0+$/g, "").trim();
+	const doc = (domParser ??= new DOMParser()).parseFromString(xml, "application/xml");
 	if (doc.getElementsByTagName("parsererror").length > 0) {
 		throw new CorruptedDocumentError("Malformed Agile EncryptionInfo XML.", format);
 	}
+	const keyDataEl = findLocal(doc, "keyData");
+	if (!keyDataEl) throw new CorruptedDocumentError("Missing keyData element in Agile EncryptionInfo.", format);
+	const keyData = parseAgileKeyAttrs(keyDataEl, "keyData", format);
 
-	const keyDataEl = findFirstElementByLocalName(doc, "keyData");
-	if (!keyDataEl) {
-		throw new CorruptedDocumentError("Missing keyData element in Agile EncryptionInfo.", format);
-	}
-
-	const keyDataHash = mapHashAlgorithm(keyDataEl.getAttribute("hashAlgorithm") ?? "");
-	const keyDataCipher = keyDataEl.getAttribute("cipherAlgorithm") ?? "";
-	const keyDataChaining = keyDataEl.getAttribute("cipherChaining") ?? "";
-	const keyDataSaltB64 = keyDataEl.getAttribute("saltValue") ?? "";
-	if (!keyDataHash || keyDataCipher !== "AES") {
-		throw new PasswordRequiredError(
-			format,
-			"unsupported-encryption",
-			`Unsupported Agile keyData algorithm (${keyDataCipher}/${keyDataEl.getAttribute("hashAlgorithm") ?? "unknown"}).`
-		);
-	}
-	if (keyDataChaining !== "ChainingModeCBC" && keyDataChaining !== "ChainingModeCFB") {
-		throw new PasswordRequiredError(
-			format,
-			"unsupported-encryption",
-			`Unsupported Agile cipher chaining mode (${keyDataChaining}).`
-		);
-	}
-
-	const keyData: AgileKeyData = {
-		saltSize: parseIntAttr(keyDataEl, "saltSize"),
-		blockSize: parseIntAttr(keyDataEl, "blockSize"),
-		keyBits: parseIntAttr(keyDataEl, "keyBits"),
-		hashSize: parseIntAttr(keyDataEl, "hashSize"),
-		cipherAlgorithm: keyDataCipher,
-		cipherChaining: keyDataChaining,
-		hashAlgorithm: keyDataHash,
-		saltValue: decodeBase64(keyDataSaltB64),
-	};
-
-	const allElements = doc.getElementsByTagName("*");
-	let encryptedKeyEl: Element | null = null;
-	for (let i = 0; i < allElements.length; i++) {
-		const el = allElements[i];
-		if (!el || el.localName !== "keyEncryptor") {
-			continue;
-		}
-		const uri = el.getAttribute("uri") ?? "";
-		if (uri === PASSWORD_KEY_ENCRYPTOR_URI) {
-			encryptedKeyEl = findFirstElementByLocalName(el, "encryptedKey");
-			if (encryptedKeyEl) {
-				break;
-			}
+	let encKeyEl: Element | null = null;
+	const all = doc.getElementsByTagName("*");
+	for (let i = 0; i < all.length; i++) {
+		const el = all[i];
+		if (el?.localName === "keyEncryptor" && el.getAttribute("uri") === PASSWORD_KEY_URI) {
+			encKeyEl = findLocal(el, "encryptedKey");
+			if (encKeyEl) break;
 		}
 	}
+	if (!encKeyEl) failUnsupported(format, "No password keyEncryptor found in Agile EncryptionInfo.");
 
-	if (!encryptedKeyEl) {
-		throw new PasswordRequiredError(
-			format,
-			"unsupported-encryption",
-			"No password keyEncryptor found in Agile EncryptionInfo."
-		);
+	const spinCount = Number.parseInt(encKeyEl!.getAttribute("spinCount") ?? "", 10);
+	if (!Number.isFinite(spinCount) || spinCount < 0 || spinCount > MAX_SPIN) {
+		failUnsupported(format, `Unsupported Agile spinCount (${String(spinCount)}).`);
 	}
-
-	const encHash = mapHashAlgorithm(encryptedKeyEl.getAttribute("hashAlgorithm") ?? "");
-	const encCipher = encryptedKeyEl.getAttribute("cipherAlgorithm") ?? "";
-	const encChaining = encryptedKeyEl.getAttribute("cipherChaining") ?? "";
-	const spinCount = parseIntAttr(encryptedKeyEl, "spinCount");
-
-	if (
-		!encHash ||
-		encCipher !== "AES" ||
-		(encChaining !== "ChainingModeCBC" && encChaining !== "ChainingModeCFB")
-	) {
-		throw new PasswordRequiredError(
-			format,
-			"unsupported-encryption",
-			`Unsupported Agile password encryptor (${encCipher}/${encryptedKeyEl.getAttribute("hashAlgorithm") ?? "unknown"}).`
-		);
-	}
-	if (!Number.isFinite(spinCount) || spinCount < 0 || spinCount > MAX_SAFE_SPIN_COUNT) {
-		throw new PasswordRequiredError(
-			format,
-			"unsupported-encryption",
-			`Unsupported Agile spinCount (${String(spinCount)}).`
-		);
-	}
-
-	const passwordEncryptor: AgilePasswordKeyEncryptor = {
-		spinCount,
-		saltSize: parseIntAttr(encryptedKeyEl, "saltSize"),
-		blockSize: parseIntAttr(encryptedKeyEl, "blockSize"),
-		keyBits: parseIntAttr(encryptedKeyEl, "keyBits"),
-		hashSize: parseIntAttr(encryptedKeyEl, "hashSize"),
-		cipherAlgorithm: encCipher,
-		cipherChaining: encChaining,
-		hashAlgorithm: encHash,
-		saltValue: decodeBase64(encryptedKeyEl.getAttribute("saltValue") ?? ""),
-		encryptedVerifierHashInput: decodeBase64(
-			encryptedKeyEl.getAttribute("encryptedVerifierHashInput") ?? ""
-		),
-		encryptedVerifierHashValue: decodeBase64(
-			encryptedKeyEl.getAttribute("encryptedVerifierHashValue") ?? ""
-		),
-		encryptedKeyValue: decodeBase64(encryptedKeyEl.getAttribute("encryptedKeyValue") ?? ""),
+	const base = parseAgileKeyAttrs(encKeyEl!, "password encryptor", format);
+	return {
+		keyData,
+		pe: {
+			...base,
+			spinCount,
+			encryptedVerifierHashInput: decodeBase64(encKeyEl!.getAttribute("encryptedVerifierHashInput") ?? ""),
+			encryptedVerifierHashValue: decodeBase64(encKeyEl!.getAttribute("encryptedVerifierHashValue") ?? ""),
+			encryptedKeyValue: decodeBase64(encKeyEl!.getAttribute("encryptedKeyValue") ?? ""),
+		},
 	};
-
-	if (
-		keyData.blockSize !== AES_BLOCK_SIZE ||
-		passwordEncryptor.blockSize !== AES_BLOCK_SIZE ||
-		(keyData.keyBits !== 128 && keyData.keyBits !== 192 && keyData.keyBits !== 256) ||
-		(passwordEncryptor.keyBits !== 128 &&
-			passwordEncryptor.keyBits !== 192 &&
-			passwordEncryptor.keyBits !== 256)
-	) {
-		throw new PasswordRequiredError(
-			format,
-			"unsupported-encryption",
-			"Unsupported AES key size or block size in Agile EncryptionInfo."
-		);
-	}
-
-	return { keyData, passwordEncryptor };
 }
 
-function parseStandardEncryptionInfo(
-	encryptionInfo: Uint8Array,
-	format: OfficeFormatFamily | OfficeExtension
-): StandardEncryptionDescriptor {
-	if (encryptionInfo.byteLength < 12 + 32) {
-		throw new CorruptedDocumentError("Truncated Standard EncryptionInfo stream.", format);
+function parseStandardInfo(encInfo: Uint8Array, format: DocFormat): StandardDescriptor {
+	if (encInfo.byteLength < 44) throw new CorruptedDocumentError("Truncated Standard EncryptionInfo stream.", format);
+	const v = new DataView(encInfo.buffer, encInfo.byteOffset, encInfo.byteLength);
+	const flags = v.getUint32(4, true);
+	const hdrSize = v.getUint32(8, true);
+	const vOff = 12 + hdrSize;
+	if (hdrSize < 32 || vOff + 72 > encInfo.byteLength) {
+		throw new CorruptedDocumentError("Invalid header or verifier size in Standard EncryptionInfo.", format);
 	}
-	const view = new DataView(
-		encryptionInfo.buffer,
-		encryptionInfo.byteOffset,
-		encryptionInfo.byteLength
-	);
-	const flags = view.getUint32(4, true);
-	const headerSize = view.getUint32(8, true);
-	const headerStart = 12;
-	const verifierStart = headerStart + headerSize;
-
-	if (headerSize < 32 || verifierStart + 40 + 32 > encryptionInfo.byteLength) {
-		throw new CorruptedDocumentError(
-			"Invalid header or verifier size in Standard EncryptionInfo.",
-			format
-		);
+	const algId = v.getUint32(20, true);
+	const algHash = v.getUint32(24, true);
+	if (algId === ALG_RC4 || (algId === 0 && (flags & 0x20) === 0)) {
+		failUnsupported(format, "Legacy RC4 CryptoAPI OOXML encryption is not supported.");
 	}
-
-	const algId = view.getUint32(headerStart + 8, true);
-	const algIdHash = view.getUint32(headerStart + 12, true);
-	const rawKeySize = view.getUint32(headerStart + 16, true);
-
-	const isRc4 =
-		algId === ALG_ID_RC4 || (algId === 0 && (flags & STANDARD_FLAG_AES) === 0);
-	if (isRc4) {
-		throw new PasswordRequiredError(
-			format,
-			"unsupported-encryption",
-			"Legacy RC4 CryptoAPI OOXML encryption is not supported."
-		);
+	const keyBits = v.getUint32(28, true) || (algId === ALG_AES_192 ? 192 : algId === ALG_AES_256 ? 256 : 128);
+	const isAes = algId === 0 || algId === ALG_AES_128 || algId === ALG_AES_192 || algId === ALG_AES_256;
+	if (!isAes || !VALID_KEY_BITS.has(keyBits)) {
+		failUnsupported(format, `Unsupported Standard cipher (algId=0x${algId.toString(16)}, keyBits=${keyBits}).`);
 	}
-
-	let keyBits = rawKeySize;
-	if (keyBits === 0) {
-		if (algId === ALG_ID_AES_192) {
-			keyBits = 192;
-		} else if (algId === ALG_ID_AES_256) {
-			keyBits = 256;
-		} else {
-			keyBits = 128;
-		}
+	if (algHash !== 0 && algHash !== ALG_SHA1) {
+		failUnsupported(format, `Unsupported Standard hash algorithm (algIdHash=0x${algHash.toString(16)}).`);
 	}
-
-	const isAesAlg =
-		algId === 0 ||
-		algId === ALG_ID_AES_128 ||
-		algId === ALG_ID_AES_192 ||
-		algId === ALG_ID_AES_256;
-	if (!isAesAlg || (keyBits !== 128 && keyBits !== 192 && keyBits !== 256)) {
-		throw new PasswordRequiredError(
-			format,
-			"unsupported-encryption",
-			`Unsupported Standard encryption cipher (algId=0x${algId.toString(16)}, keyBits=${keyBits}).`
-		);
-	}
-	if (algIdHash !== 0 && algIdHash !== ALG_ID_SHA1) {
-		throw new PasswordRequiredError(
-			format,
-			"unsupported-encryption",
-			`Unsupported Standard encryption hash algorithm (algIdHash=0x${algIdHash.toString(16)}).`
-		);
-	}
-
-	const saltSize = view.getUint32(verifierStart, true);
-	if (saltSize !== 16) {
-		throw new CorruptedDocumentError(
-			`Unexpected Standard encryption salt size (${saltSize}).`,
-			format
-		);
-	}
-	const salt = encryptionInfo.slice(verifierStart + 4, verifierStart + 20);
-	const encryptedVerifier = encryptionInfo.slice(verifierStart + 20, verifierStart + 36);
-	const verifierHashSize = view.getUint32(verifierStart + 36, true);
-	const encryptedVerifierHash = encryptionInfo.slice(verifierStart + 40, verifierStart + 72);
-
+	const saltSize = v.getUint32(vOff, true);
+	if (saltSize !== 16) throw new CorruptedDocumentError(`Unexpected Standard salt size (${saltSize}).`, format);
 	return {
 		keyBits,
-		salt,
-		encryptedVerifier,
-		verifierHashSize,
-		encryptedVerifierHash,
+		salt: encInfo.slice(vOff + 4, vOff + 20),
+		encryptedVerifier: encInfo.slice(vOff + 20, vOff + 36),
+		verifierHashSize: v.getUint32(vOff + 36, true),
+		encryptedVerifierHash: encInfo.slice(vOff + 40, vOff + 72),
 	};
 }
 
-function inspectLegacyWordEncryption(container: CFB.CFB$Container): EncryptionDetectionResult | null {
-	const wordStream = findCfbStream(container, "/WordDocument");
-	if (!wordStream || wordStream.byteLength < 12) {
-		return null;
-	}
-	const view = new DataView(wordStream.buffer, wordStream.byteOffset, wordStream.byteLength);
-	const flags = view.getUint16(0x0a, true);
-	const fEncrypted = (flags & 0x0100) !== 0;
-	if (!fEncrypted) {
-		return null;
-	}
-	const fObfuscation = (flags & 0x8000) !== 0;
-	return {
-		isEncrypted: true,
-		scheme: "legacy-word-encrypted",
-		decryptable: false,
-		cipherAlgorithm: fObfuscation ? "XOR" : "RC4/CryptoAPI",
-		detail: fObfuscation
-			? "Legacy Word binary XOR obfuscation detected."
-			: "Legacy Word binary RC4/CryptoAPI encryption detected.",
-	};
-}
-
-function inspectLegacyExcelEncryption(
-	container: CFB.CFB$Container
-): EncryptionDetectionResult | null {
-	const workbook =
-		findCfbStream(container, "/Workbook") ?? findCfbStream(container, "/Book");
-	if (!workbook || workbook.byteLength < 4) {
-		return null;
-	}
-	const view = new DataView(workbook.buffer, workbook.byteOffset, workbook.byteLength);
-	let offset = 0;
-	while (offset + 4 <= workbook.byteLength) {
-		const recId = view.getUint16(offset, true);
-		const recLen = view.getUint16(offset + 2, true);
-		offset += 4;
-		if (offset + recLen > workbook.byteLength) {
-			break;
+function inspectLegacy(container: CFB.CFB$Container): EncryptionDetectionResult | null {
+	const word = findCfbStream(container, "/WordDocument");
+	if (word && word.byteLength >= 12) {
+		const flags = new DataView(word.buffer, word.byteOffset, word.byteLength).getUint16(0x0a, true);
+		if ((flags & 0x0100) !== 0) {
+			const xor = (flags & 0x8000) !== 0;
+			return encRes("legacy-word-encrypted", false, xor ? "Legacy Word XOR obfuscation." : "Legacy Word RC4/CryptoAPI encryption.", {
+				cipherAlgorithm: xor ? "XOR" : "RC4/CryptoAPI",
+			});
 		}
-		if (recId === BIFF_RECORD_FILEPASS) {
-			const encryptionType = recLen >= 2 ? view.getUint16(offset, true) : 1;
-			const isXor = encryptionType === 0;
-			return {
-				isEncrypted: true,
-				scheme: "legacy-excel-encrypted",
-				decryptable: false,
-				cipherAlgorithm: isXor ? "XOR" : "RC4/CryptoAPI",
-				detail: isXor
-					? "Legacy Excel BIFF XOR obfuscation (FILEPASS) detected."
-					: "Legacy Excel BIFF RC4/CryptoAPI encryption (FILEPASS) detected.",
-			};
-		}
-		if (recId === BIFF_RECORD_EOF) {
-			break;
-		}
-		offset += recLen;
 	}
-	return null;
-}
-
-function inspectLegacyPptEncryption(container: CFB.CFB$Container): EncryptionDetectionResult | null {
-	const currentUser = findCfbStream(container, "/Current User");
-	if (!currentUser || currentUser.byteLength < 16) {
-		return null;
+	const wb = findCfbStream(container, "/Workbook") ?? findCfbStream(container, "/Book");
+	if (wb && wb.byteLength >= 4) {
+		const v = new DataView(wb.buffer, wb.byteOffset, wb.byteLength);
+		for (let off = 0; off + 4 <= wb.byteLength; ) {
+			const id = v.getUint16(off, true);
+			const len = v.getUint16(off + 2, true);
+			off += 4;
+			if (off + len > wb.byteLength || id === 0x000a) break;
+			if (id === 0x002f) {
+				const xor = (len >= 2 ? v.getUint16(off, true) : 1) === 0;
+				return encRes("legacy-excel-encrypted", false, xor ? "Legacy Excel XOR (FILEPASS)." : "Legacy Excel RC4/CryptoAPI (FILEPASS).", {
+					cipherAlgorithm: xor ? "XOR" : "RC4/CryptoAPI",
+				});
+			}
+			off += len;
+		}
 	}
-	const view = new DataView(currentUser.buffer, currentUser.byteOffset, currentUser.byteLength);
-	// RecordHeader (8 bytes) followed by CurrentUserAtom: size (4 bytes), headerToken (4 bytes)
-	const headerToken = view.getUint32(12, true);
-	if (headerToken === PPT_ENCRYPTED_HEADER_TOKEN) {
-		return {
-			isEncrypted: true,
-			scheme: "legacy-ppt-encrypted",
-			decryptable: false,
-			cipherAlgorithm: "RC4/CryptoAPI",
-			detail: "Legacy PowerPoint binary encryption detected in Current User stream.",
-		};
+	const ppt = findCfbStream(container, "/Current User");
+	if (ppt && ppt.byteLength >= 16 && new DataView(ppt.buffer, ppt.byteOffset, ppt.byteLength).getUint32(12, true) === 0xf3d1c4df) {
+		return encRes("legacy-ppt-encrypted", false, "Legacy PowerPoint binary encryption detected.", { cipherAlgorithm: "RC4/CryptoAPI" });
 	}
 	return null;
 }
 
 export function detectOfficeEncryption(bytes: Uint8Array): EncryptionDetectionResult {
-	if (!isCfbContainer(bytes)) {
-		return { isEncrypted: false, scheme: "none", decryptable: false };
-	}
-
-	let container: CFB.CFB$Container;
-	try {
-		container = CFB.read(bytes, { type: "array" });
-	} catch {
-		return { isEncrypted: false, scheme: "none", decryptable: false };
-	}
-
-	const encryptionInfo = findCfbStream(container, "/EncryptionInfo");
-	const encryptedPackage = findCfbStream(container, "/EncryptedPackage");
-
-	if (encryptionInfo && encryptedPackage) {
-		if (encryptionInfo.byteLength < 8) {
-			return {
-				isEncrypted: true,
-				scheme: "unknown-encrypted",
-				decryptable: false,
-				detail: "Truncated EncryptionInfo stream.",
-			};
-		}
-		const view = new DataView(
-			encryptionInfo.buffer,
-			encryptionInfo.byteOffset,
-			encryptionInfo.byteLength
-		);
-		const versionMajor = view.getUint16(0, true);
-		const versionMinor = view.getUint16(2, true);
-		const flags = view.getUint32(4, true);
-
-		if (versionMajor === 4 && versionMinor === 4) {
-			const result: EncryptionDetectionResult = {
-				isEncrypted: true,
-				scheme: "ooxml-agile",
-				decryptable: true,
-				detail: "ECMA-376 Agile Encryption detected.",
-			};
+	if (!isCfbContainer(bytes)) return { ...NONE_RESULT };
+	const container = readCfb(bytes);
+	if (!container) return { ...NONE_RESULT };
+	const { info: encInfo, pkg: encPkg } = getEncStreams(container);
+	if (encInfo && encPkg) {
+		if (encInfo.byteLength < 8) return encRes("unknown-encrypted", false, "Truncated EncryptionInfo stream.");
+		const v = new DataView(encInfo.buffer, encInfo.byteOffset, encInfo.byteLength);
+		const [major, minor, flags] = [v.getUint16(0, true), v.getUint16(2, true), v.getUint32(4, true)];
+		if (major === 4 && minor === 4) {
+			const res = encRes("ooxml-agile", true, "ECMA-376 Agile Encryption detected.");
 			try {
-				const parsed = parseAgileEncryptionXml(encryptionInfo, "docx");
-				result.cipherAlgorithm = parsed.keyData.cipherAlgorithm;
-				result.hashAlgorithm = parsed.keyData.hashAlgorithm;
-				result.keyBits = parsed.keyData.keyBits;
-			} catch {
-				result.decryptable = false;
-			}
-			return result;
+				const { keyData: kd } = parseAgileXml(encInfo, "docx");
+				Object.assign(res, { cipherAlgorithm: kd.cipherAlgorithm, hashAlgorithm: kd.hashAlgorithm, keyBits: kd.keyBits });
+			} catch { res.decryptable = false; }
+			return res;
 		}
-
-		if (
-			(versionMajor === 2 || versionMajor === 3 || versionMajor === 4) &&
-			versionMinor === 2
-		) {
-			if (encryptionInfo.byteLength >= 32) {
-				const algId = view.getUint32(20, true);
-				const keyBits = view.getUint32(28, true);
-				const isRc4 =
-					algId === ALG_ID_RC4 ||
-					(algId === 0 && (flags & STANDARD_FLAG_AES) === 0);
-				if (isRc4) {
-					return {
-						isEncrypted: true,
-						scheme: "ooxml-rc4",
-						decryptable: false,
-						cipherAlgorithm: "RC4",
-						hashAlgorithm: "SHA-1",
-						keyBits: keyBits || 128,
-						detail: "OOXML RC4 CryptoAPI encryption detected.",
-					};
-				}
-				return {
-					isEncrypted: true,
-					scheme: "ooxml-standard",
-					decryptable: true,
-					cipherAlgorithm: "AES",
-					hashAlgorithm: "SHA-1",
-					keyBits: keyBits || 128,
-					detail: "ECMA-376 Standard AES Encryption detected.",
-				};
-			}
-			return {
-				isEncrypted: true,
-				scheme: "ooxml-standard",
-				decryptable: false,
-				detail: "Truncated Standard EncryptionInfo header.",
-			};
+		if ((major === 2 || major === 3 || major === 4) && minor === 2) {
+			if (encInfo.byteLength < 32) return encRes("ooxml-standard", false, "Truncated Standard EncryptionInfo header.");
+			const algId = v.getUint32(20, true), keyBits = v.getUint32(28, true) || 128;
+			const isRc4 = algId === ALG_RC4 || (algId === 0 && (flags & 0x20) === 0);
+			return isRc4
+				? encRes("ooxml-rc4", false, "OOXML RC4 CryptoAPI encryption detected.", { cipherAlgorithm: "RC4", hashAlgorithm: "SHA-1", keyBits })
+				: encRes("ooxml-standard", true, "ECMA-376 Standard AES Encryption detected.", { cipherAlgorithm: "AES", hashAlgorithm: "SHA-1", keyBits });
 		}
-
-		if ((versionMajor === 3 || versionMajor === 4) && versionMinor === 3) {
-			return {
-				isEncrypted: true,
-				scheme: "ooxml-extensible",
-				decryptable: false,
-				detail: "ECMA-376 Extensible Encryption detected.",
-			};
-		}
-
-		if (versionMajor === 1 && versionMinor === 1) {
-			return {
-				isEncrypted: true,
-				scheme: "ooxml-rc4",
-				decryptable: false,
-				cipherAlgorithm: "RC4",
-				detail: "Legacy Office RC4 encryption detected.",
-			};
-		}
-
-		return {
-			isEncrypted: true,
-			scheme: "unknown-encrypted",
-			decryptable: false,
-			detail: `Unknown EncryptionInfo version ${versionMajor}.${versionMinor}.`,
-		};
+		if ((major === 3 || major === 4) && minor === 3) return encRes("ooxml-extensible", false, "ECMA-376 Extensible Encryption detected.");
+		if (major === 1 && minor === 1) return encRes("ooxml-rc4", false, "Legacy Office RC4 encryption detected.", { cipherAlgorithm: "RC4" });
+		return encRes("unknown-encrypted", false, `Unknown EncryptionInfo version ${major}.${minor}.`);
 	}
-
-	const legacyWord = inspectLegacyWordEncryption(container);
-	if (legacyWord) {
-		return legacyWord;
-	}
-
-	const legacyExcel = inspectLegacyExcelEncryption(container);
-	if (legacyExcel) {
-		return legacyExcel;
-	}
-
-	const legacyPpt = inspectLegacyPptEncryption(container);
-	if (legacyPpt) {
-		return legacyPpt;
-	}
-
-	return { isEncrypted: false, scheme: "none", decryptable: false };
+	return inspectLegacy(container) ?? { ...NONE_RESULT };
 }
 
-export function detectOoxmlEncryption(bytes: Uint8Array): EncryptionDetectionResult {
-	return detectOfficeEncryption(bytes);
-}
+export const detectOoxmlEncryption = (bytes: Uint8Array): EncryptionDetectionResult => detectOfficeEncryption(bytes);
 
-export function assertNotEncrypted(
-	bytes: Uint8Array,
-	format: OfficeFormatFamily | OfficeExtension = "docx"
-): void {
-	const detection = detectOfficeEncryption(bytes);
-	if (!detection.isEncrypted) {
-		return;
+export function assertNotEncrypted(bytes: Uint8Array, format: DocFormat = "docx"): void {
+	const d = detectOfficeEncryption(bytes);
+	if (d.isEncrypted) {
+		throw new PasswordRequiredError(format, d.decryptable ? "missing" : "unsupported-encryption", d.detail ?? `Encrypted ${format} document (${d.scheme}).`);
 	}
-	const reason = detection.decryptable ? "missing" : "unsupported-encryption";
-	throw new PasswordRequiredError(
-		format,
-		reason,
-		detection.detail ?? `Encrypted ${format} document (${detection.scheme}).`
-	);
 }
 
-async function deriveAgilePasswordHash(
-	subtle: SubtleCrypto,
-	password: string,
-	salt: Uint8Array,
-	spinCount: number,
-	hashAlgorithm: SupportedWebCryptoHash
+async function spinHash(
+	subtle: SubtleCrypto, alg: WebCryptoHash, password: string, salt: Uint8Array, spins: number
 ): Promise<Uint8Array> {
-	const pwBytes = encodeUtf16Le(password);
-	let hash = await digestBytes(subtle, hashAlgorithm, concatBytes(salt, pwBytes));
+	let hash = await digestBytes(subtle, alg, concatBytes(salt, encodeUtf16Le(password)));
 	const iterBuf = new Uint8Array(4 + hash.byteLength);
 	const iterView = new DataView(iterBuf.buffer);
-	for (let i = 0; i < spinCount; i++) {
+	for (let i = 0; i < spins; i++) {
 		iterView.setUint32(0, i, true);
 		iterBuf.set(hash, 4);
-		hash = await digestBytes(subtle, hashAlgorithm, iterBuf);
+		hash = await digestBytes(subtle, alg, iterBuf);
 	}
 	return hash;
 }
 
-async function generateAgileKey(
-	subtle: SubtleCrypto,
-	passwordHash: Uint8Array,
-	blockKey: Uint8Array,
-	keyBits: number,
-	hashAlgorithm: SupportedWebCryptoHash
-): Promise<Uint8Array> {
-	const h = await digestBytes(subtle, hashAlgorithm, concatBytes(passwordHash, blockKey));
-	return resizeBytes(h, keyBits / 8, 0x36);
+function extractPayload(encPkg: Uint8Array, format: DocFormat): { size: number; ct: Uint8Array } {
+	if (encPkg.byteLength < 8) throw new CorruptedDocumentError("Truncated EncryptedPackage stream.", format);
+	const v = new DataView(encPkg.buffer, encPkg.byteOffset, encPkg.byteLength);
+	const size = v.getUint32(4, true) * 0x100000000 + v.getUint32(0, true);
+	const ct = encPkg.subarray(8);
+	if (size > ct.byteLength) throw new CorruptedDocumentError("EncryptedPackage size exceeds ciphertext length.", format);
+	return { size, ct };
 }
 
-async function decryptAgilePackage(
-	subtle: SubtleCrypto,
-	encryptionInfo: Uint8Array,
-	encryptedPackage: Uint8Array,
-	password: string,
-	format: OfficeFormatFamily | OfficeExtension
+async function decryptAgile(
+	subtle: SubtleCrypto, encInfo: Uint8Array, encPkg: Uint8Array, password: string, format: DocFormat
 ): Promise<Uint8Array> {
-	const { keyData, passwordEncryptor } = parseAgileEncryptionXml(encryptionInfo, format);
-	const pwHash = await deriveAgilePasswordHash(
-		subtle,
-		password,
-		passwordEncryptor.saltValue,
-		passwordEncryptor.spinCount,
-		passwordEncryptor.hashAlgorithm
-	);
+	const { keyData, pe } = parseAgileXml(encInfo, format);
+	const pwHash = await spinHash(subtle, pe.hashAlgorithm, password, pe.saltValue, pe.spinCount);
+	const derive = async (blk: Uint8Array): Promise<CryptoKey> =>
+		importAesKey(subtle, resizeBytes(await digestBytes(subtle, pe.hashAlgorithm, concatBytes(pwHash, blk)), pe.keyBits / 8, 0x36), format);
 
-	const verifierInputKeyBytes = await generateAgileKey(
-		subtle,
-		pwHash,
-		BLOCK_KEY_VERIFIER_HASH_INPUT,
-		passwordEncryptor.keyBits,
-		passwordEncryptor.hashAlgorithm
-	);
-	const verifierValueKeyBytes = await generateAgileKey(
-		subtle,
-		pwHash,
-		BLOCK_KEY_VERIFIER_HASH_VALUE,
-		passwordEncryptor.keyBits,
-		passwordEncryptor.hashAlgorithm
-	);
-	const encKeyKeyBytes = await generateAgileKey(
-		subtle,
-		pwHash,
-		BLOCK_KEY_ENCRYPTED_KEY_VALUE,
-		passwordEncryptor.keyBits,
-		passwordEncryptor.hashAlgorithm
-	);
+	const pIv = resizeBytes(pe.saltValue, pe.blockSize, 0x36);
+	const [kIn, kVal, kKey] = await Promise.all([derive(BLOCK_KEY_VERIFIER_IN), derive(BLOCK_KEY_VERIFIER_VAL), derive(BLOCK_KEY_ENC_KEY)]);
+	const [decIn, decVal] = await Promise.all([
+		aesDecryptNoPad(subtle, kIn, pIv, pe.encryptedVerifierHashInput, pe.cipherChaining),
+		aesDecryptNoPad(subtle, kVal, pIv, pe.encryptedVerifierHashValue, pe.cipherChaining),
+	]);
 
-	const pIv = resizeBytes(passwordEncryptor.saltValue, passwordEncryptor.blockSize, 0x36);
-
-	const verifierInputKey = await importAesKey(subtle, verifierInputKeyBytes, format);
-	const decryptedVerifierInput = await aesDecryptNoPad(
-		subtle,
-		verifierInputKey,
-		pIv,
-		passwordEncryptor.encryptedVerifierHashInput,
-		passwordEncryptor.cipherChaining
-	);
-
-	const verifierValueKey = await importAesKey(subtle, verifierValueKeyBytes, format);
-	const decryptedVerifierValue = await aesDecryptNoPad(
-		subtle,
-		verifierValueKey,
-		pIv,
-		passwordEncryptor.encryptedVerifierHashValue,
-		passwordEncryptor.cipherChaining
-	);
-
-	const expectedHash = decryptedVerifierValue.subarray(0, passwordEncryptor.hashSize);
-	const trimmedInput = decryptedVerifierInput.subarray(
-		0,
-		Math.min(passwordEncryptor.saltSize, decryptedVerifierInput.byteLength)
-	);
-	const computedHash = await digestBytes(subtle, passwordEncryptor.hashAlgorithm, trimmedInput);
-
-	let verified = constantTimeEquals(computedHash.subarray(0, expectedHash.byteLength), expectedHash);
-	if (!verified && trimmedInput.byteLength !== decryptedVerifierInput.byteLength) {
-		const fullHash = await digestBytes(
-			subtle,
-			passwordEncryptor.hashAlgorithm,
-			decryptedVerifierInput
-		);
-		verified = constantTimeEquals(fullHash.subarray(0, expectedHash.byteLength), expectedHash);
+	const expected = decVal.subarray(0, pe.hashSize);
+	const trimmed = decIn.subarray(0, Math.min(pe.saltSize, decIn.byteLength));
+	let ok = constTimeEq((await digestBytes(subtle, pe.hashAlgorithm, trimmed)).subarray(0, expected.byteLength), expected);
+	if (!ok && trimmed.byteLength !== decIn.byteLength) {
+		ok = constTimeEq((await digestBytes(subtle, pe.hashAlgorithm, decIn)).subarray(0, expected.byteLength), expected);
 	}
-	if (!verified) {
-		throw new PasswordRequiredError(format, "incorrect", "Incorrect password for Agile-encrypted OOXML document.");
+	if (!ok) throw new PasswordRequiredError(format, "incorrect", "Incorrect password for Agile-encrypted OOXML document.");
+
+	const decKey = await aesDecryptNoPad(subtle, kKey, pIv, pe.encryptedKeyValue, pe.cipherChaining);
+	const secretKey = await importAesKey(subtle, decKey.subarray(0, keyData.keyBits / 8), format);
+	const { size, ct } = extractPayload(encPkg, format);
+
+	const out = new Uint8Array(size);
+	const ivIn = new Uint8Array(keyData.saltValue.byteLength + 4);
+	ivIn.set(keyData.saltValue, 0);
+	const ivView = new DataView(ivIn.buffer);
+	for (let off = 0, seg = 0, w = 0; off < ct.byteLength && w < size; off += AGILE_SEGMENT, seg++) {
+		const rem = size - w;
+		const segLen = rem < AGILE_SEGMENT ? Math.ceil(rem / keyData.blockSize) * keyData.blockSize : AGILE_SEGMENT;
+		ivView.setUint32(keyData.saltValue.byteLength, seg, true);
+		const segIv = resizeBytes(await digestBytes(subtle, keyData.hashAlgorithm, ivIn), keyData.blockSize, 0x36);
+		const plain = await aesDecryptNoPad(subtle, secretKey, segIv, ct.subarray(off, Math.min(off + segLen, ct.byteLength)), keyData.cipherChaining);
+		const n = Math.min(plain.byteLength, rem);
+		out.set(plain.subarray(0, n), w);
+		w += n;
 	}
-
-	const encKeyKey = await importAesKey(subtle, encKeyKeyBytes, format);
-	const decryptedSecretKey = await aesDecryptNoPad(
-		subtle,
-		encKeyKey,
-		pIv,
-		passwordEncryptor.encryptedKeyValue,
-		passwordEncryptor.cipherChaining
-	);
-	const secretKeyBytes = decryptedSecretKey.subarray(0, keyData.keyBits / 8);
-	const secretKey = await importAesKey(subtle, secretKeyBytes, format);
-
-	if (encryptedPackage.byteLength < 8) {
-		throw new CorruptedDocumentError("Truncated EncryptedPackage stream.", format);
-	}
-
-	const unencryptedSize = readUint64LeAsSafeNumber(encryptedPackage, 0);
-	const cipherPayload = encryptedPackage.subarray(8);
-	if (unencryptedSize > cipherPayload.byteLength) {
-		throw new CorruptedDocumentError(
-			"EncryptedPackage unencrypted size exceeds ciphertext length.",
-			format
-		);
-	}
-
-	const output = new Uint8Array(unencryptedSize);
-	const segIvInput = new Uint8Array(keyData.saltValue.byteLength + 4);
-	segIvInput.set(keyData.saltValue, 0);
-	const segIvView = new DataView(segIvInput.buffer);
-
-	let segmentIndex = 0;
-	let written = 0;
-	for (let offset = 0; offset < cipherPayload.byteLength && written < unencryptedSize; offset += AGILE_SEGMENT_SIZE) {
-		const remainingPlain = unencryptedSize - written;
-		const maxSegmentCipher =
-			remainingPlain < AGILE_SEGMENT_SIZE
-				? Math.ceil(remainingPlain / keyData.blockSize) * keyData.blockSize
-				: AGILE_SEGMENT_SIZE;
-		const segmentEnd = Math.min(offset + maxSegmentCipher, cipherPayload.byteLength);
-		const segment = cipherPayload.subarray(offset, segmentEnd);
-		segIvView.setUint32(keyData.saltValue.byteLength, segmentIndex, true);
-		const segIvHash = await digestBytes(subtle, keyData.hashAlgorithm, segIvInput);
-		const segIv = resizeBytes(segIvHash, keyData.blockSize, 0x36);
-
-		const plainSegment = await aesDecryptNoPad(
-			subtle,
-			secretKey,
-			segIv,
-			segment,
-			keyData.cipherChaining
-		);
-		const copyLen = Math.min(plainSegment.byteLength, remainingPlain);
-		output.set(plainSegment.subarray(0, copyLen), written);
-		written += copyLen;
-		segmentIndex++;
-	}
-
-	return output;
+	return out;
 }
 
-async function deriveStandardAesKey(
-	subtle: SubtleCrypto,
-	password: string,
-	salt: Uint8Array,
-	keyBits: number
+async function decryptStandard(
+	subtle: SubtleCrypto, encInfo: Uint8Array, encPkg: Uint8Array, password: string, format: DocFormat
 ): Promise<Uint8Array> {
-	const pwBytes = encodeUtf16Le(password);
-	let hash = await digestBytes(subtle, "SHA-1", concatBytes(salt, pwBytes));
-
-	const iterBuf = new Uint8Array(4 + hash.byteLength);
-	const iterView = new DataView(iterBuf.buffer);
-	for (let i = 0; i < STANDARD_SPIN_COUNT; i++) {
-		iterView.setUint32(0, i, true);
-		iterBuf.set(hash, 4);
-		hash = await digestBytes(subtle, "SHA-1", iterBuf);
+	const d = parseStandardInfo(encInfo, format);
+	const hFinal = await digestBytes(subtle, "SHA-1", concatBytes(await spinHash(subtle, "SHA-1", password, d.salt, STD_SPIN), new Uint8Array(4)));
+	const xorPad = (fill: number): Uint8Array => {
+		const buf = new Uint8Array(64).fill(fill);
+		for (let i = 0; i < hFinal.byteLength; i++) buf[i] = (buf[i] ?? 0) ^ (hFinal[i] ?? 0);
+		return buf;
+	};
+	const [x1, x2] = await Promise.all([digestBytes(subtle, "SHA-1", xorPad(0x36)), digestBytes(subtle, "SHA-1", xorPad(0x5c))]);
+	const aesKey = await importAesKey(subtle, concatBytes(x1, x2).subarray(0, d.keyBits / 8), format);
+	const [decV, decH] = await Promise.all([
+		aesEcbDecryptNoPad(subtle, aesKey, d.encryptedVerifier),
+		aesEcbDecryptNoPad(subtle, aesKey, d.encryptedVerifierHash),
+	]);
+	const computed = await digestBytes(subtle, "SHA-1", decV);
+	const hLen = Math.min(d.verifierHashSize, decH.byteLength);
+	if (!constTimeEq(computed.subarray(0, hLen), decH.subarray(0, hLen))) {
+		throw new PasswordRequiredError(format, "incorrect", "Incorrect password for Standard-encrypted OOXML document.");
 	}
-
-	const hFinal = await digestBytes(subtle, "SHA-1", concatBytes(hash, uint32LeBytes(0)));
-
-	// MS-OFFCRYPTO 2.3.4.7 CryptDeriveKey
-	const buf1 = new Uint8Array(64);
-	buf1.fill(0x36);
-	for (let i = 0; i < hFinal.byteLength; i++) {
-		buf1[i] = (buf1[i] ?? 0) ^ (hFinal[i] ?? 0);
-	}
-	const x1 = await digestBytes(subtle, "SHA-1", buf1);
-
-	const buf2 = new Uint8Array(64);
-	buf2.fill(0x5c);
-	for (let i = 0; i < hFinal.byteLength; i++) {
-		buf2[i] = (buf2[i] ?? 0) ^ (hFinal[i] ?? 0);
-	}
-	const x2 = await digestBytes(subtle, "SHA-1", buf2);
-
-	const x3 = concatBytes(x1, x2);
-	return x3.subarray(0, keyBits / 8);
+	const { size, ct } = extractPayload(encPkg, format);
+	const aligned = Math.ceil(size / AES_BLOCK) * AES_BLOCK;
+	return (await aesEcbDecryptNoPad(subtle, aesKey, ct.subarray(0, Math.min(ct.byteLength, aligned)))).subarray(0, size);
 }
 
-async function decryptStandardPackage(
-	subtle: SubtleCrypto,
-	encryptionInfo: Uint8Array,
-	encryptedPackage: Uint8Array,
-	password: string,
-	format: OfficeFormatFamily | OfficeExtension
-): Promise<Uint8Array> {
-	const descriptor = parseStandardEncryptionInfo(encryptionInfo, format);
-	const keyBytes = await deriveStandardAesKey(
-		subtle,
-		password,
-		descriptor.salt,
-		descriptor.keyBits
-	);
-	const aesKey = await importAesKey(subtle, keyBytes, format);
-
-	const decryptedVerifier = await aesEcbDecryptNoPad(
-		subtle,
-		aesKey,
-		descriptor.encryptedVerifier
-	);
-	const decryptedVerifierHash = await aesEcbDecryptNoPad(
-		subtle,
-		aesKey,
-		descriptor.encryptedVerifierHash
-	);
-
-	const computedHash = await digestBytes(subtle, "SHA-1", decryptedVerifier);
-	const expectedHashLen = Math.min(descriptor.verifierHashSize, decryptedVerifierHash.byteLength);
-	if (
-		!constantTimeEquals(
-			computedHash.subarray(0, expectedHashLen),
-			decryptedVerifierHash.subarray(0, expectedHashLen)
-		)
-	) {
-		throw new PasswordRequiredError(
-			format,
-			"incorrect",
-			"Incorrect password for Standard-encrypted OOXML document."
-		);
-	}
-
-	if (encryptedPackage.byteLength < 8) {
-		throw new CorruptedDocumentError("Truncated EncryptedPackage stream.", format);
-	}
-	const unencryptedSize = readUint64LeAsSafeNumber(encryptedPackage, 0);
-	const cipherPayload = encryptedPackage.subarray(8);
-	if (unencryptedSize > cipherPayload.byteLength) {
-		throw new CorruptedDocumentError(
-			"EncryptedPackage unencrypted size exceeds ciphertext length.",
-			format
-		);
-	}
-
-	const alignedCipherLen = Math.ceil(unencryptedSize / AES_BLOCK_SIZE) * AES_BLOCK_SIZE;
-	const cipherSlice = cipherPayload.subarray(
-		0,
-		Math.min(cipherPayload.byteLength, alignedCipherLen)
-	);
-	const decrypted = await aesEcbDecryptNoPad(subtle, aesKey, cipherSlice);
-	return decrypted.subarray(0, unencryptedSize);
-}
-
-/**
- * Decrypts a password-protected ECMA-376 OOXML Agile or Standard encrypted package
- * using browser-native Web Crypto APIs (`crypto.subtle`).
- */
-export async function decryptOoxmlPackage(
-	bytes: Uint8Array,
-	password: string,
-	format: OfficeFormatFamily | OfficeExtension = "docx"
-): Promise<Uint8Array> {
+/** Decrypts a password-protected ECMA-376 OOXML Agile or Standard package via Web Crypto. */
+export async function decryptOoxmlPackage(bytes: Uint8Array, password: string, format: DocFormat = "docx"): Promise<Uint8Array> {
 	if (!isCfbContainer(bytes)) {
-		if (isZipContainer(bytes)) {
-			return bytes;
-		}
-		throw new CorruptedDocumentError(
-			"Document is neither an encrypted CFB container nor a valid OOXML ZIP archive.",
-			format
-		);
+		if (isZipContainer(bytes)) return bytes;
+		throw new CorruptedDocumentError("Document is neither an encrypted CFB container nor a valid OOXML ZIP archive.", format);
 	}
-
-	let container: CFB.CFB$Container;
-	try {
-		container = CFB.read(bytes, { type: "array" });
-	} catch (error) {
-		throw new CorruptedDocumentError("Failed to parse CFB container.", format, error);
+	const container = readCfb(bytes);
+	if (!container) throw new CorruptedDocumentError("Failed to parse CFB container.", format);
+	const { info: encInfo, pkg: encPkg } = getEncStreams(container);
+	if (!encInfo || !encPkg) {
+		const legacy = inspectLegacy(container);
+		if (legacy?.isEncrypted) failUnsupported(format, legacy.detail ?? "Unsupported legacy binary encryption.");
+		throw new CorruptedDocumentError("CFB container missing EncryptionInfo/EncryptedPackage streams.", format);
 	}
-
-	const encryptionInfo = findCfbStream(container, "/EncryptionInfo");
-	const encryptedPackage = findCfbStream(container, "/EncryptedPackage");
-
-	if (!encryptionInfo || !encryptedPackage) {
-		const detection = detectOfficeEncryption(bytes);
-		if (detection.isEncrypted) {
-			throw new PasswordRequiredError(
-				format,
-				"unsupported-encryption",
-				detection.detail ?? "Unsupported legacy binary encryption."
-			);
-		}
-		throw new CorruptedDocumentError(
-			"CFB container does not contain EncryptionInfo and EncryptedPackage streams.",
-			format
-		);
-	}
-
-	if (encryptionInfo.byteLength < 8) {
-		throw new CorruptedDocumentError("Truncated EncryptionInfo stream.", format);
-	}
-
-	const view = new DataView(
-		encryptionInfo.buffer,
-		encryptionInfo.byteOffset,
-		encryptionInfo.byteLength
-	);
-	const versionMajor = view.getUint16(0, true);
-	const versionMinor = view.getUint16(2, true);
-	const subtle = getSubtleCrypto(format);
-
-	if (versionMajor === 4 && versionMinor === 4) {
-		return decryptAgilePackage(subtle, encryptionInfo, encryptedPackage, password, format);
-	}
-
-	if (
-		(versionMajor === 2 || versionMajor === 3 || versionMajor === 4) &&
-		versionMinor === 2
-	) {
-		return decryptStandardPackage(subtle, encryptionInfo, encryptedPackage, password, format);
-	}
-
-	throw new PasswordRequiredError(
-		format,
-		"unsupported-encryption",
-		`Unsupported OOXML encryption version ${versionMajor}.${versionMinor}.`
-	);
+	if (encInfo.byteLength < 8) throw new CorruptedDocumentError("Truncated EncryptionInfo stream.", format);
+	const subtle = typeof crypto !== "undefined" ? crypto.subtle : undefined;
+	if (!subtle) failUnsupported(format, "Web Crypto SubtleCrypto API is unavailable.");
+	const v = new DataView(encInfo.buffer, encInfo.byteOffset, encInfo.byteLength);
+	const [major, minor] = [v.getUint16(0, true), v.getUint16(2, true)];
+	if (major === 4 && minor === 4) return decryptAgile(subtle!, encInfo, encPkg, password, format);
+	if ((major === 2 || major === 3 || major === 4) && minor === 2) return decryptStandard(subtle!, encInfo, encPkg, password, format);
+	return failUnsupported(format, `Unsupported OOXML encryption version ${major}.${minor}.`);
 }

@@ -1,12 +1,9 @@
-import type {
-	IndexedDocumentRecord,
-	SearchIndexHit,
-} from "../contracts/types";
+import type { IndexedDocumentRecord, SearchIndexHit } from "../contracts/types";
 
 const DB_NAME_PREFIX = "ne-office-viewer";
 const DB_VERSION = 1;
-const STORE_PARSED_CACHE = "parsed_cache";
-const STORE_SEARCH_INDEX = "search_index";
+const STORE_PARSED = "parsed_cache";
+const STORE_SEARCH = "search_index";
 
 export const DEFAULT_MAX_CACHE_ENTRIES = 100;
 export const DEFAULT_MAX_CACHE_BYTES = 50 * 1024 * 1024;
@@ -21,141 +18,62 @@ export interface ParsedCacheEntry<T = unknown> {
 	accessedAt: number;
 	payload: T;
 }
+export interface CacheStats { count: number; totalBytes: number }
+export interface NeOfficeCacheStoreOptions { vaultId?: string; maxEntries?: number; maxTotalBytes?: number; forceMemory?: boolean }
 
-export interface CacheStats {
-	count: number;
-	totalBytes: number;
-}
-
-export interface NeOfficeCacheStoreOptions {
-	vaultId?: string;
-	maxEntries?: number;
-	maxTotalBytes?: number;
-	forceMemory?: boolean;
-}
-
-export function buildParsedCacheKey(path: string, mtime: number, size: number): string {
-	return `${path}::${mtime}::${size}`;
-}
+export const buildParsedCacheKey = (path: string, mtime: number, size: number): string => `${path}::${mtime}::${size}`;
 
 function estimatePayloadBytes(payload: unknown): number {
-	if (payload instanceof ArrayBuffer) {
-		return payload.byteLength;
-	}
-	if (ArrayBuffer.isView(payload)) {
-		return payload.byteLength;
-	}
-	if (typeof payload === "string") {
-		return payload.length * 2;
-	}
-	try {
-		const serialized = JSON.stringify(payload);
-		return serialized ? serialized.length * 2 : 64;
-	} catch {
-		return 1024;
-	}
-}
-
-function tokenizeQuery(query: string): string[] {
-	const cleaned = query.trim().toLowerCase();
-	if (!cleaned) {
-		return [];
-	}
-	const parts = cleaned.split(/\s+/).filter((token) => token.length > 0);
-	return Array.from(new Set(parts));
+	if (payload instanceof ArrayBuffer || ArrayBuffer.isView(payload)) return payload.byteLength;
+	if (typeof payload === "string") return payload.length * 2;
+	try { return (JSON.stringify(payload)?.length ?? 32) * 2; } catch { return 1024; }
 }
 
 function countOccurrences(haystack: string, needle: string): number {
-	if (!needle) {
-		return 0;
-	}
+	if (!needle) return 0;
 	let count = 0;
-	let pos = 0;
-	while (true) {
-		const found = haystack.indexOf(needle, pos);
-		if (found < 0) {
-			break;
-		}
-		count += 1;
-		pos = found + needle.length;
-	}
+	for (let pos = haystack.indexOf(needle); pos >= 0; pos = haystack.indexOf(needle, pos + needle.length)) count += 1;
 	return count;
 }
 
-function buildSnippet(text: string, terms: string[], maxLength = 150): string {
+function buildSearchSnippet(text: string, terms: string[], maxLen = 150): string {
 	const collapsed = text.replace(/\s+/g, " ").trim();
-	if (!collapsed) {
-		return "";
-	}
+	if (!collapsed) return "";
 	const lower = collapsed.toLowerCase();
-	let firstIndex = -1;
-	for (const term of terms) {
-		const idx = lower.indexOf(term);
-		if (idx >= 0 && (firstIndex < 0 || idx < firstIndex)) {
-			firstIndex = idx;
-		}
+	let first = -1;
+	for (const t of terms) {
+		const idx = lower.indexOf(t);
+		if (idx >= 0 && (first < 0 || idx < first)) first = idx;
 	}
-	if (firstIndex < 0 || collapsed.length <= maxLength) {
-		return collapsed.length <= maxLength
-			? collapsed
-			: `${collapsed.slice(0, maxLength - 1)}…`;
-	}
-	const contextBefore = Math.floor(maxLength * 0.35);
-	const start = Math.max(0, firstIndex - contextBefore);
-	const end = Math.min(collapsed.length, start + maxLength);
-	const prefix = start > 0 ? "…" : "";
-	const suffix = end < collapsed.length ? "…" : "";
-	return `${prefix}${collapsed.slice(start, end).trim()}${suffix}`;
+	if (first < 0 || collapsed.length <= maxLen) return collapsed.length <= maxLen ? collapsed : `${collapsed.slice(0, maxLen - 1)}…`;
+	const start = Math.max(0, first - Math.floor(maxLen * 0.35));
+	const end = Math.min(collapsed.length, start + maxLen);
+	return `${start > 0 ? "…" : ""}${collapsed.slice(start, end).trim()}${end < collapsed.length ? "…" : ""}`;
 }
 
-function getAvailableIndexedDB(): IDBFactory | null {
-	try {
-		if (typeof window !== "undefined" && window.indexedDB) {
-			return window.indexedDB;
-		}
-	} catch {
-		return null;
-	}
-	return null;
-}
+const idbReq = <T>(req: IDBRequest<T>): Promise<T> =>
+	new Promise((res, rej) => { req.onsuccess = () => res(req.result); req.onerror = () => rej(req.error ?? new Error("IndexedDB request failed.")); });
 
-function idbRequestToPromise<T>(request: IDBRequest<T>): Promise<T> {
-	return new Promise<T>((resolve, reject) => {
-		request.onsuccess = () => resolve(request.result);
-		request.onerror = () => reject(request.error ?? new Error("IndexedDB request failed."));
+const idbTxDone = (tx: IDBTransaction): Promise<void> =>
+	new Promise((res, rej) => {
+		tx.oncomplete = () => res();
+		tx.onerror = () => rej(tx.error ?? new Error("IndexedDB transaction failed."));
+		tx.onabort = () => rej(tx.error ?? new Error("IndexedDB transaction aborted."));
 	});
-}
 
-function idbTransactionComplete(tx: IDBTransaction): Promise<void> {
-	return new Promise<void>((resolve, reject) => {
-		tx.oncomplete = () => resolve();
-		tx.onerror = () => reject(tx.error ?? new Error("IndexedDB transaction failed."));
-		tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction aborted."));
-	});
-}
-
-/**
- * Vault-scoped IndexedDB cache and search index store.
- * Falls back transparently to in-memory Maps when IndexedDB is unavailable (e.g. JSDOM tests).
- * Never writes cache files into the user's Obsidian vault.
- */
 export class NeOfficeCacheStore {
 	readonly dbName: string;
 	private readonly maxEntries: number;
 	private readonly maxTotalBytes: number;
 	private readonly forceMemory: boolean;
-
 	private dbPromise: Promise<IDBDatabase | null> | null = null;
 	private dbInstance: IDBDatabase | null = null;
-
 	private readonly memoryParsed = new Map<string, ParsedCacheEntry>();
 	private readonly memorySearch = new Map<string, IndexedDocumentRecord>();
-	private clockSequence = 0;
+	private clockSeq = 0;
 
 	constructor(options: NeOfficeCacheStoreOptions = {}) {
-		const rawVaultId = (options.vaultId ?? "default").trim() || "default";
-		const safeVaultId = rawVaultId.replace(/[^a-zA-Z0-9._-]/g, "_");
-		this.dbName = `${DB_NAME_PREFIX}:${safeVaultId}`;
+		this.dbName = `${DB_NAME_PREFIX}:${((options.vaultId ?? "default").trim() || "default").replace(/[^a-zA-Z0-9._-]/g, "_")}`;
 		this.maxEntries = Math.max(1, options.maxEntries ?? DEFAULT_MAX_CACHE_ENTRIES);
 		this.maxTotalBytes = Math.max(1024, options.maxTotalBytes ?? DEFAULT_MAX_CACHE_BYTES);
 		this.forceMemory = options.forceMemory ?? false;
@@ -163,60 +81,59 @@ export class NeOfficeCacheStore {
 
 	private nextTimestamp(): number {
 		const now = Date.now();
-		this.clockSequence = now > this.clockSequence ? now : this.clockSequence + 1;
-		return this.clockSequence;
+		return (this.clockSeq = now > this.clockSeq ? now : this.clockSeq + 1);
 	}
 
 	private async openDatabase(): Promise<IDBDatabase | null> {
-		if (this.forceMemory) {
-			return null;
-		}
-		if (this.dbInstance) {
-			return this.dbInstance;
-		}
-		if (this.dbPromise) {
-			return this.dbPromise;
-		}
-
-		const idb = getAvailableIndexedDB();
-		if (!idb) {
-			return null;
-		}
+		if (this.forceMemory) return null;
+		if (this.dbInstance) return this.dbInstance;
+		if (this.dbPromise) return this.dbPromise;
+		let idb: IDBFactory | null = null;
+		try { idb = typeof window !== "undefined" && window.indexedDB ? window.indexedDB : null; } catch { return null; }
+		if (!idb) return null;
 
 		this.dbPromise = new Promise<IDBDatabase | null>((resolve) => {
 			try {
-				const request = idb.open(this.dbName, DB_VERSION);
-				request.onupgradeneeded = () => {
-					const db = request.result;
-					if (!db.objectStoreNames.contains(STORE_PARSED_CACHE)) {
-						const parsedStore = db.createObjectStore(STORE_PARSED_CACHE, { keyPath: "key" });
-						parsedStore.createIndex("by_accessedAt", "accessedAt", { unique: false });
-						parsedStore.createIndex("by_path", "path", { unique: false });
+				const req = idb.open(this.dbName, DB_VERSION);
+				req.onupgradeneeded = () => {
+					const db = req.result;
+					if (!db.objectStoreNames.contains(STORE_PARSED)) {
+						const store = db.createObjectStore(STORE_PARSED, { keyPath: "key" });
+						store.createIndex("by_accessedAt", "accessedAt", { unique: false });
+						store.createIndex("by_path", "path", { unique: false });
 					}
-					if (!db.objectStoreNames.contains(STORE_SEARCH_INDEX)) {
-						db.createObjectStore(STORE_SEARCH_INDEX, { keyPath: "path" });
-					}
+					if (!db.objectStoreNames.contains(STORE_SEARCH)) db.createObjectStore(STORE_SEARCH, { keyPath: "path" });
 				};
-				request.onsuccess = () => {
-					this.dbInstance = request.result;
-					this.dbInstance.onversionchange = () => {
-						this.dbInstance?.close();
-						this.dbInstance = null;
-						this.dbPromise = null;
-					};
+				req.onsuccess = () => {
+					this.dbInstance = req.result;
+					this.dbInstance.onversionchange = () => { this.dbInstance?.close(); this.dbInstance = this.dbPromise = null; };
 					resolve(this.dbInstance);
 				};
-				request.onerror = () => {
-					this.dbPromise = null;
-					resolve(null);
-				};
-			} catch {
-				this.dbPromise = null;
-				resolve(null);
-			}
+				req.onerror = () => { this.dbPromise = null; resolve(null); };
+			} catch { this.dbPromise = null; resolve(null); }
 		});
-
 		return this.dbPromise;
+	}
+
+	private async runTx<T>(db: IDBDatabase, storeName: string, mode: IDBTransactionMode, fn: (store: IDBObjectStore) => Promise<T> | T): Promise<T> {
+		const tx = db.transaction(storeName, mode);
+		const result = await fn(tx.objectStore(storeName));
+		await idbTxDone(tx);
+		return result;
+	}
+
+	private computeEvictionKeys(entries: ParsedCacheEntry[]): string[] {
+		let totalBytes = entries.reduce((sum, e) => sum + e.byteLength, 0);
+		if (entries.length <= this.maxEntries && totalBytes <= this.maxTotalBytes) return [];
+		const victims: string[] = [];
+		let remaining = entries.length;
+		for (const item of [...entries].sort((a, b) => a.accessedAt - b.accessedAt)) {
+			if ((remaining <= this.maxEntries && totalBytes <= this.maxTotalBytes) || remaining <= 1) break;
+			victims.push(item.key);
+			remaining -= 1;
+			totalBytes -= item.byteLength;
+		}
+		return victims;
 	}
 
 	async getParsed<T>(path: string, mtime: number, size: number): Promise<T | null> {
@@ -224,366 +141,124 @@ export class NeOfficeCacheStore {
 		const db = await this.openDatabase();
 		if (!db) {
 			const entry = this.memoryParsed.get(key);
-			if (!entry) {
-				return null;
-			}
+			if (!entry) return null;
 			entry.accessedAt = this.nextTimestamp();
 			return entry.payload as T;
 		}
-
-		const tx = db.transaction(STORE_PARSED_CACHE, "readwrite");
-		const store = tx.objectStore(STORE_PARSED_CACHE);
-		const entry = (await idbRequestToPromise(store.get(key))) as ParsedCacheEntry<T> | undefined;
-		if (!entry) {
-			await idbTransactionComplete(tx);
-			return null;
-		}
-		const updated: ParsedCacheEntry<T> = {
-			...entry,
-			accessedAt: this.nextTimestamp(),
-		};
-		store.put(updated);
-		await idbTransactionComplete(tx);
-		return entry.payload;
+		return this.runTx(db, STORE_PARSED, "readwrite", async (store) => {
+			const entry = (await idbReq(store.get(key))) as ParsedCacheEntry<T> | undefined;
+			if (!entry) return null;
+			store.put({ ...entry, accessedAt: this.nextTimestamp() });
+			return entry.payload;
+		});
 	}
 
-	async setParsed<T>(
-		path: string,
-		mtime: number,
-		size: number,
-		payload: T,
-		byteLength?: number
-	): Promise<void> {
+	async setParsed<T>(path: string, mtime: number, size: number, payload: T, byteLength?: number): Promise<void> {
 		const key = buildParsedCacheKey(path, mtime, size);
-		const timestamp = this.nextTimestamp();
-		const entry: ParsedCacheEntry<T> = {
-			key,
-			path,
-			mtime,
-			size,
-			byteLength: Math.max(1, byteLength ?? estimatePayloadBytes(payload)),
-			createdAt: timestamp,
-			accessedAt: timestamp,
-			payload,
-		};
-
+		const ts = this.nextTimestamp();
+		const entry: ParsedCacheEntry<T> = { key, path, mtime, size, byteLength: Math.max(1, byteLength ?? estimatePayloadBytes(payload)), createdAt: ts, accessedAt: ts, payload };
 		const db = await this.openDatabase();
 		if (!db) {
 			this.memoryParsed.set(key, entry);
-			this.evictMemoryLru();
+			for (const v of this.computeEvictionKeys(Array.from(this.memoryParsed.values()))) this.memoryParsed.delete(v);
 			return;
 		}
-
-		const tx = db.transaction(STORE_PARSED_CACHE, "readwrite");
-		const store = tx.objectStore(STORE_PARSED_CACHE);
-		store.put(entry);
-
-		const allEntries = (await idbRequestToPromise(store.getAll())) as ParsedCacheEntry[];
-		const keysToDelete = this.computeEvictionKeys(allEntries);
-		for (const victimKey of keysToDelete) {
-			store.delete(victimKey);
-		}
-		await idbTransactionComplete(tx);
-	}
-
-	private computeEvictionKeys(entries: ParsedCacheEntry[]): string[] {
-		let totalBytes = 0;
-		for (const item of entries) {
-			totalBytes += item.byteLength;
-		}
-		if (entries.length <= this.maxEntries && totalBytes <= this.maxTotalBytes) {
-			return [];
-		}
-
-		const sortedOldestFirst = [...entries].sort((a, b) => a.accessedAt - b.accessedAt);
-		const victims: string[] = [];
-		let remainingCount = entries.length;
-		let remainingBytes = totalBytes;
-
-		for (const item of sortedOldestFirst) {
-			if (remainingCount <= this.maxEntries && remainingBytes <= this.maxTotalBytes) {
-				break;
-			}
-			// Never evict the single newest item if it alone exceeds maxTotalBytes.
-			if (remainingCount <= 1) {
-				break;
-			}
-			victims.push(item.key);
-			remainingCount -= 1;
-			remainingBytes -= item.byteLength;
-		}
-		return victims;
-	}
-
-	private evictMemoryLru(): void {
-		const victims = this.computeEvictionKeys(Array.from(this.memoryParsed.values()));
-		for (const key of victims) {
-			this.memoryParsed.delete(key);
-		}
+		await this.runTx(db, STORE_PARSED, "readwrite", async (store) => {
+			store.put(entry);
+			for (const v of this.computeEvictionKeys((await idbReq(store.getAll())) as ParsedCacheEntry[])) store.delete(v);
+		});
 	}
 
 	async deleteParsedByPath(path: string): Promise<void> {
 		const db = await this.openDatabase();
-		if (!db) {
-			for (const [key, entry] of this.memoryParsed.entries()) {
-				if (entry.path === path) {
-					this.memoryParsed.delete(key);
-				}
-			}
-			return;
-		}
-
-		const tx = db.transaction(STORE_PARSED_CACHE, "readwrite");
-		const store = tx.objectStore(STORE_PARSED_CACHE);
-		const index = store.index("by_path");
-		const keys = await idbRequestToPromise<IDBValidKey[]>(index.getAllKeys(path));
-		for (const key of keys) {
-			store.delete(key);
-		}
-		await idbTransactionComplete(tx);
+		if (!db) { for (const [k, e] of this.memoryParsed) if (e.path === path) this.memoryParsed.delete(k); return; }
+		await this.runTx(db, STORE_PARSED, "readwrite", async (store) => {
+			for (const k of await idbReq<IDBValidKey[]>(store.index("by_path").getAllKeys(path))) store.delete(k);
+		});
 	}
 
 	async getParsedStats(): Promise<CacheStats> {
 		const db = await this.openDatabase();
-		if (!db) {
-			let totalBytes = 0;
-			for (const entry of this.memoryParsed.values()) {
-				totalBytes += entry.byteLength;
-			}
-			return { count: this.memoryParsed.size, totalBytes };
-		}
-
-		const tx = db.transaction(STORE_PARSED_CACHE, "readonly");
-		const store = tx.objectStore(STORE_PARSED_CACHE);
-		const entries = (await idbRequestToPromise(store.getAll())) as ParsedCacheEntry[];
-		await idbTransactionComplete(tx);
-
-		let totalBytes = 0;
-		for (const entry of entries) {
-			totalBytes += entry.byteLength;
-		}
-		return { count: entries.length, totalBytes };
+		const entries = db ? await this.runTx(db, STORE_PARSED, "readonly", (s) => idbReq(s.getAll()) as Promise<ParsedCacheEntry[]>) : Array.from(this.memoryParsed.values());
+		return { count: entries.length, totalBytes: entries.reduce((sum, e) => sum + e.byteLength, 0) };
 	}
 
 	async clearParsed(): Promise<void> {
 		this.memoryParsed.clear();
 		const db = await this.openDatabase();
-		if (!db) {
-			return;
-		}
-		const tx = db.transaction(STORE_PARSED_CACHE, "readwrite");
-		tx.objectStore(STORE_PARSED_CACHE).clear();
-		await idbTransactionComplete(tx);
+		if (db) await this.runTx(db, STORE_PARSED, "readwrite", (s) => { s.clear(); });
 	}
-
 	async putIndexRecord(record: IndexedDocumentRecord): Promise<void> {
 		const db = await this.openDatabase();
-		if (!db) {
-			this.memorySearch.set(record.path, record);
-			return;
-		}
-		const tx = db.transaction(STORE_SEARCH_INDEX, "readwrite");
-		tx.objectStore(STORE_SEARCH_INDEX).put(record);
-		await idbTransactionComplete(tx);
+		if (!db) { this.memorySearch.set(record.path, record); return; }
+		await this.runTx(db, STORE_SEARCH, "readwrite", (s) => { s.put(record); });
 	}
-
 	async getIndexRecord(path: string): Promise<IndexedDocumentRecord | null> {
 		const db = await this.openDatabase();
-		if (!db) {
-			return this.memorySearch.get(path) ?? null;
-		}
-		const tx = db.transaction(STORE_SEARCH_INDEX, "readonly");
-		const result = (await idbRequestToPromise(
-			tx.objectStore(STORE_SEARCH_INDEX).get(path)
-		)) as IndexedDocumentRecord | undefined;
-		await idbTransactionComplete(tx);
-		return result ?? null;
+		if (!db) return this.memorySearch.get(path) ?? null;
+		return (await this.runTx(db, STORE_SEARCH, "readonly", (s) => idbReq(s.get(path)) as Promise<IndexedDocumentRecord | undefined>)) ?? null;
 	}
-
 	async deleteIndexRecord(path: string): Promise<void> {
 		const db = await this.openDatabase();
-		if (!db) {
-			this.memorySearch.delete(path);
-			return;
-		}
-		const tx = db.transaction(STORE_SEARCH_INDEX, "readwrite");
-		tx.objectStore(STORE_SEARCH_INDEX).delete(path);
-		await idbTransactionComplete(tx);
+		if (!db) { this.memorySearch.delete(path); return; }
+		await this.runTx(db, STORE_SEARCH, "readwrite", (s) => { s.delete(path); });
 	}
-
 	async listIndexRecords(): Promise<IndexedDocumentRecord[]> {
 		const db = await this.openDatabase();
-		if (!db) {
-			return Array.from(this.memorySearch.values());
-		}
-		const tx = db.transaction(STORE_SEARCH_INDEX, "readonly");
-		const records = (await idbRequestToPromise(
-			tx.objectStore(STORE_SEARCH_INDEX).getAll()
-		)) as IndexedDocumentRecord[];
-		await idbTransactionComplete(tx);
-		return records;
+		return db ? this.runTx(db, STORE_SEARCH, "readonly", (s) => idbReq(s.getAll()) as Promise<IndexedDocumentRecord[]>) : Array.from(this.memorySearch.values());
 	}
-
 	async clearSearchIndex(): Promise<void> {
 		this.memorySearch.clear();
 		const db = await this.openDatabase();
-		if (!db) {
-			return;
-		}
-		const tx = db.transaction(STORE_SEARCH_INDEX, "readwrite");
-		tx.objectStore(STORE_SEARCH_INDEX).clear();
-		await idbTransactionComplete(tx);
+		if (db) await this.runTx(db, STORE_SEARCH, "readwrite", (s) => { s.clear(); });
 	}
+	async clearAll(): Promise<void> { await this.clearParsed(); await this.clearSearchIndex(); }
 
-	async clearAll(): Promise<void> {
-		await this.clearParsed();
-		await this.clearSearchIndex();
-	}
-
-	/**
-	 * Performs fast tokenized substring + BM25-lite search across all indexed document sections.
-	 * Works seamlessly with both whitespace-delimited languages (English) and agglutinative scripts (Korean).
-	 */
 	async querySearchIndex(query: string, limit = 50): Promise<SearchIndexHit[]> {
-		const terms = tokenizeQuery(query);
-		if (terms.length === 0 || limit <= 0) {
-			return [];
-		}
-
+		const terms = Array.from(new Set(query.trim().toLowerCase().split(/\s+/).filter(Boolean)));
+		if (terms.length === 0 || limit <= 0) return [];
 		const records = await this.listIndexRecords();
-		if (records.length === 0) {
-			return [];
-		}
+		if (records.length === 0) return [];
 
-		interface FlatSection {
-			record: IndexedDocumentRecord;
-			locationLabel: string;
-			subpath: string;
-			text: string;
-			lowerText: string;
-			lowerTitle: string;
-			length: number;
-		}
-
-		const flatSections: FlatSection[] = [];
-		let totalLength = 0;
-
+		const flat: Array<{ record: IndexedDocumentRecord; locationLabel: string; subpath: string; text: string; lowerText: string; lowerTitle: string; length: number }> = [];
+		let totalLen = 0;
 		for (const record of records) {
 			const lowerTitle = record.title.toLowerCase();
-			if (record.sections.length === 0) {
-				flatSections.push({
-					record,
-					locationLabel: record.title,
-					subpath: "",
-					text: record.title,
-					lowerText: lowerTitle,
-					lowerTitle,
-					length: Math.max(1, lowerTitle.length),
-				});
-				totalLength += Math.max(1, lowerTitle.length);
-				continue;
-			}
-			for (const section of record.sections) {
-				const lowerText = section.text.toLowerCase();
+			for (const sec of record.sections.length > 0 ? record.sections : [{ locationLabel: record.title, subpath: "", text: record.title }]) {
+				const lowerText = sec.text.toLowerCase();
 				const length = Math.max(1, lowerText.length);
-				flatSections.push({
-					record,
-					locationLabel: section.locationLabel,
-					subpath: section.subpath,
-					text: section.text,
-					lowerText,
-					lowerTitle,
-					length,
-				});
-				totalLength += length;
+				flat.push({ record, locationLabel: sec.locationLabel, subpath: sec.subpath, text: sec.text, lowerText, lowerTitle, length });
+				totalLen += length;
 			}
 		}
 
-		const totalDocs = flatSections.length;
-		const avgLength = totalLength / Math.max(1, totalDocs);
-		const normalizedPhrase = query.trim().toLowerCase();
+		const totalDocs = flat.length;
+		const avgLen = totalLen / Math.max(1, totalDocs);
+		const phrase = query.trim().toLowerCase();
+		const docFreq = new Map<string, number>(
+			terms.map((term) => [term, flat.reduce((n, s) => n + (s.lowerText.includes(term) || s.lowerTitle.includes(term) ? 1 : 0), 0)])
+		);
 
-		// Compute document frequency per query term for BM25-lite IDF weighting.
-		const docFreq = new Map<string, number>();
-		for (const term of terms) {
-			let df = 0;
-			for (const sec of flatSections) {
-				if (sec.lowerText.includes(term) || sec.lowerTitle.includes(term)) {
-					df += 1;
-				}
-			}
-			docFreq.set(term, df);
-		}
-
-		const k1 = 1.2;
-		const b = 0.75;
 		const hits: SearchIndexHit[] = [];
-
-		for (const sec of flatSections) {
+		for (const sec of flat) {
 			let score = 0;
-			let matchedTerms = 0;
-
+			let matched = 0;
 			for (const term of terms) {
-				const bodyTf = countOccurrences(sec.lowerText, term);
-				const titleTf = countOccurrences(sec.lowerTitle, term);
-				const combinedTf = bodyTf + titleTf * 2.5;
-				if (combinedTf <= 0) {
-					continue;
-				}
-				matchedTerms += 1;
+				const tf = countOccurrences(sec.lowerText, term) + countOccurrences(sec.lowerTitle, term) * 2.5;
+				if (tf <= 0) continue;
+				matched += 1;
 				const df = docFreq.get(term) ?? 0;
-				const idf = Math.log(1 + (totalDocs - df + 0.5) / (df + 0.5));
-				const tfNorm =
-					(combinedTf * (k1 + 1)) /
-					(combinedTf + k1 * (1 - b + b * (sec.length / avgLength)));
-				score += idf * tfNorm;
+				score += Math.log(1 + (totalDocs - df + 0.5) / (df + 0.5)) * ((tf * 2.2) / (tf + 1.2 * (0.25 + 0.75 * (sec.length / avgLen))));
 			}
-
-			if (matchedTerms === 0) {
-				continue;
-			}
-
-			// Boost multi-term coverage and exact phrase hits.
-			const coverageRatio = matchedTerms / terms.length;
-			score *= 0.5 + 0.5 * coverageRatio;
-
-			if (terms.length > 1 && sec.lowerText.includes(normalizedPhrase)) {
-				score += 1.5;
-			}
-			if (sec.lowerTitle.includes(normalizedPhrase)) {
-				score += 2.0;
-			}
-
-			hits.push({
-				path: sec.record.path,
-				title: sec.record.title,
-				family: sec.record.family,
-				locationLabel: sec.locationLabel,
-				subpath: sec.subpath,
-				snippet: buildSnippet(sec.text, terms),
-				score: Number(score.toFixed(4)),
-			});
+			if (matched === 0) continue;
+			score *= 0.5 + 0.5 * (matched / terms.length);
+			if (terms.length > 1 && sec.lowerText.includes(phrase)) score += 1.5;
+			if (sec.lowerTitle.includes(phrase)) score += 2.0;
+			hits.push({ path: sec.record.path, title: sec.record.title, family: sec.record.family, locationLabel: sec.locationLabel, subpath: sec.subpath, snippet: buildSearchSnippet(sec.text, terms), score: Number(score.toFixed(4)) });
 		}
-
-		hits.sort((a, bHit) => {
-			if (bHit.score !== a.score) {
-				return bHit.score - a.score;
-			}
-			const pathCmp = a.path.localeCompare(bHit.path);
-			if (pathCmp !== 0) {
-				return pathCmp;
-			}
-			return a.locationLabel.localeCompare(bHit.locationLabel);
-		});
-
+		hits.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path) || a.locationLabel.localeCompare(b.locationLabel));
 		return hits.slice(0, limit);
 	}
 
-	close(): void {
-		if (this.dbInstance) {
-			this.dbInstance.close();
-			this.dbInstance = null;
-		}
-		this.dbPromise = null;
-	}
+	close(): void { this.dbInstance?.close(); this.dbInstance = this.dbPromise = null; }
 }

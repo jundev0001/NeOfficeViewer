@@ -1,43 +1,24 @@
-import {
-	normalizeExtension,
-	type FormatRendererAdapter,
-	type OfficeExtension,
-} from "../contracts/types";
+import { normalizeExtension, type FormatRendererAdapter, type OfficeExtension } from "../contracts/types";
 
-/**
- * Decoupled registry connecting Office file extensions to concrete format renderer adapters.
- * Format workers register adapters independently without modifying NeOfficeFileView internals.
- */
 export class AdapterRegistry {
 	private readonly adaptersById = new Map<string, FormatRendererAdapter>();
 	private readonly adaptersByExt = new Map<OfficeExtension, FormatRendererAdapter>();
 
 	registerFormatAdapter(adapter: FormatRendererAdapter): void {
-		if (this.adaptersById.has(adapter.id)) {
-			this.unregisterFormatAdapter(adapter.id);
-		}
+		if (this.adaptersById.has(adapter.id)) this.unregisterFormatAdapter(adapter.id);
 		this.adaptersById.set(adapter.id, adapter);
-		for (const ext of adapter.extensions) {
-			this.adaptersByExt.set(ext, adapter);
-		}
+		for (const ext of adapter.extensions) this.adaptersByExt.set(ext, adapter);
 	}
 
 	unregisterFormatAdapter(adapterId: string): void {
-		const existing = this.adaptersById.get(adapterId);
-		if (!existing) {
-			return;
-		}
-		this.adaptersById.delete(adapterId);
+		if (!this.adaptersById.delete(adapterId)) return;
 		for (const [ext, candidate] of this.adaptersByExt.entries()) {
-			if (candidate.id === adapterId) {
-				this.adaptersByExt.delete(ext);
-			}
+			if (candidate.id === adapterId) this.adaptersByExt.delete(ext);
 		}
 	}
 
 	getAdapterForExtension(extOrPath: string): FormatRendererAdapter | null {
-		const normalized = normalizeExtension(extOrPath) as OfficeExtension;
-		return this.adaptersByExt.get(normalized) ?? null;
+		return this.adaptersByExt.get(normalizeExtension(extOrPath) as OfficeExtension) ?? null;
 	}
 
 	getAdapterById(adapterId: string): FormatRendererAdapter | null {

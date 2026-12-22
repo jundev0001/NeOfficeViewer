@@ -1,1610 +1,550 @@
 import {
+	endsWithLatexCommand,
 	escapeLatexTextMode,
+	isAlnumCode,
 	normalizeMathTextToLatex,
 	tidyLatexWhitespace,
 	wrapScriptBase,
 } from "./latex-utils";
 
-type TokenKind =
-	| "LBRACE"
-	| "RBRACE"
-	| "HASH"
-	| "AMP"
-	| "TILDE"
-	| "BACKTICK"
-	| "SUP"
-	| "SUB"
-	| "STRING"
-	| "NUMBER"
-	| "WORD"
-	| "MULTIOP"
-	| "SYMBOL"
-	| "EOF";
+const TK = {
+	LBRACE: 0, RBRACE: 1, HASH: 2, AMP: 3, TILDE: 4, BACKTICK: 5, SUP: 6, SUB: 7,
+	STRING: 8, NUMBER: 9, WORD: 10, MULTIOP: 11, SYMBOL: 12, EOF: 13,
+} as const;
+type TokenKind = (typeof TK)[keyof typeof TK];
 
-interface Token {
-	kind: TokenKind;
-	value: string;
-	hadSpace: boolean;
+interface Token { kind: TokenKind; value: string; upper: string; hadSpace: boolean; }
+type SeqKind = "atom" | "bigop" | "binary" | "relation" | "prefix" | "punct" | "space" | "open" | "close" | "align";
+interface SeqItem { latex: string; kind: SeqKind; hadSpace: boolean; commandOp?: boolean; wasBraced?: boolean; }
+
+const EOF_TOKEN: Token = { kind: TK.EOF, value: "", upper: "", hadSpace: false };
+const nullObj = <T>(): Record<string, T> => Object.create(null) as Record<string, T>;
+
+const MULTI_OP_MAP: Record<string, { latex: string; kind: SeqKind }> = Object.assign(nullObj<{ latex: string; kind: SeqKind }>(), {
+	"<=>": { latex: "\\Leftrightarrow", kind: "relation" }, "<->": { latex: "\\leftrightarrow", kind: "relation" },
+	"...": { latex: "\\ldots", kind: "atom" }, "+-": { latex: "\\pm", kind: "binary" }, "-+": { latex: "\\mp", kind: "binary" },
+	"!=": { latex: "\\neq", kind: "relation" }, "<=": { latex: "\\leq", kind: "relation" }, ">=": { latex: "\\geq", kind: "relation" },
+	"->": { latex: "\\to", kind: "relation" }, "<-": { latex: "\\leftarrow", kind: "relation" }, "=>": { latex: "\\Rightarrow", kind: "relation" },
+	"<<": { latex: "\\ll", kind: "relation" }, ">>": { latex: "\\gg", kind: "relation" }, "==": { latex: "\\equiv", kind: "relation" },
+	"~=": { latex: "\\cong", kind: "relation" }, "=~": { latex: "\\cong", kind: "relation" },
+	"~~": { latex: "\\approx", kind: "relation" }, "||": { latex: "\\|", kind: "atom" },
+});
+
+// Unified keyword table tags
+const W_SPECIAL = 1, W_MATRIX = 2, W_ACCENT = 3, W_STYLE = 4, W_BIGOP = 5, W_FN = 6, W_SYM = 7, W_GREEK = 8;
+interface WordEntry { tag: number; latex: string; kind?: SeqKind; spec?: string; cmd?: boolean; postfix?: boolean; }
+
+const WORDS = nullObj<WordEntry>();
+const GREEK = nullObj<string>();
+const FUNCTIONS = nullObj<string>();
+const DELIMS = nullObj<string>();
+
+GREEK.omicron = "o";
+WORDS.OMICRON = { tag: W_GREEK, latex: "" };
+for (const g of "alpha beta gamma delta epsilon varepsilon zeta eta theta vartheta iota kappa varkappa lambda mu nu xi pi varpi rho varrho sigma varsigma tau upsilon phi varphi chi psi omega".split(" ")) {
+	GREEK[g] = `\\${g}`;
+	WORDS[g.toUpperCase()] = { tag: W_GREEK, latex: "" };
+}
+for (const g of "Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega".split(" ")) {
+	GREEK[g] = GREEK[g.toUpperCase()] = `\\${g}`;
+	WORDS[g.toUpperCase()] = { tag: W_GREEK, latex: "" };
+}
+for (const p of "Alpha:A Beta:B Epsilon:E Zeta:Z Eta:H Iota:I Kappa:K Mu:M Nu:N Omicron:O Rho:P Tau:T Chi:X".split(" ")) {
+	const [k, v] = p.split(":");
+	if (k && v) { GREEK[k] = GREEK[k.toUpperCase()] = v; WORDS[k.toUpperCase()] = { tag: W_GREEK, latex: "" }; }
 }
 
-type SequenceItemKind =
-	| "atom"
-	| "bigop"
-	| "binary"
-	| "relation"
-	| "prefix"
-	| "punct"
-	| "space"
-	| "open"
-	| "close"
-	| "align";
+const addKV = (spec: string, fn: (k: string, v: string) => void): void => {
+	for (const pair of spec.split(" ")) {
+		const idx = pair.indexOf(":");
+		if (idx > 0) fn(pair.slice(0, idx), pair.slice(idx + 1));
+	}
+};
 
-interface SequenceItem {
-	latex: string;
-	kind: SequenceItemKind;
-	hadSpace: boolean;
-	commandOp?: boolean;
+addKV(
+	"SUM:\\sum SMALLSUM:\\sum PROD:\\prod SMALLPROD:\\prod COPROD:\\coprod INT:\\int SMALLINT:\\int DINT:\\iint TINT:\\iiint OINT:\\oint ODINT:\\oiint OTINT:\\oiiint BIGCUP:\\bigcup BIGUNION:\\bigcup BIGCAP:\\bigcap BIGINTER:\\bigcap BIGVEE:\\bigvee BIGOR:\\bigvee BIGWEDGE:\\bigwedge BIGAND:\\bigwedge BIGOPLUS:\\bigoplus BIGOTIMES:\\bigotimes LIM:\\lim LIMSUP:\\limsup LIMINF:\\liminf",
+	(k, v) => { WORDS[k] = { tag: W_BIGOP, latex: v }; }
+);
+addKV(
+	"MATRIX:matrix PMATRIX:pmatrix BMATRIX:bmatrix DMATRIX:vmatrix VMATRIX:vmatrix CASES:cases EQALIGN:aligned PILE:array,c LPILE:array,l CPILE:array,c RPILE:array,r",
+	(k, v) => { const [env, spec] = v.split(","); WORDS[k] = { tag: W_MATRIX, latex: env ?? v, spec }; }
+);
+const POSTFIX_SET = new Set("HAT CHECK TILDE ACUTE GRAVE DOT DDOT BAR VEC DYAD UNDER ARCH".split(" "));
+addKV(
+	"HAT:\\hat CHECK:\\check TILDE:\\tilde ACUTE:\\acute GRAVE:\\grave DOT:\\dot DDOT:\\ddot BAR:\\bar VEC:\\vec DYAD:\\overleftrightarrow UNDER:\\underline ARCH:\\overset{\\frown} OVERLINE:\\overline UNDERLINE:\\underline OVERBRACE:\\overbrace UNDERBRACE:\\underbrace BOX:\\boxed",
+	(k, v) => { WORDS[k] = { tag: W_ACCENT, latex: v, postfix: POSTFIX_SET.has(k) }; }
+);
+addKV("RM:\\mathrm IT:\\mathit BOLD:\\mathbf SF:\\mathsf TT:\\mathtt CAL:\\mathcal BB:\\mathbb", (k, v) => {
+	WORDS[k] = { tag: W_STYLE, latex: v };
+});
+FUNCTIONS.MOD = "\\bmod";
+WORDS.MOD = { tag: W_FN, latex: "\\bmod", kind: "atom" };
+for (const f of "SIN COS TAN COT SEC CSC ARCSIN ARCCOS ARCTAN SINH COSH TANH COTH LN LOG EXP MAX MIN DET DIM KER HOM DEG GCD ARG".split(" ")) {
+	const l = `\\${f.toLowerCase()}`;
+	FUNCTIONS[f] = l;
+	WORDS[f] = { tag: W_FN, latex: l, kind: f === "MAX" || f === "MIN" ? "bigop" : "atom" };
+}
+addKV(
+	"INF:\\infty INFTY:\\infty NABLA:\\nabla DEL:\\nabla PRIME:' EMPTYSET:\\emptyset NOTHING:\\emptyset FORALL:\\forall EXISTS:\\exists BOT:\\perp ANGLE:\\angle DEGREE:^{\\circ} CDOTS:\\cdots LDOTS:\\ldots DOTS:\\ldots VDOTS:\\vdots DDOTS:\\ddots ALEPH:\\aleph HBAR:\\hbar ELL:\\ell VERT:| DVERT:\\| DLINE:\\|",
+	(k, v) => { WORDS[k] = { tag: W_SYM, latex: v, kind: "atom" }; }
+);
+addKV(
+	"TIMES:\\times CDOT:\\cdot DIV:\\div DIVIDE:\\div PM:\\pm PLUSMINUS:\\pm MP:\\mp MINUSPLUS:\\mp CUP:\\cup SMALLUNION:\\cup CAP:\\cap SMALLINTER:\\cap LAND:\\land WEDGE:\\land LOR:\\lor VEE:\\lor OPLUS:\\oplus OTIMES:\\otimes CIRC:\\circ SMALLO:\\circ BULLET:\\bullet AST:\\ast STAR:\\star BACKSLASH:\\backslash",
+	(k, v) => { WORDS[k] = { tag: W_SYM, latex: v, kind: "binary", cmd: true }; }
+);
+addKV(
+	"LEQ:\\leq LE:\\leq GEQ:\\geq GE:\\geq NEQ:\\neq NE:\\neq APPROX:\\approx EQUIV:\\equiv SIM:\\sim SIMEQ:\\simeq CONG:\\cong PROPTO:\\propto RARROW:\\to RIGHTARROW:\\to LARROW:\\leftarrow LEFTARROW:\\leftarrow LRARROW:\\leftrightarrow LEFTRIGHTARROW:\\leftrightarrow RRARROW:\\Rightarrow IMPLIES:\\Rightarrow LLARROW:\\Leftarrow IFF:\\Leftrightarrow UARROW:\\uparrow UPARROW:\\uparrow DARROW:\\downarrow DOWNARROW:\\downarrow MAPSTO:\\mapsto IN:\\in NOTIN:\\notin NI:\\ni OWNS:\\ni SUBSET:\\subset SUPSET:\\supset SUBSETEQ:\\subseteq SUPSETEQ:\\supseteq PERP:\\perp PARALLEL:\\parallel THEREFORE:\\therefore BECAUSE:\\because",
+	(k, v) => { WORDS[k] = { tag: W_SYM, latex: v, kind: "relation", cmd: true }; }
+);
+addKV("NEG:\\neg LNOT:\\neg", (k, v) => { WORDS[k] = { tag: W_SYM, latex: v, kind: "prefix" }; });
+addKV("LBRACE:\\{ LANGLE:\\langle LCEIL:\\lceil LFLOOR:\\lfloor", (k, v) => { WORDS[k] = { tag: W_SYM, latex: v, kind: "open" }; });
+addKV("RBRACE:\\} RANGLE:\\rangle RCEIL:\\rceil RFLOOR:\\rfloor", (k, v) => { WORDS[k] = { tag: W_SYM, latex: v, kind: "close" }; });
+for (const s of "LEFT SQRT SCALE SIZE COLOR LSUP LSUB UNION INTER TO PARTIAL PR".split(" ")) {
+	WORDS[s] = { tag: W_SPECIAL, latex: s };
+}
+addKV(
+	"NONE:. LBRACE:\\{ RBRACE:\\} VERT:| LINE:| DVERT:\\| DLINE:\\| LANGLE:\\langle RANGLE:\\rangle LCEIL:\\lceil LCEILING:\\lceil RCEIL:\\rceil RCEILING:\\rceil LFLOOR:\\lfloor RFLOOR:\\rfloor BACKSLASH:\\backslash",
+	(k, v) => { DELIMS[k] = v; }
+);
+
+const BOUNDARY_KW = new Set("OVER ATOP CHOOSE RIGHT FROM TO SUP SUB OF".split(" "));
+const SCRIPT_KW = new Set([...POSTFIX_SET, "PRIME", "SUP", "SUB", "FROM", "TO"]);
+
+function matchMultiOp(s: string, i: number, c: number): string | null {
+	const c1 = s.charCodeAt(i + 1);
+	if (c === 60) return c1 === 61 ? (s.charCodeAt(i + 2) === 62 ? "<=>" : "<=") : c1 === 45 ? (s.charCodeAt(i + 2) === 62 ? "<->" : "<-") : c1 === 60 ? "<<" : null;
+	if (c === 62) return c1 === 61 ? ">=" : c1 === 62 ? ">>" : null;
+	if (c === 43) return c1 === 45 ? "+-" : null;
+	if (c === 45) return c1 === 43 ? "-+" : c1 === 62 ? "->" : null;
+	if (c === 61) return c1 === 62 ? "=>" : c1 === 61 ? "==" : c1 === 126 ? "=~" : null;
+	if (c === 33) return c1 === 61 ? "!=" : null;
+	if (c === 126) return c1 === 61 ? "~=" : c1 === 126 ? "~~" : null;
+	if (c === 124) return c1 === 124 ? "||" : null;
+	if (c === 46) return c1 === 46 && s.charCodeAt(i + 2) === 46 ? "..." : null;
+	return null;
 }
 
-interface ParsedPrimary {
-	latex: string;
-	kind: SequenceItemKind;
-	wasBraced: boolean;
-	hadSpace: boolean;
-	commandOp?: boolean;
-}
-
-const MULTI_CHAR_OPERATORS: readonly string[] = [
-	"<=>",
-	"<->",
-	"...",
-	"+-",
-	"-+",
-	"!=",
-	"<=",
-	">=",
-	"->",
-	"<-",
-	"=>",
-	"<<",
-	">>",
-	"==",
-	"~=",
-	"=~",
-	"~~",
-	"||",
-];
-
-const MULTI_OP_TO_LATEX: Readonly<Record<string, { latex: string; kind: SequenceItemKind }>> = {
-	"<=>": { latex: "\\Leftrightarrow", kind: "relation" },
-	"<->": { latex: "\\leftrightarrow", kind: "relation" },
-	"...": { latex: "\\ldots", kind: "atom" },
-	"+-": { latex: "\\pm", kind: "binary" },
-	"-+": { latex: "\\mp", kind: "binary" },
-	"!=": { latex: "\\neq", kind: "relation" },
-	"<=": { latex: "\\leq", kind: "relation" },
-	">=": { latex: "\\geq", kind: "relation" },
-	"->": { latex: "\\to", kind: "relation" },
-	"<-": { latex: "\\leftarrow", kind: "relation" },
-	"=>": { latex: "\\Rightarrow", kind: "relation" },
-	"<<": { latex: "\\ll", kind: "relation" },
-	">>": { latex: "\\gg", kind: "relation" },
-	"==": { latex: "\\equiv", kind: "relation" },
-	"~=": { latex: "\\cong", kind: "relation" },
-	"=~": { latex: "\\cong", kind: "relation" },
-	"~~": { latex: "\\approx", kind: "relation" },
-	"||": { latex: "\\|", kind: "atom" },
+const SINGLE_TK: Readonly<Record<number, TokenKind>> = {
+	123: TK.LBRACE, 125: TK.RBRACE, 35: TK.HASH, 38: TK.AMP,
+	126: TK.TILDE, 96: TK.BACKTICK, 94: TK.SUP, 95: TK.SUB,
 };
 
-/**
- * Case-sensitive Greek letter mapping for Hancom HWP Equation scripts.
- */
-const GREEK_EXACT_MAP: Readonly<Record<string, string>> = {
-	// Lowercase
-	alpha: "\\alpha",
-	beta: "\\beta",
-	gamma: "\\gamma",
-	delta: "\\delta",
-	epsilon: "\\epsilon",
-	varepsilon: "\\varepsilon",
-	zeta: "\\zeta",
-	eta: "\\eta",
-	theta: "\\theta",
-	vartheta: "\\vartheta",
-	iota: "\\iota",
-	kappa: "\\kappa",
-	varkappa: "\\varkappa",
-	lambda: "\\lambda",
-	mu: "\\mu",
-	nu: "\\nu",
-	xi: "\\xi",
-	omicron: "o",
-	pi: "\\pi",
-	varpi: "\\varpi",
-	rho: "\\rho",
-	varrho: "\\varrho",
-	sigma: "\\sigma",
-	varsigma: "\\varsigma",
-	tau: "\\tau",
-	upsilon: "\\upsilon",
-	phi: "\\phi",
-	varphi: "\\varphi",
-	chi: "\\chi",
-	psi: "\\psi",
-	omega: "\\omega",
-
-	// Uppercase (TitleCase & ALL-CAPS)
-	Alpha: "A",
-	ALPHA: "A",
-	Beta: "B",
-	BETA: "B",
-	Gamma: "\\Gamma",
-	GAMMA: "\\Gamma",
-	Delta: "\\Delta",
-	DELTA: "\\Delta",
-	Epsilon: "E",
-	EPSILON: "E",
-	Zeta: "Z",
-	ZETA: "Z",
-	Eta: "H",
-	ETA: "H",
-	Theta: "\\Theta",
-	THETA: "\\Theta",
-	Iota: "I",
-	IOTA: "I",
-	Kappa: "K",
-	KAPPA: "K",
-	Lambda: "\\Lambda",
-	LAMBDA: "\\Lambda",
-	Mu: "M",
-	MU: "M",
-	Nu: "N",
-	NU: "N",
-	Xi: "\\Xi",
-	XI: "\\Xi",
-	Omicron: "O",
-	OMICRON: "O",
-	Pi: "\\Pi",
-	PI: "\\Pi",
-	Rho: "P",
-	RHO: "P",
-	Sigma: "\\Sigma",
-	SIGMA: "\\Sigma",
-	Tau: "T",
-	TAU: "T",
-	Upsilon: "\\Upsilon",
-	UPSILON: "\\Upsilon",
-	Phi: "\\Phi",
-	PHI: "\\Phi",
-	Chi: "X",
-	CHI: "X",
-	Psi: "\\Psi",
-	PSI: "\\Psi",
-	Omega: "\\Omega",
-	OMEGA: "\\Omega",
-};
-
-const BIG_OPERATORS: Readonly<Record<string, string>> = {
-	SUM: "\\sum",
-	SMALLSUM: "\\sum",
-	PROD: "\\prod",
-	SMALLPROD: "\\prod",
-	COPROD: "\\coprod",
-	INT: "\\int",
-	SMALLINT: "\\int",
-	DINT: "\\iint",
-	TINT: "\\iiint",
-	OINT: "\\oint",
-	ODINT: "\\oiint",
-	OTINT: "\\oiiint",
-	BIGCUP: "\\bigcup",
-	BIGUNION: "\\bigcup",
-	BIGCAP: "\\bigcap",
-	BIGINTER: "\\bigcap",
-	BIGVEE: "\\bigvee",
-	BIGOR: "\\bigvee",
-	BIGWEDGE: "\\bigwedge",
-	BIGAND: "\\bigwedge",
-	BIGOPLUS: "\\bigoplus",
-	BIGOTIMES: "\\bigotimes",
-	LIM: "\\lim",
-	LIMSUP: "\\limsup",
-	LIMINF: "\\liminf",
-};
-
-const MATRIX_ENVIRONMENTS: Readonly<Record<string, { env: string; arraySpec?: string }>> = {
-	MATRIX: { env: "matrix" },
-	PMATRIX: { env: "pmatrix" },
-	BMATRIX: { env: "bmatrix" },
-	DMATRIX: { env: "vmatrix" },
-	VMATRIX: { env: "vmatrix" },
-	CASES: { env: "cases" },
-	PILE: { env: "array", arraySpec: "c" },
-	LPILE: { env: "array", arraySpec: "l" },
-	CPILE: { env: "array", arraySpec: "c" },
-	RPILE: { env: "array", arraySpec: "r" },
-	EQALIGN: { env: "aligned" },
-};
-
-const ACCENT_COMMANDS: Readonly<Record<string, string>> = {
-	HAT: "\\hat",
-	CHECK: "\\check",
-	TILDE: "\\tilde",
-	ACUTE: "\\acute",
-	GRAVE: "\\grave",
-	DOT: "\\dot",
-	DDOT: "\\ddot",
-	BAR: "\\bar",
-	VEC: "\\vec",
-	DYAD: "\\overleftrightarrow",
-	UNDER: "\\underline",
-	ARCH: "\\overset{\\frown}",
-	OVERLINE: "\\overline",
-	UNDERLINE: "\\underline",
-	OVERBRACE: "\\overbrace",
-	UNDERBRACE: "\\underbrace",
-	BOX: "\\boxed",
-};
-
-const POSTFIX_ACCENT_KEYWORDS: ReadonlySet<string> = new Set([
-	"HAT",
-	"CHECK",
-	"TILDE",
-	"ACUTE",
-	"GRAVE",
-	"DOT",
-	"DDOT",
-	"BAR",
-	"VEC",
-	"DYAD",
-	"UNDER",
-	"ARCH",
-]);
-
-const STYLE_COMMANDS: Readonly<Record<string, string>> = {
-	RM: "\\mathrm",
-	IT: "\\mathit",
-	BOLD: "\\mathbf",
-	SF: "\\mathsf",
-	TT: "\\mathtt",
-	CAL: "\\mathcal",
-	BB: "\\mathbb",
-};
-
-const FUNCTION_KEYWORDS: Readonly<Record<string, string>> = {
-	SIN: "\\sin",
-	COS: "\\cos",
-	TAN: "\\tan",
-	COT: "\\cot",
-	SEC: "\\sec",
-	CSC: "\\csc",
-	ARCSIN: "\\arcsin",
-	ARCCOS: "\\arccos",
-	ARCTAN: "\\arctan",
-	SINH: "\\sinh",
-	COSH: "\\cosh",
-	TANH: "\\tanh",
-	COTH: "\\coth",
-	LN: "\\ln",
-	LOG: "\\log",
-	EXP: "\\exp",
-	MAX: "\\max",
-	MIN: "\\min",
-	DET: "\\det",
-	DIM: "\\dim",
-	KER: "\\ker",
-	HOM: "\\hom",
-	DEG: "\\deg",
-	GCD: "\\gcd",
-	ARG: "\\arg",
-	MOD: "\\bmod",
-};
-
-const SYMBOL_KEYWORDS: Readonly<
-	Record<string, { latex: string; kind: SequenceItemKind; commandOp?: boolean }>
-> = {
-	INF: { latex: "\\infty", kind: "atom" },
-	INFTY: { latex: "\\infty", kind: "atom" },
-	PARTIAL: { latex: "\\partial", kind: "atom" },
-	NABLA: { latex: "\\nabla", kind: "atom" },
-	DEL: { latex: "\\nabla", kind: "atom" },
-	TIMES: { latex: "\\times", kind: "binary", commandOp: true },
-	CDOT: { latex: "\\cdot", kind: "binary", commandOp: true },
-	DIV: { latex: "\\div", kind: "binary", commandOp: true },
-	DIVIDE: { latex: "\\div", kind: "binary", commandOp: true },
-	PM: { latex: "\\pm", kind: "binary", commandOp: true },
-	PLUSMINUS: { latex: "\\pm", kind: "binary", commandOp: true },
-	MP: { latex: "\\mp", kind: "binary", commandOp: true },
-	MINUSPLUS: { latex: "\\mp", kind: "binary", commandOp: true },
-	LEQ: { latex: "\\leq", kind: "relation", commandOp: true },
-	LE: { latex: "\\leq", kind: "relation", commandOp: true },
-	GEQ: { latex: "\\geq", kind: "relation", commandOp: true },
-	GE: { latex: "\\geq", kind: "relation", commandOp: true },
-	NEQ: { latex: "\\neq", kind: "relation", commandOp: true },
-	NE: { latex: "\\neq", kind: "relation", commandOp: true },
-	APPROX: { latex: "\\approx", kind: "relation", commandOp: true },
-	EQUIV: { latex: "\\equiv", kind: "relation", commandOp: true },
-	SIM: { latex: "\\sim", kind: "relation", commandOp: true },
-	SIMEQ: { latex: "\\simeq", kind: "relation", commandOp: true },
-	CONG: { latex: "\\cong", kind: "relation", commandOp: true },
-	PROPTO: { latex: "\\propto", kind: "relation", commandOp: true },
-	RARROW: { latex: "\\to", kind: "relation", commandOp: true },
-	RIGHTARROW: { latex: "\\to", kind: "relation", commandOp: true },
-	LARROW: { latex: "\\leftarrow", kind: "relation", commandOp: true },
-	LEFTARROW: { latex: "\\leftarrow", kind: "relation", commandOp: true },
-	LRARROW: { latex: "\\leftrightarrow", kind: "relation", commandOp: true },
-	LEFTRIGHTARROW: { latex: "\\leftrightarrow", kind: "relation", commandOp: true },
-	RRARROW: { latex: "\\Rightarrow", kind: "relation", commandOp: true },
-	IMPLIES: { latex: "\\Rightarrow", kind: "relation", commandOp: true },
-	LLARROW: { latex: "\\Leftarrow", kind: "relation", commandOp: true },
-	IFF: { latex: "\\Leftrightarrow", kind: "relation", commandOp: true },
-	UARROW: { latex: "\\uparrow", kind: "relation", commandOp: true },
-	UPARROW: { latex: "\\uparrow", kind: "relation", commandOp: true },
-	DARROW: { latex: "\\downarrow", kind: "relation", commandOp: true },
-	DOWNARROW: { latex: "\\downarrow", kind: "relation", commandOp: true },
-	MAPSTO: { latex: "\\mapsto", kind: "relation", commandOp: true },
-	PRIME: { latex: "'", kind: "atom" },
-	IN: { latex: "\\in", kind: "relation", commandOp: true },
-	NOTIN: { latex: "\\notin", kind: "relation", commandOp: true },
-	NI: { latex: "\\ni", kind: "relation", commandOp: true },
-	OWNS: { latex: "\\ni", kind: "relation", commandOp: true },
-	SUBSET: { latex: "\\subset", kind: "relation", commandOp: true },
-	SUPSET: { latex: "\\supset", kind: "relation", commandOp: true },
-	SUBSETEQ: { latex: "\\subseteq", kind: "relation", commandOp: true },
-	SUPSETEQ: { latex: "\\supseteq", kind: "relation", commandOp: true },
-	CUP: { latex: "\\cup", kind: "binary", commandOp: true },
-	SMALLUNION: { latex: "\\cup", kind: "binary", commandOp: true },
-	CAP: { latex: "\\cap", kind: "binary", commandOp: true },
-	SMALLINTER: { latex: "\\cap", kind: "binary", commandOp: true },
-	EMPTYSET: { latex: "\\emptyset", kind: "atom" },
-	NOTHING: { latex: "\\emptyset", kind: "atom" },
-	FORALL: { latex: "\\forall", kind: "atom" },
-	EXISTS: { latex: "\\exists", kind: "atom" },
-	NEG: { latex: "\\neg", kind: "prefix" },
-	LNOT: { latex: "\\neg", kind: "prefix" },
-	LAND: { latex: "\\land", kind: "binary", commandOp: true },
-	WEDGE: { latex: "\\land", kind: "binary", commandOp: true },
-	LOR: { latex: "\\lor", kind: "binary", commandOp: true },
-	VEE: { latex: "\\lor", kind: "binary", commandOp: true },
-	PERP: { latex: "\\perp", kind: "relation", commandOp: true },
-	BOT: { latex: "\\perp", kind: "atom" },
-	PARALLEL: { latex: "\\parallel", kind: "relation", commandOp: true },
-	ANGLE: { latex: "\\angle", kind: "atom" },
-	DEGREE: { latex: "^{\\circ}", kind: "atom" },
-	CDOTS: { latex: "\\cdots", kind: "atom" },
-	LDOTS: { latex: "\\ldots", kind: "atom" },
-	DOTS: { latex: "\\ldots", kind: "atom" },
-	VDOTS: { latex: "\\vdots", kind: "atom" },
-	DDOTS: { latex: "\\ddots", kind: "atom" },
-	OPLUS: { latex: "\\oplus", kind: "binary", commandOp: true },
-	OTIMES: { latex: "\\otimes", kind: "binary", commandOp: true },
-	CIRC: { latex: "\\circ", kind: "binary", commandOp: true },
-	SMALLO: { latex: "\\circ", kind: "binary", commandOp: true },
-	BULLET: { latex: "\\bullet", kind: "binary", commandOp: true },
-	AST: { latex: "\\ast", kind: "binary", commandOp: true },
-	STAR: { latex: "\\star", kind: "binary", commandOp: true },
-	THEREFORE: { latex: "\\therefore", kind: "relation", commandOp: true },
-	BECAUSE: { latex: "\\because", kind: "relation", commandOp: true },
-	ALEPH: { latex: "\\aleph", kind: "atom" },
-	HBAR: { latex: "\\hbar", kind: "atom" },
-	ELL: { latex: "\\ell", kind: "atom" },
-	LBRACE: { latex: "\\{", kind: "open" },
-	RBRACE: { latex: "\\}", kind: "close" },
-	VERT: { latex: "|", kind: "atom" },
-	DVERT: { latex: "\\|", kind: "atom" },
-	DLINE: { latex: "\\|", kind: "atom" },
-	LANGLE: { latex: "\\langle", kind: "open" },
-	RANGLE: { latex: "\\rangle", kind: "close" },
-	LCEIL: { latex: "\\lceil", kind: "open" },
-	RCEIL: { latex: "\\rceil", kind: "close" },
-	LFLOOR: { latex: "\\lfloor", kind: "open" },
-	RFLOOR: { latex: "\\rfloor", kind: "close" },
-	BACKSLASH: { latex: "\\backslash", kind: "binary", commandOp: true },
-};
-
-const DELIMITER_KEYWORDS: Readonly<Record<string, string>> = {
-	NONE: ".",
-	LBRACE: "\\{",
-	RBRACE: "\\}",
-	VERT: "|",
-	LINE: "|",
-	DVERT: "\\|",
-	DLINE: "\\|",
-	LANGLE: "\\langle",
-	RANGLE: "\\rangle",
-	LCEIL: "\\lceil",
-	LCEILING: "\\lceil",
-	RCEIL: "\\rceil",
-	RCEILING: "\\rceil",
-	LFLOOR: "\\lfloor",
-	RFLOOR: "\\rfloor",
-	BACKSLASH: "\\backslash",
-};
-
-const INFIX_FRACTION_KEYWORDS: ReadonlySet<string> = new Set(["OVER", "ATOP", "CHOOSE"]);
-
-const STRUCTURAL_BOUNDARY_KEYWORDS: ReadonlySet<string> = new Set([
-	"OVER",
-	"ATOP",
-	"CHOOSE",
-	"RIGHT",
-	"FROM",
-	"TO",
-	"SUP",
-	"SUB",
-	"OF",
-]);
-
-function isAsciiLetter(ch: string): boolean {
-	const code = ch.charCodeAt(0);
-	return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
-}
-
-function isAsciiDigit(ch: string): boolean {
-	const code = ch.charCodeAt(0);
-	return code >= 48 && code <= 57;
-}
-
-function isWhitespace(ch: string): boolean {
-	return ch === " " || ch === "\t" || ch === "\r" || ch === "\n";
-}
-
-function tokenizeHwpEquation(input: string): Token[] {
+function tokenize(input: string): Token[] {
 	const tokens: Token[] = [];
-	let i = 0;
 	const len = input.length;
-
+	let i = 0;
 	while (i < len) {
 		let hadSpace = false;
 		while (i < len) {
-			const ws = input[i];
-			if (ws !== undefined && isWhitespace(ws)) {
-				hadSpace = true;
-				i += 1;
-			} else {
-				break;
+			const w = input.charCodeAt(i);
+			if (w === 32 || w === 9 || w === 10 || w === 13) { hadSpace = true; i += 1; } else break;
+		}
+		if (i >= len) break;
+		const c = input.charCodeAt(i);
+		if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) {
+			const start = i;
+			i += 1;
+			while (i < len) {
+				const k = input.charCodeAt(i);
+				if ((k >= 65 && k <= 90) || (k >= 97 && k <= 122)) i += 1;
+				else break;
 			}
+			const val = input.slice(start, i);
+			tokens.push({ kind: TK.WORD, value: val, upper: val.length > 1 ? val.toUpperCase() : val, hadSpace });
+			continue;
 		}
-		if (i >= len) {
-			break;
+		if (c >= 48 && c <= 57) {
+			const start = i;
+			i += 1;
+			while (i < len && input.charCodeAt(i) >= 48 && input.charCodeAt(i) <= 57) i += 1;
+			if (i + 1 < len && input.charCodeAt(i) === 46 && input.charCodeAt(i + 1) >= 48 && input.charCodeAt(i + 1) <= 57) {
+				i += 1;
+				while (i < len && input.charCodeAt(i) >= 48 && input.charCodeAt(i) <= 57) i += 1;
+			}
+			tokens.push({ kind: TK.NUMBER, value: input.slice(start, i), upper: "", hadSpace });
+			continue;
 		}
-
-		const ch = input[i];
-		if (ch === undefined) {
-			break;
-		}
-
-		// Quoted literal text
-		if (ch === '"') {
+		if (c === 34) {
 			i += 1;
 			let content = "";
 			while (i < len) {
-				const curr = input[i];
-				if (curr === undefined) {
-					break;
-				}
-				if (curr === "\\" && i + 1 < len && input[i + 1] === '"') {
-					content += '"';
-					i += 2;
-					continue;
-				}
-				if (curr === '"') {
-					i += 1;
-					break;
-				}
-				content += curr;
-				i += 1;
+				const cur = input.charCodeAt(i);
+				if (cur === 92 && i + 1 < len && input.charCodeAt(i + 1) === 34) { content += '"'; i += 2; }
+				else if (cur === 34) { i += 1; break; }
+				else { content += input[i] ?? ""; i += 1; }
 			}
-			tokens.push({ kind: "STRING", value: content, hadSpace });
+			tokens.push({ kind: TK.STRING, value: content, upper: "", hadSpace });
 			continue;
 		}
-
-		// Multi-character symbolic operators (longest match first)
-		let matchedMulti: string | null = null;
-		for (const op of MULTI_CHAR_OPERATORS) {
-			if (input.startsWith(op, i)) {
-				matchedMulti = op;
-				break;
-			}
-		}
-		if (matchedMulti !== null) {
-			tokens.push({ kind: "MULTIOP", value: matchedMulti, hadSpace });
-			i += matchedMulti.length;
+		const multi = matchMultiOp(input, i, c);
+		if (multi !== null) {
+			tokens.push({ kind: TK.MULTIOP, value: multi, upper: "", hadSpace });
+			i += multi.length;
 			continue;
 		}
-
-		// Single-character structural tokens
-		if (ch === "{") {
-			tokens.push({ kind: "LBRACE", value: "{", hadSpace });
+		const sk = SINGLE_TK[c];
+		if (sk !== undefined) {
+			tokens.push({ kind: sk, value: input[i] ?? "", upper: "", hadSpace });
 			i += 1;
 			continue;
 		}
-		if (ch === "}") {
-			tokens.push({ kind: "RBRACE", value: "}", hadSpace });
-			i += 1;
-			continue;
-		}
-		if (ch === "#") {
-			tokens.push({ kind: "HASH", value: "#", hadSpace });
-			i += 1;
-			continue;
-		}
-		if (ch === "&") {
-			tokens.push({ kind: "AMP", value: "&", hadSpace });
-			i += 1;
-			continue;
-		}
-		if (ch === "~") {
-			tokens.push({ kind: "TILDE", value: "~", hadSpace });
-			i += 1;
-			continue;
-		}
-		if (ch === "`") {
-			tokens.push({ kind: "BACKTICK", value: "`", hadSpace });
-			i += 1;
-			continue;
-		}
-		if (ch === "^") {
-			tokens.push({ kind: "SUP", value: "^", hadSpace });
-			i += 1;
-			continue;
-		}
-		if (ch === "_") {
-			tokens.push({ kind: "SUB", value: "_", hadSpace });
-			i += 1;
-			continue;
-		}
-
-		// Numbers
-		if (isAsciiDigit(ch)) {
-			const start = i;
-			i += 1;
-			while (i < len) {
-				const curr = input[i];
-				if (curr !== undefined && isAsciiDigit(curr)) {
-					i += 1;
-				} else {
-					break;
-				}
-			}
-			if (
-				i + 1 < len &&
-				input[i] === "." &&
-				input[i + 1] !== undefined &&
-				isAsciiDigit(input[i + 1] as string)
-			) {
-				i += 1;
-				while (i < len) {
-					const curr = input[i];
-					if (curr !== undefined && isAsciiDigit(curr)) {
-						i += 1;
-					} else {
-						break;
-					}
-				}
-			}
-			tokens.push({ kind: "NUMBER", value: input.slice(start, i), hadSpace });
-			continue;
-		}
-
-		// ASCII alphabetic words (keywords, Greek names, functions, identifiers)
-		if (isAsciiLetter(ch)) {
-			const start = i;
-			i += 1;
-			while (i < len) {
-				const curr = input[i];
-				if (curr !== undefined && isAsciiLetter(curr)) {
-					i += 1;
-				} else {
-					break;
-				}
-			}
-			tokens.push({ kind: "WORD", value: input.slice(start, i), hadSpace });
-			continue;
-		}
-
-		// Any other single code point (including surrogate pairs)
-		const cp = input.codePointAt(i);
-		const charLen = cp !== undefined && cp > 0xffff ? 2 : 1;
-		tokens.push({ kind: "SYMBOL", value: input.slice(i, i + charLen), hadSpace });
+		const charLen = c >= 0xd800 && c <= 0xdbff && i + 1 < len ? 2 : 1;
+		tokens.push({ kind: TK.SYMBOL, value: input.slice(i, i + charLen), upper: "", hadSpace });
 		i += charLen;
 	}
-
-	tokens.push({ kind: "EOF", value: "", hadSpace: false });
+	tokens.push(EOF_TOKEN);
 	return tokens;
 }
 
-const ENDS_WITH_COMMAND = /\\[A-Za-z]+$/;
-const STARTS_WITH_ALNUM = /^[A-Za-z0-9]/;
-
-function formatSequenceItems(items: readonly SequenceItem[]): string {
+function formatSeq(items: readonly SeqItem[]): string {
 	let out = "";
 	for (let i = 0; i < items.length; i += 1) {
 		const item = items[i];
-		if (!item || !item.latex) {
-			continue;
-		}
+		if (!item || !item.latex) continue;
 		const prev = i > 0 ? items[i - 1] : undefined;
 		const next = i + 1 < items.length ? items[i + 1] : undefined;
-
 		if (item.kind === "align") {
 			out = out.trimEnd();
-			if (out.length > 0) {
-				out += " & ";
-			} else {
-				out += "& ";
-			}
+			out += out.length > 0 ? " & " : "& ";
 			continue;
 		}
-
-		if (item.kind === "space") {
-			out += item.latex;
-			continue;
-		}
-
+		if (item.kind === "space") { out += item.latex; continue; }
 		if (item.kind === "binary" || item.kind === "relation") {
-			const useSpaces =
-				item.commandOp === true ||
-				item.hadSpace ||
-				(next !== undefined && next.hadSpace);
-			if (out.length > 0 && !out.endsWith(" ")) {
-				if (useSpaces || (ENDS_WITH_COMMAND.test(out) && STARTS_WITH_ALNUM.test(item.latex))) {
-					out += " ";
-				}
-			}
+			const spaced = item.commandOp === true || item.hadSpace || next?.hadSpace === true;
+			if (out.length > 0 && out.charCodeAt(out.length - 1) !== 32 && (spaced || (isAlnumCode(item.latex.charCodeAt(0)) && endsWithLatexCommand(out)))) out += " ";
 			out += item.latex;
-			if (next && next.kind !== "close" && next.kind !== "punct" && next.kind !== "align") {
-				if (useSpaces || (ENDS_WITH_COMMAND.test(item.latex) && STARTS_WITH_ALNUM.test(next.latex))) {
-					out += " ";
-				}
-			}
+			if (next && next.kind !== "close" && next.kind !== "punct" && next.kind !== "align" && (spaced || (next.latex.length > 0 && isAlnumCode(next.latex.charCodeAt(0)) && endsWithLatexCommand(item.latex)))) out += " ";
 			continue;
 		}
-
 		if (item.kind === "punct") {
 			out += item.latex;
-			if (next && next.kind !== "close" && next.kind !== "punct") {
-				out += " ";
-			}
+			if (next && next.kind !== "close" && next.kind !== "punct") out += " ";
 			continue;
 		}
-
-		// Atoms, bigops, prefixes, open/close delimiters
-		if (out.length > 0 && !out.endsWith(" ")) {
-			const prevWasTight =
-				prev?.kind === "open" ||
-				prev?.kind === "prefix" ||
-				prev?.kind === "space" ||
-				prev?.kind === "align";
-			const currIsClose = item.kind === "close";
-
-			if (ENDS_WITH_COMMAND.test(out) && STARTS_WITH_ALNUM.test(item.latex)) {
-				out += " ";
-			} else if (prev?.kind === "bigop" && !currIsClose && (item.kind !== "open" || item.hadSpace)) {
-				out += " ";
-			} else if (
-				item.hadSpace &&
-				!prevWasTight &&
-				!currIsClose &&
-				prev?.kind !== "binary" &&
-				prev?.kind !== "relation"
-			) {
-				out += " ";
-			}
+		if (out.length > 0 && out.charCodeAt(out.length - 1) !== 32) {
+			const prevTight = prev?.kind === "open" || prev?.kind === "prefix" || prev?.kind === "space" || prev?.kind === "align";
+			const currClose = item.kind === "close";
+			if (
+				(isAlnumCode(item.latex.charCodeAt(0)) && endsWithLatexCommand(out)) ||
+				(prev?.kind === "bigop" && !currClose && (item.kind !== "open" || item.hadSpace)) ||
+				(item.hadSpace && !prevTight && !currClose && prev?.kind !== "binary" && prev?.kind !== "relation")
+			) out += " ";
 		}
 		out += item.latex;
 	}
 	return out.trim();
 }
 
-class HwpEquationParser {
-	private readonly tokens: readonly Token[];
+function attachScripts(base: string, kind: SeqKind, primes: string, sub: string, hasSub: boolean, sup: string, hasSup: boolean): string {
+	const wb = kind === "bigop" || base.startsWith("\\left") || base.endsWith(")") || base.endsWith("]") ? base : wrapScriptBase(base);
+	return wb + primes + (hasSub ? `_{${sub}}` : "") + (hasSup ? `^{${sup}}` : "");
+}
+
+const MAX_HWP_PARSE_DEPTH = 150;
+
+class HwpEqParser {
 	private pos = 0;
+	private depth = 0;
+	private hasAlign = false;
+	constructor(private readonly tokens: readonly Token[]) {}
 
-	constructor(tokens: readonly Token[]) {
-		this.tokens = tokens;
-	}
+	private peek(offset = 0): Token { return this.tokens[this.pos + offset] ?? EOF_TOKEN; }
+	private next(): Token { const t = this.tokens[this.pos] ?? EOF_TOKEN; if (t.kind !== TK.EOF) this.pos += 1; return t; }
+	private isWord(t: Token, upper: string): boolean { return t.kind === TK.WORD && t.upper === upper; }
 
-	private peek(offset = 0): Token {
-		const idx = this.pos + offset;
-		const tok = this.tokens[idx];
-		if (tok) {
-			return tok;
-		}
-		return { kind: "EOF", value: "", hadSpace: false };
-	}
-
-	private advance(): Token {
-		const tok = this.peek(0);
-		if (tok.kind !== "EOF") {
-			this.pos += 1;
-		}
-		return tok;
-	}
-
-	private isWord(tok: Token, upperKeyword: string): boolean {
-		return tok.kind === "WORD" && tok.value.toUpperCase() === upperKeyword;
-	}
-
-	private isBoundaryAfterPostfixAccent(tok: Token): boolean {
-		if (
-			tok.kind === "EOF" ||
-			tok.kind === "RBRACE" ||
-			tok.kind === "HASH" ||
-			tok.kind === "AMP" ||
-			tok.kind === "SUP" ||
-			tok.kind === "SUB" ||
-			tok.kind === "MULTIOP" ||
-			tok.kind === "TILDE" ||
-			tok.kind === "BACKTICK"
-		) {
-			return true;
-		}
-		if (tok.kind === "SYMBOL") {
-			return "+-=<>,;:*./)]|!'".includes(tok.value);
-		}
-		if (tok.kind === "WORD") {
-			const upper = tok.value.toUpperCase();
-			if (STRUCTURAL_BOUNDARY_KEYWORDS.has(upper) || upper === "PRIME") {
-				return true;
-			}
-			const sym = SYMBOL_KEYWORDS[upper];
-			if (sym && (sym.kind === "binary" || sym.kind === "relation")) {
-				return true;
-			}
+	private isPostfixBoundary(t: Token): boolean {
+		if (t.kind !== TK.WORD && t.kind !== TK.SYMBOL && t.kind !== TK.LBRACE && t.kind !== TK.STRING && t.kind !== TK.NUMBER) return true;
+		if (t.kind === TK.SYMBOL) return "+-=<>,;:*./)]|!'".includes(t.value);
+		if (t.kind === TK.WORD) {
+			if (BOUNDARY_KW.has(t.upper) || t.upper === "PRIME") return true;
+			const w = WORDS[t.upper];
+			return w?.tag === W_SYM && (w.kind === "binary" || w.kind === "relation");
 		}
 		return false;
 	}
 
 	parseTopLevel(): string {
 		const lines: string[] = [];
-		let hasAlignment = false;
-		while (this.peek().kind !== "EOF") {
-			lines.push(this.parseSequence({
-				stopAtHash: true,
-				onAlignment: () => { hasAlignment = true; },
-			}));
-			if (this.peek().kind === "HASH") {
-				this.advance();
-			} else {
-				break;
-			}
+		while (this.peek().kind !== TK.EOF) {
+			lines.push(this.parseSeq(false, true, false, false, true));
+			if (this.peek().kind === TK.HASH) this.next(); else break;
 		}
-
-		// Drop empty trailing line if input ended with a dangling `#`
-		while (lines.length > 1 && (lines[lines.length - 1] ?? "").length === 0) {
-			lines.pop();
-		}
-
-		if (lines.length === 0) {
-			return "";
-		}
-		if (lines.length === 1 && !hasAlignment) {
-			return tidyLatexWhitespace(lines[0] ?? "");
-		}
+		while (lines.length > 1 && !lines[lines.length - 1]) lines.pop();
+		if (lines.length === 0) return "";
+		if (lines.length === 1 && !this.hasAlign) return tidyLatexWhitespace(lines[0] ?? "");
 		return tidyLatexWhitespace(`\\begin{aligned} ${lines.join(" \\\\ ")} \\end{aligned}`);
 	}
 
-	private parseSequence(options: {
-		stopAtRBrace?: boolean;
-		stopAtHash?: boolean;
-		stopAtAmp?: boolean;
-		stopAtRight?: boolean;
-		onAlignment?: () => void;
-	}): string {
-		const items: SequenceItem[] = [];
-
+	private parseSeq(stopRBrace: boolean, stopHash: boolean, stopAmp: boolean, stopRight: boolean, trackAlign: boolean): string {
+		const items: SeqItem[] = [];
 		while (true) {
 			const tok = this.peek();
-			if (tok.kind === "EOF") {
-				break;
-			}
-			if (options.stopAtRBrace && tok.kind === "RBRACE") {
-				break;
-			}
-			if (options.stopAtHash && tok.kind === "HASH") {
-				break;
-			}
-			if (options.stopAtAmp && tok.kind === "AMP") {
-				break;
-			}
-			if (options.stopAtRight && this.isWord(tok, "RIGHT")) {
-				break;
-			}
-
-			if (tok.kind === "AMP") {
-				this.advance();
-				if (options.onAlignment) {
-					options.onAlignment();
-					items.push({ latex: "&", kind: "align", hadSpace: tok.hadSpace });
-				} else {
-					items.push({ latex: "\\&", kind: "atom", hadSpace: tok.hadSpace });
-				}
+			if (
+				tok.kind === TK.EOF ||
+				(stopRBrace && tok.kind === TK.RBRACE) ||
+				(stopHash && tok.kind === TK.HASH) ||
+				(stopAmp && tok.kind === TK.AMP) ||
+				(stopRight && tok.kind === TK.WORD && tok.upper === "RIGHT")
+			) break;
+			if (tok.kind === TK.AMP) {
+				this.next();
+				if (trackAlign) { this.hasAlign = true; items.push({ latex: "&", kind: "align", hadSpace: tok.hadSpace }); }
+				else items.push({ latex: "\\&", kind: "atom", hadSpace: tok.hadSpace });
 				continue;
 			}
+			if (tok.kind === TK.HASH) { this.next(); items.push({ latex: " \\\\ ", kind: "space", hadSpace: false }); continue; }
+			if (tok.kind === TK.TILDE) { this.next(); items.push({ latex: "\\,", kind: "space", hadSpace: false }); continue; }
+			if (tok.kind === TK.BACKTICK) { this.next(); items.push({ latex: "\\;", kind: "space", hadSpace: false }); continue; }
 
-			if (tok.kind === "HASH") {
-				this.advance();
-				items.push({ latex: " \\\\ ", kind: "space", hadSpace: false });
-				continue;
-			}
-
-			if (tok.kind === "TILDE") {
-				this.advance();
-				items.push({ latex: "\\,", kind: "space", hadSpace: false });
-				continue;
-			}
-
-			if (tok.kind === "BACKTICK") {
-				this.advance();
-				items.push({ latex: "\\;", kind: "space", hadSpace: false });
-				continue;
-			}
-
-			const prevKind = items.length > 0 ? items[items.length - 1]?.kind : undefined;
-			const expectUnary =
-				prevKind === undefined ||
-				prevKind === "binary" ||
-				prevKind === "relation" ||
-				prevKind === "prefix" ||
-				prevKind === "open" ||
-				prevKind === "punct" ||
-				prevKind === "align";
-
-			const item = this.parseFractionTerm(expectUnary);
-			if (item) {
-				items.push(item);
-			} else {
-				// Defensive progress guarantee on unexpected boundary tokens (e.g., stray RIGHT or })
-				const stray = this.advance();
-				if (stray.value) {
-					items.push({
-						latex: normalizeMathTextToLatex(stray.value),
-						kind: "atom",
-						hadSpace: stray.hadSpace,
-					});
-				}
+			const pk = items[items.length - 1]?.kind;
+			const unary = !pk || pk === "binary" || pk === "relation" || pk === "prefix" || pk === "open" || pk === "punct" || pk === "align";
+			const item = this.parseFrac(unary);
+			if (item) items.push(item);
+			else {
+				const stray = this.next();
+				if (stray.value) items.push({ latex: normalizeMathTextToLatex(stray.value), kind: "atom", hadSpace: stray.hadSpace });
 			}
 		}
-
-		return formatSequenceItems(items);
+		return formatSeq(items);
 	}
 
-	private parseFractionTerm(expectUnary: boolean): SequenceItem | null {
-		const left = this.parseScriptTerm(expectUnary);
-		if (!left) {
-			return null;
+	private parseFrac(unary: boolean): SeqItem | null {
+		let cur: SeqItem | null = this.parseScript(unary);
+		if (!cur) return null;
+		while (this.peek().kind === TK.WORD) {
+			const u = this.peek().upper;
+			if (u !== "OVER" && u !== "ATOP" && u !== "CHOOSE") break;
+			this.next();
+			const rhs = this.parseScript(true)?.latex ?? "";
+			const latex: string = u === "OVER" ? `\\frac{${cur.latex}}{${rhs}}` : u === "ATOP" ? `{${cur.latex} \\atop ${rhs}}` : `\\binom{${cur.latex}}{${rhs}}`;
+			cur = { latex, kind: "atom", hadSpace: cur.hadSpace };
 		}
-
-		let current: SequenceItem = left;
-		while (this.peek().kind === "WORD") {
-			const upper = this.peek().value.toUpperCase();
-			if (!INFIX_FRACTION_KEYWORDS.has(upper)) {
-				break;
-			}
-			this.advance();
-			const right = this.parseScriptTerm(true);
-			const rhsLatex = right ? right.latex : "";
-
-			if (upper === "OVER") {
-				current = {
-					latex: `\\frac{${current.latex}}{${rhsLatex}}`,
-					kind: "atom",
-					hadSpace: current.hadSpace,
-				};
-			} else if (upper === "ATOP") {
-				current = {
-					latex: `{${current.latex} \\atop ${rhsLatex}}`,
-					kind: "atom",
-					hadSpace: current.hadSpace,
-				};
-			} else {
-				current = {
-					latex: `\\binom{${current.latex}}{${rhsLatex}}`,
-					kind: "atom",
-					hadSpace: current.hadSpace,
-				};
-			}
-		}
-
-		return current;
+		return cur;
 	}
 
-	private parseScriptTerm(expectUnary: boolean): SequenceItem | null {
-		const primary = this.parsePrimary(expectUnary);
-		if (!primary) {
-			return null;
-		}
-
-		// Operators, relations, punctuation, and open delimiters do not carry scripts or postfix accents.
+	private parseScript(unary: boolean): SeqItem | null {
+		const p = this.parsePrimary(unary);
+		if (!p) return null;
+		if (p.kind === "binary" || p.kind === "relation" || p.kind === "prefix" || p.kind === "punct" || p.kind === "open") return p;
+		const firstNext = this.peek();
 		if (
-			primary.kind === "binary" ||
-			primary.kind === "relation" ||
-			primary.kind === "prefix" ||
-			primary.kind === "punct" ||
-			primary.kind === "open"
-		) {
-			return {
-				latex: primary.latex,
-				kind: primary.kind,
-				hadSpace: primary.hadSpace,
-				commandOp: primary.commandOp,
-			};
-		}
+			firstNext.kind !== TK.SUP && firstNext.kind !== TK.SUB &&
+			!(firstNext.kind === TK.SYMBOL && firstNext.value === "'") &&
+			!(firstNext.kind === TK.WORD && SCRIPT_KW.has(firstNext.upper))
+		) return p;
 
-		let base = primary.latex;
-		let kind: SequenceItemKind = primary.kind;
-		let wasBraced = primary.wasBraced;
-		let hasSub = false;
-		let hasSup = false;
-		let hasFrom = false;
-		let subPart = "";
-		let supPart = "";
-		let primes = "";
-
-		const flushScripts = (): void => {
-			if (!hasSub && !hasSup && !primes) {
-				return;
-			}
-			const wrappedBase =
-				kind === "bigop" || base.startsWith("\\left") || base.endsWith(")") || base.endsWith("]")
-					? base
-					: wrapScriptBase(base);
-			let built = wrappedBase + primes;
-			if (hasSub) {
-				built += `_{${subPart}}`;
-			}
-			if (hasSup) {
-				built += `^{${supPart}}`;
-			}
-			base = built;
-			hasSub = false;
-			hasSup = false;
-			subPart = "";
-			supPart = "";
-			primes = "";
-			wasBraced = false;
-		};
+		let base = p.latex;
+		let braced = Boolean(p.wasBraced);
+		let hasSub = false, hasSup = false, hasFrom = false;
+		let sub = "", sup = "", primes = "";
 
 		while (true) {
-			const next = this.peek();
-
-			// Postfix accents (e.g. `{x} HAT`, `x HAT + y`, `{v} VEC`)
-			if (next.kind === "WORD") {
-				const upper = next.value.toUpperCase();
-				if (POSTFIX_ACCENT_KEYWORDS.has(upper)) {
-					const afterAccent = this.peek(1);
-					const treatAsPostfix =
-						this.isBoundaryAfterPostfixAccent(afterAccent) ||
-						(wasBraced && afterAccent.kind !== "LBRACE");
-					if (treatAsPostfix) {
-						this.advance();
-						flushScripts();
-						const cmd = ACCENT_COMMANDS[upper] ?? "\\hat";
-						base = `${cmd}{${base}}`;
-						wasBraced = false;
-						continue;
+			const nxt = this.peek();
+			if (nxt.kind === TK.WORD && POSTFIX_SET.has(nxt.upper)) {
+				const after = this.peek(1);
+				if (this.isPostfixBoundary(after) || (braced && after.kind !== TK.LBRACE)) {
+					this.next();
+					if (hasSub || hasSup || primes) {
+						base = attachScripts(base, p.kind, primes, sub, hasSub, sup, hasSup);
+						hasSub = hasSup = false; sub = sup = primes = "";
 					}
+					base = `${WORDS[nxt.upper]?.latex ?? "\\hat"}{${base}}`;
+					braced = false;
+					continue;
 				}
 			}
-
-			// Prime suffix (`'` or `PRIME`)
-			if ((next.kind === "SYMBOL" && next.value === "'") || this.isWord(next, "PRIME")) {
-				this.advance();
-				primes += "'";
-				continue;
+			if ((nxt.kind === TK.SYMBOL && nxt.value === "'") || this.isWord(nxt, "PRIME")) {
+				this.next(); primes += "'"; continue;
 			}
-
-			// Superscript (`^` or `SUP` or `TO` after a big operator / FROM clause)
-			if (
-				next.kind === "SUP" ||
-				this.isWord(next, "SUP") ||
-				(this.isWord(next, "TO") && (kind === "bigop" || hasFrom))
-			) {
-				this.advance();
-				const operand = this.parseScriptOperand();
-				if (hasSup) {
-					flushScripts();
-				}
-				supPart = operand;
-				hasSup = true;
-				continue;
+			if (nxt.kind === TK.SUP || this.isWord(nxt, "SUP") || (this.isWord(nxt, "TO") && (p.kind === "bigop" || hasFrom))) {
+				this.next();
+				const op = this.parseOperand();
+				if (hasSup) { base = attachScripts(base, p.kind, primes, sub, hasSub, sup, hasSup); hasSub = hasSup = braced = false; sub = sup = primes = ""; }
+				sup = op; hasSup = true; continue;
 			}
-
-			// Subscript (`_` or `SUB` or `FROM`)
-			if (next.kind === "SUB" || this.isWord(next, "SUB") || this.isWord(next, "FROM")) {
-				const isFrom = this.isWord(next, "FROM");
-				this.advance();
-				const operand = this.parseScriptOperand();
-				if (hasSub) {
-					flushScripts();
-				}
-				subPart = operand;
-				hasSub = true;
-				if (isFrom) {
-					hasFrom = true;
-				}
-				continue;
+			if (nxt.kind === TK.SUB || this.isWord(nxt, "SUB") || this.isWord(nxt, "FROM")) {
+				const isFrom = this.isWord(nxt, "FROM");
+				this.next();
+				const op = this.parseOperand();
+				if (hasSub) { base = attachScripts(base, p.kind, primes, sub, hasSub, sup, hasSup); hasSub = hasSup = braced = false; sub = sup = primes = ""; }
+				sub = op; hasSub = true; if (isFrom) hasFrom = true; continue;
 			}
-
 			break;
 		}
-
-		flushScripts();
-
-		return {
-			latex: base,
-			kind,
-			hadSpace: primary.hadSpace,
-		};
+		if (hasSub || hasSup || primes) base = attachScripts(base, p.kind, primes, sub, hasSub, sup, hasSup);
+		p.latex = base;
+		return p;
 	}
 
-	private parseScriptOperand(): string {
+	private parseOperand(): string {
+		if (this.depth >= MAX_HWP_PARSE_DEPTH) return "";
 		const tok = this.peek();
-		if (tok.kind === "LBRACE") {
-			this.advance();
-			const content = this.parseSequence({ stopAtRBrace: true });
-			if (this.peek().kind === "RBRACE") {
-				this.advance();
-			}
+		if (tok.kind === TK.LBRACE) {
+			this.next();
+			const content = this.parseSeq(true, false, false, false, false);
+			if (this.peek().kind === TK.RBRACE) this.next();
 			return content;
 		}
-
-		// Handle unary sign directly after ^ or _, e.g., `x^-1` -> `x^{-1}`
-		if (tok.kind === "SYMBOL" && (tok.value === "-" || tok.value === "+")) {
-			this.advance();
+		if (tok.kind === TK.SYMBOL && (tok.value === "-" || tok.value === "+")) {
+			this.next();
 			const inner = this.parsePrimary(true);
 			return inner ? `${tok.value}${inner.latex}` : tok.value;
 		}
-
-		const atom = this.parsePrimary(true);
-		return atom ? atom.latex : "";
+		return this.parsePrimary(true)?.latex ?? "";
 	}
 
-	private parseDelimiterToken(): string {
+	private parseDelim(): string {
 		const tok = this.peek();
-		if (tok.kind === "EOF") {
+		if (tok.kind === TK.LBRACE) { this.next(); return "\\{"; }
+		if (tok.kind === TK.RBRACE) { this.next(); return "\\}"; }
+		if (tok.kind === TK.MULTIOP && tok.value === "||") { this.next(); return "\\|"; }
+		if (tok.kind === TK.WORD) {
+			const m = DELIMS[tok.upper];
+			if (m !== undefined) { this.next(); return m; }
 			return ".";
 		}
-		if (tok.kind === "LBRACE") {
-			this.advance();
-			return "\\{";
-		}
-		if (tok.kind === "RBRACE") {
-			this.advance();
-			return "\\}";
-		}
-		if (tok.kind === "MULTIOP" && tok.value === "||") {
-			this.advance();
-			return "\\|";
-		}
-		if (tok.kind === "WORD") {
-			const mapped = DELIMITER_KEYWORDS[tok.value.toUpperCase()];
-			if (mapped !== undefined) {
-				this.advance();
-				return mapped;
-			}
-			return ".";
-		}
-		if (tok.kind === "SYMBOL") {
-			this.advance();
-			switch (tok.value) {
-				case "(":
-				case ")":
-				case "[":
-				case "]":
-				case "|":
-				case "/":
-				case ".":
-					return tok.value;
-				case "<":
-					return "\\langle";
-				case ">":
-					return "\\rangle";
-				case "\\":
-					return "\\backslash";
-				default:
-					return normalizeMathTextToLatex(tok.value) || ".";
-			}
+		if (tok.kind === TK.SYMBOL) {
+			this.next();
+			const v = tok.value;
+			if ("()[]|/.".includes(v)) return v;
+			if (v === "<") return "\\langle";
+			if (v === ">") return "\\rangle";
+			if (v === "\\") return "\\backslash";
+			return normalizeMathTextToLatex(v) || ".";
 		}
 		return ".";
 	}
 
-	private parseMatrixBody(env: string, arraySpec?: string): string {
-		let hasBraces = false;
-		if (this.peek().kind === "LBRACE") {
-			this.advance();
-			hasBraces = true;
-		}
-
+	private parseMatrix(env: string, spec?: string): string {
+		if (this.depth >= MAX_HWP_PARSE_DEPTH) return "";
+		const braced = this.peek().kind === TK.LBRACE;
+		if (braced) this.next();
 		const rows: string[][] = [];
-		let currentRow: string[] = [];
-
-		while (this.peek().kind !== "EOF") {
-			if (hasBraces && this.peek().kind === "RBRACE") {
-				break;
-			}
-			const cell = this.parseSequence({
-				stopAtRBrace: hasBraces,
-				stopAtHash: true,
-				stopAtAmp: true,
-			});
-			currentRow.push(cell);
-
-			if (this.peek().kind === "AMP") {
-				this.advance();
-				continue;
-			}
-			if (this.peek().kind === "HASH") {
-				this.advance();
-				rows.push(currentRow);
-				currentRow = [];
-				continue;
-			}
+		let row: string[] = [];
+		while (this.peek().kind !== TK.EOF && !(braced && this.peek().kind === TK.RBRACE)) {
+			row.push(this.parseSeq(braced, true, true, false, false));
+			if (this.peek().kind === TK.AMP) { this.next(); continue; }
+			if (this.peek().kind === TK.HASH) { this.next(); rows.push(row); row = []; continue; }
 			break;
 		}
-
-		if (currentRow.length > 0 && !(currentRow.length === 1 && currentRow[0] === "" && rows.length > 0)) {
-			rows.push(currentRow);
-		}
-
-		if (hasBraces && this.peek().kind === "RBRACE") {
-			this.advance();
-		}
-
-		const body = rows.map((cells) => cells.join(" & ")).join(" \\\\ ");
-		if (arraySpec) {
-			return `\\begin{${env}}{${arraySpec}} ${body} \\end{${env}}`;
-		}
-		return `\\begin{${env}} ${body} \\end{${env}}`;
+		if (row.length > 0 && !(row.length === 1 && row[0] === "" && rows.length > 0)) rows.push(row);
+		if (braced && this.peek().kind === TK.RBRACE) this.next();
+		const body = rows.map((r) => r.join(" & ")).join(" \\\\ ");
+		return spec ? `\\begin{${env}}{${spec}} ${body} \\end{${env}}` : `\\begin{${env}} ${body} \\end{${env}}`;
 	}
 
-	private parsePrimary(expectUnary: boolean): ParsedPrimary | null {
+	private parsePrimary(unary: boolean): SeqItem | null {
+		if (this.depth >= MAX_HWP_PARSE_DEPTH) return null;
+		this.depth += 1;
+		try {
+			return this.parsePrimaryInner(unary);
+		} finally {
+			this.depth -= 1;
+		}
+	}
+
+	private parsePrimaryInner(unary: boolean): SeqItem | null {
 		const tok = this.peek();
+		const k = tok.kind;
+		if (k === TK.EOF || k === TK.RBRACE || k === TK.HASH || k === TK.AMP) return null;
+		const sp = tok.hadSpace;
 
-		if (tok.kind === "EOF" || tok.kind === "RBRACE" || tok.kind === "HASH" || tok.kind === "AMP") {
-			return null;
-		}
-
-		// Grouped expression `{ ... }`
-		if (tok.kind === "LBRACE") {
-			this.advance();
-			const content = this.parseSequence({ stopAtRBrace: true });
-			if (this.peek().kind === "RBRACE") {
-				this.advance();
+		if (k === TK.WORD) {
+			this.next();
+			const w = tok.value;
+			if (w.length === 1) return { latex: w, kind: "atom", hadSpace: sp };
+			const u = tok.upper;
+			const def = WORDS[u];
+			if (!def) return { latex: w, kind: "atom", hadSpace: sp };
+			if (def.tag === W_GREEK) return { latex: GREEK[w] ?? w, kind: "atom", hadSpace: sp };
+			if (def.tag === W_BIGOP) return { latex: def.latex, kind: "bigop", hadSpace: sp };
+			if (def.tag === W_FN) return { latex: def.latex, kind: def.kind ?? "atom", hadSpace: sp };
+			if (def.tag === W_SYM) return { latex: def.latex, kind: def.kind ?? "atom", hadSpace: sp, commandOp: def.cmd };
+			if (def.tag === W_MATRIX) return { latex: this.parseMatrix(def.latex, def.spec), kind: "atom", hadSpace: sp };
+			if (def.tag === W_ACCENT) return { latex: `${def.latex}{${this.parseOperand()}}`, kind: "atom", hadSpace: sp };
+			if (def.tag === W_STYLE) {
+				let target = this.parseOperand();
+				if (u === "RM" && target.charCodeAt(0) === 92 && FUNCTIONS[target.slice(1).toUpperCase()] !== undefined) target = target.slice(1);
+				return { latex: `${def.latex}{${target}}`, kind: "atom", hadSpace: sp };
 			}
-			return {
-				latex: content,
-				kind: "atom",
-				wasBraced: true,
-				hadSpace: tok.hadSpace,
-			};
-		}
-
-		// Quoted text `"..."` -> `\text{...}`
-		if (tok.kind === "STRING") {
-			this.advance();
-			return {
-				latex: `\\text{${escapeLatexTextMode(tok.value)}}`,
-				kind: "atom",
-				wasBraced: false,
-				hadSpace: tok.hadSpace,
-			};
-		}
-
-		// Numbers
-		if (tok.kind === "NUMBER") {
-			this.advance();
-			return {
-				latex: tok.value,
-				kind: "atom",
-				wasBraced: false,
-				hadSpace: tok.hadSpace,
-			};
-		}
-
-		// Multi-character operators
-		if (tok.kind === "MULTIOP") {
-			this.advance();
-			const mapped = MULTI_OP_TO_LATEX[tok.value];
-			if (mapped) {
-				return {
-					latex: mapped.latex,
-					kind: mapped.kind,
-					wasBraced: false,
-					hadSpace: tok.hadSpace,
-					commandOp: mapped.kind === "binary" || mapped.kind === "relation",
-				};
+			// Special keywords
+			if (u === "LEFT") {
+				const l = this.parseDelim();
+				const inner = this.parseSeq(true, false, false, true, false);
+				let r = ".";
+				if (this.isWord(this.peek(), "RIGHT")) { this.next(); r = this.parseDelim(); }
+				return { latex: `\\left${l} ${inner} \\right${r}`, kind: "atom", hadSpace: sp };
 			}
-			return {
-				latex: normalizeMathTextToLatex(tok.value),
-				kind: "atom",
-				wasBraced: false,
-				hadSpace: tok.hadSpace,
-			};
-		}
-
-		// Keywords, Greek letters, functions, and identifiers
-		if (tok.kind === "WORD") {
-			const word = tok.value;
-			const upper = word.toUpperCase();
-
-			// Delimited group: LEFT <delim> ... RIGHT <delim>
-			if (upper === "LEFT") {
-				this.advance();
-				const leftDelim = this.parseDelimiterToken();
-				const inner = this.parseSequence({ stopAtRight: true, stopAtRBrace: true });
-				let rightDelim = ".";
-				if (this.isWord(this.peek(), "RIGHT")) {
-					this.advance();
-					rightDelim = this.parseDelimiterToken();
-				}
-				return {
-					latex: `\\left${leftDelim} ${inner} \\right${rightDelim}`,
-					kind: "atom",
-					wasBraced: false,
-					hadSpace: tok.hadSpace,
-				};
+			if (u === "SQRT") {
+				const bracedFirst = this.peek().kind === TK.LBRACE;
+				const first = this.parseOperand();
+				if (this.isWord(this.peek(), "OF")) { this.next(); return { latex: `\\sqrt[${first}]{${this.parseOperand()}}`, kind: "atom", hadSpace: sp }; }
+				if (bracedFirst && this.peek().kind === TK.LBRACE) return { latex: `\\sqrt[${first}]{${this.parseOperand()}}`, kind: "atom", hadSpace: sp };
+				return { latex: `\\sqrt{${first}}`, kind: "atom", hadSpace: sp };
 			}
-
-			// Radicals: `SQRT {x}`, `SQRT n OF {x}`, `SQRT {n} {x}`
-			if (upper === "SQRT") {
-				this.advance();
-				const firstStartsBrace = this.peek().kind === "LBRACE";
-				const firstArg = this.parseScriptOperand();
-
-				if (this.isWord(this.peek(), "OF")) {
-					this.advance();
-					const radicand = this.parseScriptOperand();
-					return {
-						latex: `\\sqrt[${firstArg}]{${radicand}}`,
-						kind: "atom",
-						wasBraced: false,
-						hadSpace: tok.hadSpace,
-					};
-				}
-
-				if (firstStartsBrace && this.peek().kind === "LBRACE") {
-					const radicand = this.parseScriptOperand();
-					return {
-						latex: `\\sqrt[${firstArg}]{${radicand}}`,
-						kind: "atom",
-						wasBraced: false,
-						hadSpace: tok.hadSpace,
-					};
-				}
-
-				return {
-					latex: `\\sqrt{${firstArg}}`,
-					kind: "atom",
-					wasBraced: false,
-					hadSpace: tok.hadSpace,
-				};
+			if (u === "SCALE" || u === "SIZE") { if (this.peek().kind === TK.NUMBER) this.next(); return { latex: this.parseOperand(), kind: "atom", hadSpace: sp }; }
+			if (u === "COLOR") {
+				const name = this.parseOperand().trim();
+				const target = this.parseOperand();
+				return { latex: target ? `\\color{${/^[A-Za-z0-9#]+$/.test(name) ? name : "inherit"}}{${target}}` : "", kind: "atom", hadSpace: sp };
 			}
-
-			// Matrices, cases, piles
-			const matrixDef = MATRIX_ENVIRONMENTS[upper];
-			if (matrixDef) {
-				this.advance();
-				return {
-					latex: this.parseMatrixBody(matrixDef.env, matrixDef.arraySpec),
-					kind: "atom",
-					wasBraced: false,
-					hadSpace: tok.hadSpace,
-				};
+			if (u === "LSUP") return { latex: `{}^{${this.parseOperand()}}`, kind: "atom", hadSpace: sp };
+			if (u === "LSUB") return { latex: `{}_{${this.parseOperand()}}`, kind: "atom", hadSpace: sp };
+			if (u === "UNION" || u === "INTER") {
+				const nxt = this.peek();
+				const big = this.isWord(nxt, "FROM") || this.isWord(nxt, "TO") || nxt.kind === TK.SUB || nxt.kind === TK.SUP;
+				return big
+					? { latex: u === "UNION" ? "\\bigcup" : "\\bigcap", kind: "bigop", hadSpace: sp }
+					: { latex: u === "UNION" ? "\\cup" : "\\cap", kind: "binary", hadSpace: sp, commandOp: true };
 			}
-
-			// Prefix accents & decorations (`HAT x`, `BAR {a+b}`, `BOX {x}`, etc.)
-			const accentCmd = ACCENT_COMMANDS[upper];
-			if (accentCmd) {
-				this.advance();
-				const target = this.parseScriptOperand();
-				return {
-					latex: `${accentCmd}{${target}}`,
-					kind: "atom",
-					wasBraced: false,
-					hadSpace: tok.hadSpace,
-				};
-			}
-
-			// Font style directives (`RM`, `IT`, `BOLD`, ...)
-			const styleCmd = STYLE_COMMANDS[upper];
-			if (styleCmd) {
-				this.advance();
-				let target = this.parseScriptOperand();
-				if (upper === "RM" && /^\\[A-Za-z]+$/.test(target)) {
-					const bare = target.slice(1);
-					if (FUNCTION_KEYWORDS[bare.toUpperCase()] !== undefined) {
-						target = bare;
+			if (u === "TO") return { latex: "\\to", kind: "relation", hadSpace: sp, commandOp: true };
+			if (u === "PR") return { latex: w === "Pr" ? "\\Pr" : w, kind: "atom", hadSpace: sp };
+			if (u === "PARTIAL") {
+				const nxt = this.peek();
+				if (nxt.kind === TK.WORD && !BOUNDARY_KW.has(nxt.upper) && !POSTFIX_SET.has(nxt.upper)) {
+					const nw = WORDS[nxt.upper];
+					if ((!nw || nw.tag === W_GREEK || nw.tag === W_FN) && nxt.upper !== "LEFT") {
+						const op = this.parsePrimary(true);
+						if (op) return { latex: `\\partial ${op.latex}`, kind: "atom", hadSpace: sp };
 					}
 				}
-				return {
-					latex: `${styleCmd}{${target}}`,
-					kind: "atom",
-					wasBraced: false,
-					hadSpace: tok.hadSpace,
-				};
+				return { latex: "\\partial", kind: "atom", hadSpace: sp };
 			}
-
-			// SCALE <percent> <expr> — unwrap scale factor cleanly
-			if (upper === "SCALE" || upper === "SIZE") {
-				this.advance();
-				if (this.peek().kind === "NUMBER") {
-					this.advance();
-				}
-				const target = this.parseScriptOperand();
-				return {
-					latex: target,
-					kind: "atom",
-					wasBraced: false,
-					hadSpace: tok.hadSpace,
-				};
-			}
-
-			// COLOR {name} {expr} or COLOR name {expr}
-			if (upper === "COLOR") {
-				this.advance();
-				const colorName = this.parseScriptOperand().trim();
-				const target = this.parseScriptOperand();
-				const safeColor = /^[A-Za-z0-9#]+$/.test(colorName) ? colorName : "inherit";
-				return {
-					latex: target ? `\\color{${safeColor}}{${target}}` : "",
-					kind: "atom",
-					wasBraced: false,
-					hadSpace: tok.hadSpace,
-				};
-			}
-
-			// Left superscript/subscript (`LSUP`, `LSUB`)
-			if (upper === "LSUP") {
-				this.advance();
-				const sup = this.parseScriptOperand();
-				return {
-					latex: `{}^{${sup}}`,
-					kind: "atom",
-					wasBraced: false,
-					hadSpace: tok.hadSpace,
-				};
-			}
-			if (upper === "LSUB") {
-				this.advance();
-				const sub = this.parseScriptOperand();
-				return {
-					latex: `{}_{${sub}}`,
-					kind: "atom",
-					wasBraced: false,
-					hadSpace: tok.hadSpace,
-				};
-			}
-
-			// Dual-role UNION / INTER: big operator when followed by FROM/TO, binary op otherwise
-			if (upper === "UNION" || upper === "INTER") {
-				this.advance();
-				const next = this.peek();
-				const isBig =
-					this.isWord(next, "FROM") ||
-					this.isWord(next, "TO") ||
-					next.kind === "SUB" ||
-					next.kind === "SUP";
-				if (isBig) {
-					return {
-						latex: upper === "UNION" ? "\\bigcup" : "\\bigcap",
-						kind: "bigop",
-						wasBraced: false,
-						hadSpace: tok.hadSpace,
-					};
-				}
-				return {
-					latex: upper === "UNION" ? "\\cup" : "\\cap",
-					kind: "binary",
-					wasBraced: false,
-					hadSpace: tok.hadSpace,
-					commandOp: true,
-				};
-			}
-
-			// Big / n-ary operators (`SUM`, `INT`, `LIM`, `PROD`, ...)
-			const bigOp = BIG_OPERATORS[upper];
-			if (bigOp) {
-				this.advance();
-				return {
-					latex: bigOp,
-					kind: "bigop",
-					wasBraced: false,
-					hadSpace: tok.hadSpace,
-				};
-			}
-
-			// Standalone `TO` outside bigop/FROM context -> `\to`
-			if (upper === "TO") {
-				this.advance();
-				return {
-					latex: "\\to",
-					kind: "relation",
-					wasBraced: false,
-					hadSpace: tok.hadSpace,
-					commandOp: true,
-				};
-			}
-
-			// Exact-case Greek letters (`alpha` -> `\alpha`, `Delta`/`DELTA` -> `\Delta`, `phi`/`varphi`)
-			const greek = GREEK_EXACT_MAP[word];
-			if (greek !== undefined) {
-				this.advance();
-				return {
-					latex: greek,
-					kind: "atom",
-					wasBraced: false,
-					hadSpace: tok.hadSpace,
-				};
-			}
-
-			// Exact-case `Pr`
-			if (word === "Pr") {
-				this.advance();
-				return {
-					latex: "\\Pr",
-					kind: "atom",
-					wasBraced: false,
-					hadSpace: tok.hadSpace,
-				};
-			}
-
-			// Standard functions (`sin`, `cos`, `log`, `ln`, `max`, `min`, ...)
-			const fnLatex = FUNCTION_KEYWORDS[upper];
-			if (fnLatex) {
-				this.advance();
-				return {
-					latex: fnLatex,
-					kind: upper === "MAX" || upper === "MIN" ? "bigop" : "atom",
-					wasBraced: false,
-					hadSpace: tok.hadSpace,
-				};
-			}
-
-			// Partial differential operator (`PARTIAL f OVER PARTIAL x` -> `\frac{\partial f}{\partial x}`)
-			if (upper === "PARTIAL") {
-				this.advance();
-				const next = this.peek();
-				if (next.kind === "WORD") {
-					const nextUpper = next.value.toUpperCase();
-					const isPlainOperand =
-						!STRUCTURAL_BOUNDARY_KEYWORDS.has(nextUpper) &&
-						!POSTFIX_ACCENT_KEYWORDS.has(nextUpper) &&
-						BIG_OPERATORS[nextUpper] === undefined &&
-						MATRIX_ENVIRONMENTS[nextUpper] === undefined &&
-						SYMBOL_KEYWORDS[nextUpper] === undefined &&
-						nextUpper !== "LEFT";
-					if (isPlainOperand) {
-						const operand = this.parsePrimary(true);
-						if (operand) {
-							return {
-								latex: `\\partial ${operand.latex}`,
-								kind: "atom",
-								wasBraced: false,
-								hadSpace: tok.hadSpace,
-							};
-						}
-					}
-				}
-				return {
-					latex: "\\partial",
-					kind: "atom",
-					wasBraced: false,
-					hadSpace: tok.hadSpace,
-				};
-			}
-
-			// Special Hancom symbol keywords (`INF`, `TIMES`, `CDOT`, `NABLA`, ...)
-			const sym = SYMBOL_KEYWORDS[upper];
-			if (sym) {
-				this.advance();
-				return {
-					latex: sym.latex,
-					kind: sym.kind,
-					wasBraced: false,
-					hadSpace: tok.hadSpace,
-					commandOp: sym.commandOp,
-				};
-			}
-
-			// Ordinary identifier / variable run (e.g., `x`, `dx`, `ac`)
-			this.advance();
-			return {
-				latex: word,
-				kind: "atom",
-				wasBraced: false,
-				hadSpace: tok.hadSpace,
-			};
+			return { latex: w, kind: "atom", hadSpace: sp };
 		}
-
-		// Single symbols and punctuation
-		if (tok.kind === "SYMBOL") {
-			this.advance();
+		if (k === TK.LBRACE) {
+			this.next();
+			const content = this.parseSeq(true, false, false, false, false);
+			if (this.peek().kind === TK.RBRACE) this.next();
+			return { latex: content, kind: "atom", hadSpace: sp, wasBraced: true };
+		}
+		if (k === TK.NUMBER) { this.next(); return { latex: tok.value, kind: "atom", hadSpace: sp }; }
+		if (k === TK.STRING) { this.next(); return { latex: `\\text{${escapeLatexTextMode(tok.value)}}`, kind: "atom", hadSpace: sp }; }
+		if (k === TK.MULTIOP) {
+			this.next();
+			const m = MULTI_OP_MAP[tok.value];
+			return m ? { latex: m.latex, kind: m.kind, hadSpace: sp, commandOp: m.kind === "binary" || m.kind === "relation" } : { latex: normalizeMathTextToLatex(tok.value), kind: "atom", hadSpace: sp };
+		}
+		if (k === TK.SYMBOL) {
+			this.next();
 			const ch = tok.value;
-
-			if (ch === "+" || ch === "-") {
-				return {
-					latex: ch,
-					kind: expectUnary ? "prefix" : "binary",
-					wasBraced: false,
-					hadSpace: tok.hadSpace,
-				};
-			}
-			if (ch === "=" || ch === "<" || ch === ">") {
-				return {
-					latex: ch,
-					kind: "relation",
-					wasBraced: false,
-					hadSpace: tok.hadSpace,
-				};
-			}
-			if (ch === "*" || ch === "/") {
-				return {
-					latex: ch,
-					kind: "binary",
-					wasBraced: false,
-					hadSpace: tok.hadSpace,
-				};
-			}
-			if (ch === "(" || ch === "[") {
-				return {
-					latex: ch,
-					kind: "open",
-					wasBraced: false,
-					hadSpace: tok.hadSpace,
-				};
-			}
-			if (ch === ")" || ch === "]") {
-				return {
-					latex: ch,
-					kind: "close",
-					wasBraced: false,
-					hadSpace: tok.hadSpace,
-				};
-			}
-			if (ch === "," || ch === ";") {
-				return {
-					latex: ch,
-					kind: "punct",
-					wasBraced: false,
-					hadSpace: tok.hadSpace,
-				};
-			}
-
-			return {
-				latex: normalizeMathTextToLatex(ch),
-				kind: "atom",
-				wasBraced: false,
-				hadSpace: tok.hadSpace,
-			};
+			if (ch === "+" || ch === "-") return { latex: ch, kind: unary ? "prefix" : "binary", hadSpace: sp };
+			if (ch === "=" || ch === "<" || ch === ">") return { latex: ch, kind: "relation", hadSpace: sp };
+			if (ch === "*" || ch === "/") return { latex: ch, kind: "binary", hadSpace: sp };
+			if (ch === "(" || ch === "[") return { latex: ch, kind: "open", hadSpace: sp };
+			if (ch === ")" || ch === "]") return { latex: ch, kind: "close", hadSpace: sp };
+			if (ch === "," || ch === ";") return { latex: ch, kind: "punct", hadSpace: sp };
+			return { latex: normalizeMathTextToLatex(ch), kind: "atom", hadSpace: sp };
 		}
-
-		// Stray `^` or `_` without a preceding base
-		if (tok.kind === "SUP" || tok.kind === "SUB") {
-			this.advance();
-			const operand = this.parseScriptOperand();
-			return {
-				latex: tok.kind === "SUP" ? `{}^{${operand}}` : `{}_{${operand}}`,
-				kind: "atom",
-				wasBraced: false,
-				hadSpace: tok.hadSpace,
-			};
+		if (k === TK.SUP || k === TK.SUB) {
+			this.next();
+			return { latex: k === TK.SUP ? `{}^{${this.parseOperand()}}` : `{}_{${this.parseOperand()}}`, kind: "atom", hadSpace: sp };
 		}
-
 		return null;
 	}
 }
 
-/**
- * Converts a Hancom HWP / HWPX Equation script into clean LaTeX.
- */
 export function hwpEquationToLatex(script: string): string {
 	const trimmed = script.trim();
-	if (!trimmed) {
-		return "";
-	}
-	const tokens = tokenizeHwpEquation(trimmed);
-	const parser = new HwpEquationParser(tokens);
-	return parser.parseTopLevel();
+	return trimmed ? new HwpEqParser(tokenize(trimmed)).parseTopLevel() : "";
 }

@@ -1,16 +1,5 @@
-import {
-	FileView,
-	Notice,
-	Plugin,
-	TFile,
-	type Menu,
-	type TAbstractFile,
-	type WorkspaceLeaf,
-} from "obsidian";
-import {
-	createOrOpenCompanionNote,
-	exportDocumentToMarkdownClipboard,
-} from "./companion/companion-note";
+import { FileView, Notice, Plugin, TFile, type Menu, type TAbstractFile, type WorkspaceLeaf } from "obsidian";
+import { createOrOpenCompanionNote, exportDocumentToMarkdownClipboard } from "./companion/companion-note";
 import {
 	CorruptedDocumentError,
 	getFormatBadgeLabel,
@@ -29,10 +18,7 @@ import {
 	type ViewerThemeMode,
 	type WordLayoutMode,
 } from "./contracts/types";
-import {
-	createLivePreviewEmbedExtension,
-	createOfficeEmbedPostProcessor,
-} from "./embeds";
+import { createLivePreviewEmbedExtension, createOfficeEmbedPostProcessor } from "./embeds";
 import { ExcelFormatAdapter } from "./formats/excel";
 import { HwpFormatAdapter } from "./formats/hwp";
 import { PptFormatAdapter } from "./formats/ppt";
@@ -51,44 +37,28 @@ import {
 import { NeOfficeCacheStore } from "./storage/indexeddb-cache";
 import { promptForDocumentPassword } from "./ui/password-modal";
 import { ViewerToolbar } from "./ui/toolbar";
+import { clamp } from "./utils/dom";
 import { getVaultCacheId, openFileWithDefaultApp } from "./utils/obsidian-bridge";
 
 export const VIEW_TYPE_NE_OFFICE = "ne-office-viewer";
-
-const MIN_ZOOM = 0.5;
-const MAX_ZOOM = 3.0;
 const ZOOM_STEP = 0.15;
 
-interface EphemeralSubpathState {
-	subpath?: unknown;
-}
-
-function formatByteSize(bytes: number): string {
-	if (bytes < 1024) {
-		return `${bytes} B`;
-	}
-	if (bytes < 1024 * 1024) {
-		return `${(bytes / 1024).toFixed(1)} KB`;
-	}
-	return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
+const formatByteSize = (bytes: number): string =>
+	bytes < 1024 ? `${bytes} B` : bytes < 1048576 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1048576).toFixed(2)} MB`;
 
 export class NeOfficeFileView extends FileView {
 	private readonly plugin: NeOfficeViewerPlugin;
-
 	private toolbar: ViewerToolbar | null = null;
 	private outlineEl: HTMLElement | null = null;
 	private outlineListEl: HTMLElement | null = null;
 	private viewportEl: HTMLElement | null = null;
 	private stageEl: HTMLElement | null = null;
-
 	private session: FormatRenderSession | null = null;
 	private currentAdapter: FormatRendererAdapter | null = null;
 	private sanitizationReport: SanitizationReport | null = null;
 	private outlineItems: DocumentOutlineItem[] = [];
 	private searchMatches: DocumentSearchMatch[] = [];
 	private activeMatchIndex = 0;
-
 	private themeMode: ViewerThemeMode;
 	private layoutMode: WordLayoutMode;
 	private zoom = 1;
@@ -118,52 +88,36 @@ export class NeOfficeFileView extends FileView {
 	}
 
 	override canAcceptExtension(extension: string): boolean {
-		const normalized = extension.trim().toLowerCase();
-		if (!isOfficeExtension(normalized)) {
-			return false;
-		}
-		return getEnabledExtensions(this.plugin.settings).includes(normalized);
+		const ext = extension.trim().toLowerCase();
+		return isOfficeExtension(ext) && getEnabledExtensions(this.plugin.settings).includes(ext);
 	}
 
 	override async onOpen(): Promise<void> {
 		this.contentEl.empty();
 		this.contentEl.addClass("ne-office-view");
-
 		this.toolbar = new ViewerToolbar(this.contentEl, {
 			onToggleOutline: () => this.toggleOutline(),
 			onChangeLayout: (mode) => this.setLayoutMode(mode),
 			onToggleSpeakerNotes: () => this.toggleSpeakerNotes(),
-			onZoomIn: () => this.adjustZoom(ZOOM_STEP),
-			onZoomOut: () => this.adjustZoom(-ZOOM_STEP),
+			onZoomIn: () => this.setZoom(this.zoom + ZOOM_STEP),
+			onZoomOut: () => this.setZoom(this.zoom - ZOOM_STEP),
 			onZoomFit: () => this.setZoom(1),
 			onSearchQuery: (query) => this.runSearch(query),
 			onSearchNext: () => this.stepSearch(1),
 			onSearchPrev: () => this.stepSearch(-1),
 			onSearchClose: () => this.clearSearch(),
 			onToggleThemeMode: () => this.toggleThemeMode(),
-			onCopyMarkdown: () => {
-				void this.copyMarkdownToClipboard();
-			},
-			onCreateCompanionNote: () => {
-				void this.createCompanionNote();
-			},
-			onOpenDefaultApp: () => {
-				void this.openCurrentFileInDefaultApp();
-			},
+			onCopyMarkdown: () => void this.copyMarkdownToClipboard(),
+			onCreateCompanionNote: () => void this.createCompanionNote(),
+			onOpenDefaultApp: () => void this.openCurrentFileInDefaultApp(),
 		});
 
 		const bodyEl = this.contentEl.createDiv({ cls: "ne-office-body" });
-
 		this.outlineEl = bodyEl.createDiv({ cls: "ne-office-outline ne-office-hidden" });
-		this.outlineEl.createDiv({
-			cls: "ne-office-outline-title",
-			text: t("toolbar.outline"),
-		});
+		this.outlineEl.createDiv({ cls: "ne-office-outline-title", text: t("toolbar.outline") });
 		this.outlineListEl = this.outlineEl.createEl("ul", { cls: "ne-office-outline-list" });
-
 		this.viewportEl = bodyEl.createDiv({ cls: "ne-office-viewport" });
 		this.stageEl = this.viewportEl.createDiv({ cls: "ne-office-stage" });
-
 		this.applyViewportClasses();
 
 		this.registerDomEvent(this.contentEl, "keydown", (evt: KeyboardEvent) => {
@@ -172,57 +126,35 @@ export class NeOfficeFileView extends FileView {
 				this.toolbar?.openSearch();
 			}
 		});
-
 		this.syncToolbar();
 		await Promise.resolve();
 	}
 
 	override async onLoadFile(file: TFile): Promise<void> {
 		const token = ++this.renderToken;
-		this.destroySession();
-		this.sanitizationReport = null;
-		this.outlineItems = [];
-		this.searchMatches = [];
-		this.activeMatchIndex = 0;
-
-		if (!this.stageEl) {
-			await this.onOpen();
-		}
-		if (token !== this.renderToken) {
-			return;
-		}
+		this.resetDocumentState(false);
+		if (!this.stageEl) await this.onOpen();
+		if (token !== this.renderToken) return;
 
 		this.renderStatusState(t("view.loading"));
 		this.syncToolbar();
 
 		const ext = file.extension.toLowerCase();
 		if (!isOfficeExtension(ext)) {
-			this.renderStatusState(
-				t("view.errorUnsupportedTitle"),
-				t("view.errorUnsupportedDesc"),
-				true
-			);
+			this.renderStatusState(t("view.errorUnsupportedTitle"), t("view.errorUnsupportedDesc"), true);
 			return;
 		}
-
 		if (this.pendingSubpath) {
-			const resolvedFamily = getFormatFamily(ext) ?? undefined;
-			const reparsed = parseEmbedSubpath(this.pendingSubpath, resolvedFamily);
-			if (reparsed.kind !== "none") {
-				this.pendingTarget = reparsed;
-			}
+			const reparsed = parseEmbedSubpath(this.pendingSubpath, getFormatFamily(ext) ?? undefined);
+			if (reparsed.kind !== "none") this.pendingTarget = reparsed;
 		}
 
 		const adapter = this.plugin.registry.getAdapterForExtension(ext);
 		this.currentAdapter = adapter;
-
 		if (!adapter) {
 			this.renderStatusState(
 				t("view.placeholderTitle"),
-				t("view.placeholderDesc", {
-					ext: ext.toUpperCase(),
-					size: formatByteSize(file.stat.size),
-				}),
+				t("view.placeholderDesc", { ext: ext.toUpperCase(), size: formatByteSize(file.stat.size) }),
 				true
 			);
 			this.syncToolbar();
@@ -231,28 +163,16 @@ export class NeOfficeFileView extends FileView {
 
 		try {
 			const data = await this.app.vault.readBinary(file);
-			if (token !== this.renderToken) {
-				return;
-			}
+			if (token !== this.renderToken) return;
 			await this.renderWithAdapter(adapter, file, ext, data, token);
 		} catch (error) {
-			if (token !== this.renderToken) {
-				return;
-			}
-			this.renderError(error);
+			if (token === this.renderToken) this.renderError(error);
 		}
 	}
 
 	override onUnloadFile(_file: TFile): Promise<void> {
 		this.renderToken += 1;
-		this.destroySession();
-		this.currentAdapter = null;
-		this.sanitizationReport = null;
-		this.outlineItems = [];
-		this.searchMatches = [];
-		this.activeMatchIndex = 0;
-		this.pendingTarget = null;
-		this.pendingSubpath = null;
+		this.resetDocumentState(true);
 		return Promise.resolve();
 	}
 
@@ -260,35 +180,23 @@ export class NeOfficeFileView extends FileView {
 		this.renderToken += 1;
 		this.destroySession();
 		this.toolbar?.destroy();
-		this.toolbar = null;
-		this.outlineEl = null;
-		this.outlineListEl = null;
-		this.viewportEl = null;
-		this.stageEl = null;
+		this.toolbar = this.outlineEl = this.outlineListEl = this.viewportEl = this.stageEl = null;
 		await Promise.resolve();
 	}
 
 	override setEphemeralState(state: unknown): void {
 		super.setEphemeralState(state);
-		if (!state || typeof state !== "object") {
-			return;
-		}
-		const subpath = (state as EphemeralSubpathState).subpath;
-		if (typeof subpath !== "string" || subpath.trim().length === 0) {
-			return;
-		}
+		const subpath = state && typeof state === "object" ? (state as { subpath?: unknown }).subpath : undefined;
+		if (typeof subpath !== "string" || !subpath.trim()) return;
 		const trimmed = subpath.trim();
-		const family = this.file ? getFormatFamily(this.file.extension) ?? undefined : undefined;
-		const target = parseEmbedSubpath(trimmed, family);
-		if (target.kind === "none") {
-			return;
-		}
-		this.pendingSubpath = trimmed;
-		this.pendingTarget = target;
+		const target = parseEmbedSubpath(trimmed, this.file ? getFormatFamily(this.file.extension) ?? undefined : undefined);
+		if (target.kind === "none") return;
 		if (this.session) {
-			this.pendingSubpath = null;
-			this.pendingTarget = null;
+			this.pendingSubpath = this.pendingTarget = null;
 			void this.session.navigateTo(target);
+		} else {
+			this.pendingSubpath = trimmed;
+			this.pendingTarget = target;
 		}
 	}
 
@@ -316,10 +224,7 @@ export class NeOfficeFileView extends FileView {
 
 	private toggleOutline(): void {
 		this.outlineVisible = !this.outlineVisible;
-		this.outlineEl?.toggleClass(
-			"ne-office-hidden",
-			!this.outlineVisible || this.outlineItems.length === 0
-		);
+		this.outlineEl?.toggleClass("ne-office-hidden", !this.outlineVisible || this.outlineItems.length === 0);
 		this.syncToolbar();
 	}
 
@@ -329,28 +234,18 @@ export class NeOfficeFileView extends FileView {
 		this.syncToolbar();
 	}
 
-	private adjustZoom(delta: number): void {
-		this.setZoom(this.zoom + delta);
-	}
-
 	private setZoom(nextZoom: number): void {
-		const clamped = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Number(nextZoom.toFixed(2))));
-		this.zoom = clamped;
-		this.viewportEl?.setCssProps({ "--ne-office-zoom": String(clamped) });
-		this.session?.setZoom?.(clamped);
+		this.zoom = clamp(Number(nextZoom.toFixed(2)), 0.5, 3.0);
+		this.viewportEl?.setCssProps({ "--ne-office-zoom": String(this.zoom) });
+		this.session?.setZoom?.(this.zoom);
 		this.syncToolbar();
 	}
 
 	private applyViewportClasses(): void {
-		if (!this.viewportEl) {
-			return;
-		}
+		if (!this.viewportEl) return;
 		this.viewportEl.toggleClass("ne-office-smart-dark", this.themeMode === "smart-dark");
 		this.viewportEl.toggleClass("ne-office-layout-page", this.layoutMode === "page");
-		this.viewportEl.toggleClass(
-			"ne-office-layout-continuous",
-			this.layoutMode === "continuous"
-		);
+		this.viewportEl.toggleClass("ne-office-layout-continuous", this.layoutMode === "continuous");
 		this.viewportEl.setCssProps({ "--ne-office-zoom": String(this.zoom) });
 	}
 
@@ -362,17 +257,14 @@ export class NeOfficeFileView extends FileView {
 		token: number,
 		initialPassword?: string
 	): Promise<void> {
-		if (!this.stageEl) {
-			return;
-		}
+		if (!this.stageEl) return;
 		let password = initialPassword;
 		let isRetry = false;
 
 		while (true) {
 			this.stageEl.empty();
-			let passwordCancelledInAdapter = false;
+			let cancelledInAdapter = false;
 			try {
-				const targetToApply = this.pendingTarget ?? undefined;
 				const session = await adapter.render({
 					containerEl: this.stageEl,
 					filePath: file.path,
@@ -383,21 +275,17 @@ export class NeOfficeFileView extends FileView {
 					themeMode: this.themeMode,
 					wordLayout: this.layoutMode,
 					enableMathClickCopy: this.plugin.settings.enableMathClickCopy,
-					initialTarget: targetToApply,
+					initialTarget: this.pendingTarget ?? undefined,
 					requestPassword: async (reason) => {
 						const entered = await promptForDocumentPassword(this.app, {
 							fileName: file.name,
 							isRetry: isRetry || reason === "incorrect",
 						});
-						if (entered === null) {
-							passwordCancelledInAdapter = true;
-						}
+						if (entered === null) cancelledInAdapter = true;
 						return entered;
 					},
 					onOutlineChange: (items) => {
-						if (token === this.renderToken) {
-							this.updateOutline(items);
-						}
+						if (token === this.renderToken) this.updateOutline(items);
 					},
 					onSanitizationReport: (report) => {
 						if (token === this.renderToken) {
@@ -411,55 +299,38 @@ export class NeOfficeFileView extends FileView {
 					session.destroy();
 					return;
 				}
-
 				this.session = session;
-				if (session.sanitizationReport) {
-					this.sanitizationReport = session.sanitizationReport;
-				}
+				if (session.sanitizationReport) this.sanitizationReport = session.sanitizationReport;
 				this.updateOutline(session.getOutline());
-
 				if (this.pendingTarget) {
 					const target = this.pendingTarget;
-					this.pendingTarget = null;
-					this.pendingSubpath = null;
+					this.pendingTarget = this.pendingSubpath = null;
 					await session.navigateTo(target);
 				}
-
 				this.syncToolbar();
 				return;
 			} catch (error) {
-				if (token !== this.renderToken) {
+				if (token !== this.renderToken) return;
+				if (!(error instanceof PasswordRequiredError)) throw error;
+				if (error.reason === "unsupported-encryption") {
+					this.renderStatusState(t("view.errorUnsupportedTitle"), error.message || t("view.errorUnsupportedDesc"), true);
 					return;
 				}
-				if (error instanceof PasswordRequiredError) {
-					if (error.reason === "unsupported-encryption") {
-						this.renderStatusState(
-							t("view.errorUnsupportedTitle"),
-							error.message || t("view.errorUnsupportedDesc"),
-							true
-						);
-						return;
-					}
-					if (passwordCancelledInAdapter) {
-						this.renderPasswordCancelledState(adapter, file, extension, data, token);
-						return;
-					}
-					const entered = await promptForDocumentPassword(this.app, {
-						fileName: file.name,
-						isRetry: isRetry || error.reason === "incorrect",
-					});
-					if (token !== this.renderToken) {
-						return;
-					}
-					if (entered === null) {
-						this.renderPasswordCancelledState(adapter, file, extension, data, token);
-						return;
-					}
-					password = entered;
-					isRetry = true;
-					continue;
+				if (cancelledInAdapter) {
+					this.renderPasswordCancelledState(adapter, file, extension, data, token);
+					return;
 				}
-				throw error;
+				const entered = await promptForDocumentPassword(this.app, {
+					fileName: file.name,
+					isRetry: isRetry || error.reason === "incorrect",
+				});
+				if (token !== this.renderToken) return;
+				if (entered === null) {
+					this.renderPasswordCancelledState(adapter, file, extension, data, token);
+					return;
+				}
+				password = entered;
+				isRetry = true;
 			}
 		}
 	}
@@ -471,93 +342,52 @@ export class NeOfficeFileView extends FileView {
 		data: ArrayBuffer,
 		token: number
 	): void {
-		if (!this.stageEl) {
-			return;
-		}
-		this.stageEl.empty();
-		const card = this.stageEl.createDiv({ cls: "ne-office-state" });
-		card.createEl("h3", {
-			cls: "ne-office-state-title",
-			text: t("view.passwordCancelledTitle"),
-		});
-		card.createEl("p", {
-			cls: "ne-office-state-desc",
-			text: t("view.passwordCancelledDesc"),
-		});
-		const actions = card.createDiv({ cls: "ne-office-state-actions" });
-		const retryBtn = actions.createEl("button", {
-			cls: "mod-cta",
-			text: t("view.retryUnlock"),
-			attr: { type: "button" },
-		});
+		const actions = this.buildStateCard(t("view.passwordCancelledTitle"), t("view.passwordCancelledDesc"));
+		if (!actions) return;
+		const retryBtn = actions.createEl("button", { cls: "mod-cta", text: t("view.retryUnlock"), attr: { type: "button" } });
 		retryBtn.addEventListener("click", () => {
-			if (token !== this.renderToken) {
-				return;
-			}
+			if (token !== this.renderToken) return;
 			void this.renderWithAdapter(adapter, file, extension, data, token).catch((error: unknown) => {
-				if (token === this.renderToken) {
-					this.renderError(error);
-				}
+				if (token === this.renderToken) this.renderError(error);
 			});
 		});
-		const openBtn = actions.createEl("button", {
-			text: t("toolbar.openInDefaultApp"),
-			attr: { type: "button" },
-		});
-		openBtn.addEventListener("click", () => {
-			void this.openCurrentFileInDefaultApp();
-		});
+		const openBtn = actions.createEl("button", { text: t("toolbar.openInDefaultApp"), attr: { type: "button" } });
+		openBtn.addEventListener("click", () => void this.openCurrentFileInDefaultApp());
 	}
 
 	private renderStatusState(title: string, desc?: string, showOpenDefault = false): void {
-		if (!this.stageEl) {
-			return;
-		}
+		const actions = this.buildStateCard(title, desc, showOpenDefault && Boolean(this.file));
+		if (!actions) return;
+		const openBtn = actions.createEl("button", {
+			cls: "mod-cta",
+			text: t("toolbar.openInDefaultApp"),
+			attr: { type: "button" },
+		});
+		openBtn.addEventListener("click", () => void this.openCurrentFileInDefaultApp());
+	}
+
+	private buildStateCard(title: string, desc?: string, withActions = true): HTMLElement | null {
+		if (!this.stageEl) return null;
 		this.stageEl.empty();
 		const card = this.stageEl.createDiv({ cls: "ne-office-state" });
 		card.createEl("h3", { cls: "ne-office-state-title", text: title });
-		if (desc) {
-			card.createEl("p", { cls: "ne-office-state-desc", text: desc });
-		}
-		if (showOpenDefault && this.file) {
-			const actions = card.createDiv({ cls: "ne-office-state-actions" });
-			const openBtn = actions.createEl("button", {
-				cls: "mod-cta",
-				text: t("toolbar.openInDefaultApp"),
-				attr: { type: "button" },
-			});
-			openBtn.addEventListener("click", () => {
-				void this.openCurrentFileInDefaultApp();
-			});
-		}
+		if (desc) card.createEl("p", { cls: "ne-office-state-desc", text: desc });
+		return withActions ? card.createDiv({ cls: "ne-office-state-actions" }) : null;
 	}
 
 	private renderError(error: unknown): void {
 		if (error instanceof CorruptedDocumentError) {
-			this.renderStatusState(
-				t("view.errorCorruptedTitle"),
-				error.message || t("view.errorCorruptedDesc"),
-				true
-			);
-			return;
+			this.renderStatusState(t("view.errorCorruptedTitle"), error.message || t("view.errorCorruptedDesc"), true);
+		} else if (error instanceof UnsupportedStructureError) {
+			this.renderStatusState(t("view.errorUnsupportedTitle"), error.message || t("view.errorUnsupportedDesc"), true);
+		} else {
+			this.renderStatusState(t("view.errorGenericTitle"), error instanceof Error ? error.message : String(error), true);
 		}
-		if (error instanceof UnsupportedStructureError) {
-			this.renderStatusState(
-				t("view.errorUnsupportedTitle"),
-				error.message || t("view.errorUnsupportedDesc"),
-				true
-			);
-			return;
-		}
-		const message = error instanceof Error ? error.message : String(error);
-		this.renderStatusState(t("view.errorGenericTitle"), message, true);
 	}
 
 	private updateOutline(items: DocumentOutlineItem[]): void {
 		this.outlineItems = items;
-		if (!this.outlineEl || !this.outlineListEl) {
-			return;
-		}
+		if (!this.outlineEl || !this.outlineListEl) return;
 		this.outlineListEl.empty();
 		if (items.length === 0) {
 			this.outlineEl.addClass("ne-office-hidden");
@@ -566,17 +396,13 @@ export class NeOfficeFileView extends FileView {
 		}
 		const family = this.file ? getFormatFamily(this.file.extension) ?? undefined : undefined;
 		for (const item of items) {
-			const li = this.outlineListEl.createEl("li");
-			const btn = li.createEl("button", {
+			const btn = this.outlineListEl.createEl("li").createEl("button", {
 				cls: "ne-office-outline-item",
 				text: item.title,
 				attr: { type: "button" },
 			});
 			btn.setCssProps({ "--ne-outline-depth": String(Math.max(0, item.level - 1)) });
-			btn.addEventListener("click", () => {
-				const target = item.target ?? parseEmbedSubpath(item.subpath, family);
-				void this.session?.navigateTo(target);
-			});
+			btn.addEventListener("click", () => void this.session?.navigateTo(item.target ?? parseEmbedSubpath(item.subpath, family)));
 		}
 		this.outlineEl.toggleClass("ne-office-hidden", !this.outlineVisible);
 		this.syncToolbar();
@@ -596,17 +422,13 @@ export class NeOfficeFileView extends FileView {
 		}
 		this.searchMatches = this.session.search(trimmed);
 		this.activeMatchIndex = 0;
-		if (this.searchMatches.length > 0) {
-			this.session.highlightMatch(0);
-		}
+		if (this.searchMatches.length > 0) this.session.highlightMatch(0);
 		this.syncToolbar();
 	}
 
 	private stepSearch(direction: 1 | -1): void {
 		const total = this.searchMatches.length;
-		if (!this.session || total === 0) {
-			return;
-		}
+		if (!this.session || total === 0) return;
 		this.activeMatchIndex = (this.activeMatchIndex + direction + total) % total;
 		this.session.highlightMatch(this.activeMatchIndex);
 		this.syncToolbar();
@@ -628,28 +450,17 @@ export class NeOfficeFileView extends FileView {
 	}
 
 	private async createCompanionNote(): Promise<void> {
-		if (!this.file) {
-			return;
-		}
-		await createOrOpenCompanionNote(this.plugin, this.file, {
-			activeSession: this.session,
-		});
+		if (this.file) await createOrOpenCompanionNote(this.plugin, this.file, { activeSession: this.session });
 	}
 
 	private async openCurrentFileInDefaultApp(): Promise<void> {
-		if (!this.file) {
-			return;
-		}
-		const opened = await openFileWithDefaultApp(this.app, this.file.path);
-		if (!opened) {
+		if (this.file && !(await openFileWithDefaultApp(this.app, this.file.path))) {
 			new Notice(t("toast.openDefaultAppFailed"));
 		}
 	}
 
 	private syncToolbar(): void {
-		if (!this.toolbar) {
-			return;
-		}
+		if (!this.toolbar) return;
 		const caps = this.currentAdapter?.capabilities;
 		const family = this.file ? getFormatFamily(this.file.extension) : null;
 		this.toolbar.updateState({
@@ -669,24 +480,30 @@ export class NeOfficeFileView extends FileView {
 		});
 	}
 
+	private resetDocumentState(clearPending: boolean): void {
+		this.destroySession();
+		if (clearPending) {
+			this.currentAdapter = this.pendingTarget = this.pendingSubpath = null;
+		}
+		this.sanitizationReport = null;
+		this.outlineItems = [];
+		this.searchMatches = [];
+		this.activeMatchIndex = 0;
+	}
+
 	private destroySession(): void {
-		if (this.session) {
-			try {
-				this.session.destroy();
-			} finally {
-				this.session = null;
-			}
+		if (!this.session) return;
+		try {
+			this.session.destroy();
+		} finally {
+			this.session = null;
 		}
 	}
 }
 
 function isVaultTFile(candidate: TAbstractFile | null | undefined): candidate is TFile {
-	if (!candidate) {
-		return false;
-	}
-	if (typeof TFile === "function" && candidate instanceof TFile) {
-		return true;
-	}
+	if (!candidate) return false;
+	if (typeof TFile === "function" && candidate instanceof TFile) return true;
 	const maybe = candidate as { extension?: unknown; basename?: unknown };
 	return typeof maybe.extension === "string" && typeof maybe.basename === "string";
 }
@@ -701,153 +518,56 @@ export default class NeOfficeViewerPlugin extends Plugin implements NeOfficeSett
 
 	override async onload(): Promise<void> {
 		await this.loadSettings();
-
-		this.cache = new NeOfficeCacheStore({
-			vaultId: getVaultCacheId(this.app),
-		});
-
+		this.cache = new NeOfficeCacheStore({ vaultId: getVaultCacheId(this.app) });
 		this.registerBuiltInAdapters();
 		this.indexer = new VaultOfficeIndexer(this);
 
 		this.registerView(VIEW_TYPE_NE_OFFICE, (leaf) => new NeOfficeFileView(leaf, this));
 		this.registerEnabledExtensions();
-
-		// Inline Markdown embeds: Reading View post-processor + CodeMirror 6 Live Preview extension.
 		this.registerMarkdownPostProcessor(createOfficeEmbedPostProcessor(this));
 		this.registerEditorExtension(createLivePreviewEmbedExtension(this));
-
 		this.addSettingTab(new NeOfficeSettingTab(this.app, this));
+		this.addRibbonIcon("file-search", t("command.searchVault"), () => this.openVaultSearchModal());
 
-		this.addRibbonIcon("file-search", t("command.searchVault"), () => {
-			this.openVaultSearchModal();
-		});
-
-		this.addCommand({
-			id: "search-office-documents",
-			name: t("command.searchVault"),
-			callback: () => {
-				this.openVaultSearchModal();
-			},
-		});
-
-		this.addCommand({
-			id: "create-companion-note",
-			name: t("command.createCompanionNote"),
-			checkCallback: (checking) => {
-				const resolved = this.resolveActiveSupportedFile();
-				if (!resolved) {
-					return false;
-				}
-				if (!checking) {
-					void this.createCompanionNoteForFile(resolved.file, resolved.session);
-				}
-				return true;
-			},
-		});
-
-		this.addCommand({
-			id: "export-to-markdown",
-			name: t("command.exportToMarkdown"),
-			checkCallback: (checking) => {
-				const resolved = this.resolveActiveSupportedFile();
-				if (!resolved) {
-					return false;
-				}
-				if (!checking) {
-					void this.exportFileToMarkdown(resolved.file, resolved.session);
-				}
-				return true;
-			},
-		});
-
+		this.addCommand({ id: "search-office-documents", name: t("command.searchVault"), callback: () => this.openVaultSearchModal() });
+		this.addFileCommand("create-companion-note", t("command.createCompanionNote"), (f, s) => this.createCompanionNoteForFile(f, s));
+		this.addFileCommand("export-to-markdown", t("command.exportToMarkdown"), (f, s) => this.exportFileToMarkdown(f, s));
 		this.addCommand({
 			id: "toggle-smart-dark-mode",
 			name: t("command.toggleSmartDark"),
 			checkCallback: (checking) => {
 				const activeView = this.app.workspace.getActiveViewOfType(NeOfficeFileView);
-				if (!activeView) {
-					return false;
-				}
-				if (!checking) {
-					activeView.toggleThemeMode();
-				}
+				if (!activeView) return false;
+				if (!checking) activeView.toggleThemeMode();
 				return true;
 			},
 		});
-
 		this.addCommand({
 			id: "clear-offline-cache",
 			name: t("command.clearCache"),
-			callback: () => {
-				void this.clearCache().then(() => {
-					new Notice(t("toast.cacheCleared"));
-				});
-			},
+			callback: () => void this.clearCache().then(() => new Notice(t("toast.cacheCleared"))),
 		});
 
-		// Strictly opt-in File Explorer context menu actions for supported Office, Hangul, and TIFF files.
 		this.registerEvent(
 			this.app.workspace.on("file-menu", (menu: Menu, abstractFile: TAbstractFile) => {
-				if (!this.isSupportedOfficeFile(abstractFile)) {
-					return;
-				}
-				menu.addItem((item) => {
-					item
-						.setTitle(t("menu.createCompanionNote"))
-						.setIcon("file-plus-2")
-						.onClick(() => {
-							void this.createCompanionNoteForFile(abstractFile);
-						});
-				});
-				menu.addItem((item) => {
-					item
-						.setTitle(t("menu.exportToMarkdown"))
-						.setIcon("clipboard-copy")
-						.onClick(() => {
-							void this.exportFileToMarkdown(abstractFile);
-						});
-				});
+				if (!this.isSupportedOfficeFile(abstractFile)) return;
+				menu.addItem((item) =>
+					item.setTitle(t("menu.createCompanionNote")).setIcon("file-plus-2").onClick(() => void this.createCompanionNoteForFile(abstractFile))
+				);
+				menu.addItem((item) =>
+					item.setTitle(t("menu.exportToMarkdown")).setIcon("clipboard-copy").onClick(() => void this.exportFileToMarkdown(abstractFile))
+				);
 			})
 		);
 
-		// Keep IndexedDB search index and parsed cache aligned with vault changes.
-		this.registerEvent(
-			this.app.vault.on("delete", (abstractFile: TAbstractFile) => {
-				if (isVaultTFile(abstractFile)) {
-					void this.indexer.handleFileDeleted(abstractFile.path);
-				}
-			})
-		);
-		this.registerEvent(
-			this.app.vault.on("rename", (abstractFile: TAbstractFile, oldPath: string) => {
-				if (isVaultTFile(abstractFile)) {
-					void this.indexer.handleFileRenamed(oldPath, abstractFile);
-				}
-			})
-		);
-		this.registerEvent(
-			this.app.vault.on("modify", (abstractFile: TAbstractFile) => {
-				if (isVaultTFile(abstractFile)) {
-					this.indexer.handleFileChanged(abstractFile);
-				}
-			})
-		);
-		this.registerEvent(
-			this.app.vault.on("create", (abstractFile: TAbstractFile) => {
-				if (isVaultTFile(abstractFile)) {
-					this.indexer.handleFileChanged(abstractFile);
-				}
-			})
-		);
+		this.registerEvent(this.app.vault.on("delete", (f) => { if (isVaultTFile(f)) void this.indexer.handleFileDeleted(f.path); }));
+		this.registerEvent(this.app.vault.on("rename", (f, oldPath) => { if (isVaultTFile(f)) void this.indexer.handleFileRenamed(oldPath, f); }));
+		this.registerEvent(this.app.vault.on("modify", (f) => { if (isVaultTFile(f)) this.indexer.handleFileChanged(f); }));
+		this.registerEvent(this.app.vault.on("create", (f) => { if (isVaultTFile(f)) this.indexer.handleFileChanged(f); }));
 
-		if (
-			this.settings.enableBackgroundSearchIndex &&
-			typeof this.app.workspace?.onLayoutReady === "function"
-		) {
+		if (this.settings.enableBackgroundSearchIndex && typeof this.app.workspace?.onLayoutReady === "function") {
 			this.app.workspace.onLayoutReady(() => {
-				if (this.settings.enableBackgroundSearchIndex) {
-					void this.indexer.syncVaultIndex();
-				}
+				if (this.settings.enableBackgroundSearchIndex) void this.indexer.syncVaultIndex();
 			});
 		}
 	}
@@ -866,68 +586,67 @@ export default class NeOfficeViewerPlugin extends Plugin implements NeOfficeSett
 		return modal;
 	}
 
-	private isSupportedOfficeFile(abstractFile: TAbstractFile | null | undefined): abstractFile is TFile {
-		if (!isVaultTFile(abstractFile)) {
-			return false;
-		}
-		const ext = abstractFile.extension.toLowerCase();
-		if (!isOfficeExtension(ext)) {
-			return false;
-		}
-		return (
-			getEnabledExtensions(this.settings).includes(ext) &&
-			this.registry.hasAdapterForExtension(ext)
-		);
+	private addFileCommand(
+		id: string,
+		name: string,
+		run: (file: TFile, session: FormatRenderSession | null) => Promise<void>
+	): void {
+		this.addCommand({
+			id,
+			name,
+			checkCallback: (checking) => {
+				const resolved = this.resolveActiveSupportedFile();
+				if (!resolved) return false;
+				if (!checking) void run(resolved.file, resolved.session);
+				return true;
+			},
+		});
 	}
 
-	private resolveActiveSupportedFile(): {
-		file: TFile;
-		session: FormatRenderSession | null;
-	} | null {
+	private isSupportedOfficeFile(abstractFile: TAbstractFile | null | undefined): abstractFile is TFile {
+		if (!isVaultTFile(abstractFile)) return false;
+		const ext = abstractFile.extension.toLowerCase();
+		return isOfficeExtension(ext) && getEnabledExtensions(this.settings).includes(ext) && this.registry.hasAdapterForExtension(ext);
+	}
+
+	private resolveActiveSupportedFile(): { file: TFile; session: FormatRenderSession | null } | null {
 		const activeView = this.app.workspace.getActiveViewOfType(NeOfficeFileView);
 		const viewFile = activeView?.getActiveFile();
 		if (activeView && viewFile && this.isSupportedOfficeFile(viewFile)) {
 			return { file: viewFile, session: activeView.getActiveSession() };
 		}
 		const activeFile = this.app.workspace.getActiveFile();
-		if (activeFile && this.isSupportedOfficeFile(activeFile)) {
-			return { file: activeFile, session: null };
-		}
-		return null;
+		return activeFile && this.isSupportedOfficeFile(activeFile) ? { file: activeFile, session: null } : null;
 	}
 
-	async createCompanionNoteForFile(
-		file: TFile,
-		activeSession?: FormatRenderSession | null
-	): Promise<void> {
+	async createCompanionNoteForFile(file: TFile, activeSession?: FormatRenderSession | null): Promise<void> {
 		await createOrOpenCompanionNote(this, file, { activeSession });
 	}
 
-	async exportFileToMarkdown(
-		file: TFile,
-		activeSession?: FormatRenderSession | null
-	): Promise<void> {
+	async exportFileToMarkdown(file: TFile, activeSession?: FormatRenderSession | null): Promise<void> {
 		await exportDocumentToMarkdownClipboard(this, file, activeSession);
 	}
 
 	registerBuiltInAdapters(): void {
-		this.registerFormatAdapter(new WordFormatAdapter());
-		this.registerFormatAdapter(new PptFormatAdapter());
-		this.registerFormatAdapter(new ExcelFormatAdapter());
-		this.registerFormatAdapter(new HwpFormatAdapter());
-		this.registerFormatAdapter(new TiffFormatAdapter());
+		for (const adapter of [
+			new WordFormatAdapter(),
+			new PptFormatAdapter(),
+			new ExcelFormatAdapter(),
+			new HwpFormatAdapter(),
+			new TiffFormatAdapter(),
+		]) {
+			this.registerFormatAdapter(adapter);
+		}
 	}
 
 	registerEnabledExtensions(): OfficeExtension[] {
 		this.registeredExtensions.clear();
 		this.skippedExtensions.clear();
-		const enabledExtensions = getEnabledExtensions(this.settings);
-		for (const ext of enabledExtensions) {
+		for (const ext of getEnabledExtensions(this.settings)) {
 			try {
 				this.registerExtensions([ext], VIEW_TYPE_NE_OFFICE);
 				this.registeredExtensions.add(ext);
 			} catch {
-				// Another plugin already claimed this extension; keep loading all remaining extensions.
 				this.skippedExtensions.add(ext);
 			}
 		}
@@ -943,8 +662,7 @@ export default class NeOfficeViewerPlugin extends Plugin implements NeOfficeSett
 	}
 
 	async loadSettings(): Promise<void> {
-		const raw = (await this.loadData()) as Partial<NeOfficeViewerSettings> | null;
-		this.settings = mergeSettings(raw);
+		this.settings = mergeSettings((await this.loadData()) as Partial<NeOfficeViewerSettings> | null);
 	}
 
 	async saveSettings(): Promise<void> {

@@ -2,6 +2,7 @@ import {
 	buildCumulativeOffsets,
 	DEFAULT_COL_WIDTH_PX,
 	DEFAULT_ROW_HEIGHT_PX,
+	type CellStyleMeta,
 	type ParsedSheetModel,
 	type SheetCellData,
 } from "./excel-utils";
@@ -11,161 +12,160 @@ export interface DecodedDelimitedText {
 	encoding: "utf-8" | "utf-16le" | "utf-16be" | "euc-kr";
 }
 
-const LEADING_ZERO_INT_PATTERN = /^-?0\d+$/;
-const PURE_NUMBER_PATTERN = /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+const LEADING_ZERO_INT_RE = /^-?0\d+$/;
+const PURE_NUMBER_RE = /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+const LEFT_STYLE: CellStyleMeta = { align: "left" };
+const RIGHT_STYLE: CellStyleMeta = { align: "right" };
+const CENTER_STYLE: CellStyleMeta = { align: "center" };
 
-/**
- * Decodes CSV/TSV bytes with automatic encoding detection:
- * UTF-8 BOM / UTF-16 BOM -> strict UTF-8 (`{ fatal: true }`) -> Korean EUC-KR fallback.
- */
 export function decodeDelimitedBytes(bytes: Uint8Array): DecodedDelimitedText {
-	if (
-		bytes.byteLength >= 3 &&
-		bytes[0] === 0xef &&
-		bytes[1] === 0xbb &&
-		bytes[2] === 0xbf
-	) {
-		const text = new TextDecoder("utf-8").decode(bytes.subarray(3));
-		return { text, encoding: "utf-8" };
+	if (bytes.byteLength >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+		return { text: new TextDecoder("utf-8").decode(bytes.subarray(3)), encoding: "utf-8" };
 	}
-
 	if (bytes.byteLength >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
-		const text = new TextDecoder("utf-16le").decode(bytes.subarray(2));
-		return { text, encoding: "utf-16le" };
+		return { text: new TextDecoder("utf-16le").decode(bytes.subarray(2)), encoding: "utf-16le" };
 	}
-
 	if (bytes.byteLength >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
-		const text = new TextDecoder("utf-16be").decode(bytes.subarray(2));
-		return { text, encoding: "utf-16be" };
+		return { text: new TextDecoder("utf-16be").decode(bytes.subarray(2)), encoding: "utf-16be" };
 	}
-
 	try {
-		const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-		return { text, encoding: "utf-8" };
+		return { text: new TextDecoder("utf-8", { fatal: true }).decode(bytes), encoding: "utf-8" };
 	} catch {
-		const text = new TextDecoder("euc-kr").decode(bytes);
-		return { text, encoding: "euc-kr" };
+		return { text: new TextDecoder("euc-kr").decode(bytes), encoding: "euc-kr" };
 	}
 }
 
-/**
- * Strict RFC-4180 CSV/TSV parser supporting quoted fields, escaped quotes (`""`),
- * embedded CR/LF inside quotes, and preserving raw strings intact.
- */
 export function parseRfc4180Rows(text: string, delimiter: "," | "\t"): string[][] {
-	const rows: string[][] = [];
-	let currentRow: string[] = [];
-	let field = "";
-	let inQuotes = false;
-	let fieldStarted = false;
-
 	const len = text.length;
-	for (let i = 0; i < len; i += 1) {
-		const ch = text[i] ?? "";
+	if (len === 0) return [];
+	const rows: string[][] = [];
+	const delimCode = delimiter.charCodeAt(0);
+	let i = 0;
+	let nextDelim = text.indexOf(delimiter);
+	let nextNl = text.indexOf("\n");
+	let nextCr = text.indexOf("\r");
+	let nextQuote = text.indexOf('"');
 
-		if (inQuotes) {
-			if (ch === '"') {
-				if (i + 1 < len && text[i + 1] === '"') {
-					field += '"';
-					i += 1;
+	const advanceLineBreak = (): void => {
+		i += text.charCodeAt(i) === 13 && i + 1 < len && text.charCodeAt(i + 1) === 10 ? 2 : 1;
+	};
+
+	const findUnquotedEnd = (from: number): number => {
+		if (nextDelim >= 0 && nextDelim < from) nextDelim = text.indexOf(delimiter, from);
+		if (nextNl >= 0 && nextNl < from) nextNl = text.indexOf("\n", from);
+		if (nextCr >= 0 && nextCr < from) nextCr = text.indexOf("\r", from);
+		let end = len;
+		if (nextDelim >= 0 && nextDelim < end) end = nextDelim;
+		if (nextNl >= 0 && nextNl < end) end = nextNl;
+		if (nextCr >= 0 && nextCr < end) end = nextCr;
+		return end;
+	};
+
+	while (i < len) {
+		if (nextNl >= 0 && nextNl < i) nextNl = text.indexOf("\n", i);
+		if (nextCr >= 0 && nextCr < i) nextCr = text.indexOf("\r", i);
+		if (nextQuote >= 0 && nextQuote < i) nextQuote = text.indexOf('"', i);
+
+		const lineEnd =
+			nextNl < 0
+				? nextCr < 0
+					? len
+					: nextCr
+				: nextCr < 0
+					? nextNl
+					: nextNl < nextCr
+						? nextNl
+						: nextCr;
+
+		if (nextQuote < 0 || nextQuote >= lineEnd) {
+			const row: string[] = [];
+			let s = i;
+			while (true) {
+				if (nextDelim >= 0 && nextDelim < s) nextDelim = text.indexOf(delimiter, s);
+				if (nextDelim < 0 || nextDelim >= lineEnd) {
+					row.push(text.slice(s, lineEnd));
+					break;
+				}
+				row.push(text.slice(s, nextDelim));
+				s = nextDelim + 1;
+			}
+			rows.push(row);
+			i = lineEnd;
+			if (i < len) advanceLineBreak();
+			continue;
+		}
+
+		const row: string[] = [];
+		let rowOpen = true;
+		while (rowOpen) {
+			if (i < len && text.charCodeAt(i) === 34) {
+				let start = i + 1;
+				let q = text.indexOf('"', start);
+				let val = "";
+				while (q >= 0 && q + 1 < len && text.charCodeAt(q + 1) === 34) {
+					val += text.slice(start, q + 1);
+					start = q + 2;
+					q = text.indexOf('"', start);
+				}
+				if (q < 0) {
+					row.push(val + text.slice(start));
+					i = len;
+					rowOpen = false;
 				} else {
-					inQuotes = false;
+					val += text.slice(start, q);
+					i = q + 1;
+					const code = i < len ? text.charCodeAt(i) : -1;
+					if (code === delimCode) {
+						row.push(val);
+						i += 1;
+					} else if (code === 10 || code === 13) {
+						row.push(val);
+						advanceLineBreak();
+						rowOpen = false;
+					} else if (code < 0) {
+						row.push(val);
+						rowOpen = false;
+					} else {
+						const end = findUnquotedEnd(i);
+						row.push(val + text.slice(i, end));
+						i = end;
+						if (i < len && text.charCodeAt(i) === delimCode) {
+							i += 1;
+						} else {
+							if (i < len) advanceLineBreak();
+							rowOpen = false;
+						}
+					}
 				}
 			} else {
-				field += ch;
+				const end = findUnquotedEnd(i);
+				row.push(text.slice(i, end));
+				i = end;
+				if (i < len && text.charCodeAt(i) === delimCode) {
+					i += 1;
+				} else {
+					if (i < len) advanceLineBreak();
+					rowOpen = false;
+				}
 			}
-			continue;
 		}
-
-		if (ch === '"' && !fieldStarted) {
-			inQuotes = true;
-			fieldStarted = true;
-			continue;
-		}
-
-		if (ch === delimiter) {
-			currentRow.push(field);
-			field = "";
-			fieldStarted = false;
-			continue;
-		}
-
-		if (ch === "\r") {
-			if (i + 1 < len && text[i + 1] === "\n") {
-				i += 1;
-			}
-			currentRow.push(field);
-			rows.push(currentRow);
-			currentRow = [];
-			field = "";
-			fieldStarted = false;
-			continue;
-		}
-
-		if (ch === "\n") {
-			currentRow.push(field);
-			rows.push(currentRow);
-			currentRow = [];
-			field = "";
-			fieldStarted = false;
-			continue;
-		}
-
-		field += ch;
-		fieldStarted = true;
+		rows.push(row);
 	}
-
-	if (fieldStarted || currentRow.length > 0) {
-		currentRow.push(field);
-		rows.push(currentRow);
-	}
-
 	return rows;
 }
 
 function toDelimitedCell(rawText: string): SheetCellData {
 	const trimmed = rawText.trim();
-	if (!trimmed) {
-		return { text: rawText, raw: rawText, type: "s" };
-	}
-
-	// Preserve leading-zero identifiers (e.g. "00123", "01012345678") strictly as text!
-	if (LEADING_ZERO_INT_PATTERN.test(trimmed)) {
-		return {
-			raw: rawText,
-			text: rawText,
-			type: "s",
-			style: { align: "left" },
-		};
-	}
-
-	if (PURE_NUMBER_PATTERN.test(trimmed)) {
+	if (!trimmed) return { text: rawText, raw: rawText, type: "s" };
+	if (LEADING_ZERO_INT_RE.test(trimmed)) return { raw: rawText, text: rawText, type: "s", style: LEFT_STYLE };
+	if (PURE_NUMBER_RE.test(trimmed)) {
 		const parsed = Number(trimmed);
-		if (Number.isFinite(parsed)) {
-			return {
-				raw: parsed,
-				text: rawText,
-				type: "n",
-				style: { align: "right" },
-			};
-		}
+		if (Number.isFinite(parsed)) return { raw: parsed, text: rawText, type: "n", style: RIGHT_STYLE };
 	}
-
 	if (trimmed === "TRUE" || trimmed === "FALSE") {
-		return {
-			raw: trimmed === "TRUE",
-			text: trimmed,
-			type: "b",
-			style: { align: "center" },
-		};
+		return { raw: trimmed === "TRUE", text: trimmed, type: "b", style: CENTER_STYLE };
 	}
-
-	return {
-		raw: rawText,
-		text: rawText,
-		type: "s",
-		style: { align: "left" },
-	};
+	return { raw: rawText, text: rawText, type: "s", style: LEFT_STYLE };
 }
 
 export function parseDelimitedSheet(
@@ -177,43 +177,39 @@ export function parseDelimitedSheet(
 	const rawRows = parseRfc4180Rows(decoded.text, delimiter);
 	const rowCount = rawRows.length;
 	let colCount = 0;
-
-	const cellRows: SheetCellData[][] = new Array<SheetCellData[]>(rowCount);
 	const maxColChars: number[] = [];
 
 	for (let r = 0; r < rowCount; r += 1) {
-		const rawRow = rawRows[r] ?? [];
-		if (rawRow.length > colCount) {
-			colCount = rawRow.length;
-		}
-		const cells: SheetCellData[] = new Array<SheetCellData>(rawRow.length);
-		for (let c = 0; c < rawRow.length; c += 1) {
-			const val = rawRow[c] ?? "";
-			cells[c] = toDelimitedCell(val);
-			if (r < 200) {
-				const charLen = Math.min(40, val.length);
-				if (charLen > (maxColChars[c] ?? 0)) {
-					maxColChars[c] = charLen;
-				}
+		const rawRow = rawRows[r]!;
+		if (rawRow.length > colCount) colCount = rawRow.length;
+		if (r < 200) {
+			for (let c = 0; c < rawRow.length; c += 1) {
+				const charLen = Math.min(40, (rawRow[c] ?? "").length);
+				if (charLen > (maxColChars[c] ?? 0)) maxColChars[c] = charLen;
 			}
 		}
-		cellRows[r] = cells;
 	}
 
 	const colWidths = new Float64Array(colCount);
 	for (let c = 0; c < colCount; c += 1) {
-		const chars = maxColChars[c] ?? 10;
-		colWidths[c] = Math.max(76, Math.min(320, Math.round(chars * 8.5 + 24)));
+		colWidths[c] = Math.max(76, Math.min(320, Math.round((maxColChars[c] ?? 10) * 8.5 + 24)));
 	}
-	if (colWidths.length === 0) {
-		// Ensure valid empty sheet geometry
-	}
-
 	const rowHeights = new Float64Array(rowCount);
 	rowHeights.fill(DEFAULT_ROW_HEIGHT_PX);
 
-	const colOffsets = buildCumulativeOffsets(colWidths);
-	const rowOffsets = buildCumulativeOffsets(rowHeights);
+	const stride = Math.max(1, colCount);
+	const cellCache = new Map<number, SheetCellData>();
+	const getCell = (r: number, c: number): SheetCellData | undefined => {
+		const val = rawRows[r]?.[c];
+		if (val === undefined) return undefined;
+		const key = r * stride + c;
+		const cached = cellCache.get(key);
+		if (cached) return cached;
+		const cell = toDelimitedCell(val);
+		if (cellCache.size > 20_000) cellCache.clear();
+		cellCache.set(key, cell);
+		return cell;
+	};
 
 	const sheet: ParsedSheetModel = {
 		name: sheetName,
@@ -224,16 +220,13 @@ export function parseDelimitedSheet(
 		merges: [],
 		colWidths,
 		rowHeights,
-		colOffsets,
-		rowOffsets,
+		colOffsets: buildCumulativeOffsets(colWidths),
+		rowOffsets: buildCumulativeOffsets(rowHeights),
 		charts: [],
 		images: [],
-		getCell: (r, c) => cellRows[r]?.[c],
+		getCell,
 	};
 
-	// Keep default width constant referenced for empty column fallback consistency
-	if (colCount === 0 && DEFAULT_COL_WIDTH_PX > 0) {
-		return { sheet, encoding: decoded.encoding };
-	}
+	void DEFAULT_COL_WIDTH_PX;
 	return { sheet, encoding: decoded.encoding };
 }

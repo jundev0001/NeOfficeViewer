@@ -1,632 +1,96 @@
-/* ==========================================================================
-   NeOfficeViewer — Base Stylesheet
-   Uses Obsidian CSS variables for chrome and original paper colors by default.
-   ========================================================================== */
+/* NeOfficeViewer — Base Stylesheet */
+.ne-office-view { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; overflow: hidden; background-color: var(--background-primary); color: var(--text-normal); font-family: var(--font-interface); }
+.ne-office-hidden { display: none !important; }
 
-.ne-office-view {
-	display: flex;
-	flex-direction: column;
-	width: 100%;
-	height: 100%;
-	min-height: 0;
-	overflow: hidden;
-	background-color: var(--background-primary);
-	color: var(--text-normal);
-	font-family: var(--font-interface);
-}
+/* Toolbar Chrome */
+.ne-office-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--background-modifier-border); background-color: var(--background-secondary); flex-shrink: 0; z-index: 2; }
+.ne-office-toolbar-group { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.ne-office-badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: var(--radius-s, 4px); font-size: var(--font-ui-smaller, 11px); font-weight: 600; letter-spacing: 0.03em; text-transform: uppercase; background-color: var(--background-modifier-hover); color: var(--text-normal); border: 1px solid var(--background-modifier-border); user-select: none; }
+.ne-office-badge--sanitized { background-color: var(--background-modifier-message, var(--background-primary-alt)); color: var(--text-accent); border-color: var(--interactive-accent); text-transform: none; font-weight: 500; }
+.ne-office-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 28px; padding: 4px 8px; border: 1px solid transparent; border-radius: var(--radius-s, 4px); background-color: transparent; color: var(--text-muted); font-size: var(--font-ui-small, 12px); line-height: 1.2; cursor: pointer; box-shadow: none; transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease; }
+.ne-office-btn:hover { background-color: var(--background-modifier-hover); color: var(--text-normal); }
+.ne-office-btn:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 1px; }
+.ne-office-btn.is-active { background-color: var(--interactive-accent); color: var(--text-on-accent); }
+.ne-office-btn.is-active:hover { background-color: var(--interactive-accent-hover, var(--interactive-accent)); color: var(--text-on-accent); }
+.ne-office-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.ne-office-zoom-label { min-width: 44px; text-align: center; font-size: var(--font-ui-small, 12px); font-variant-numeric: tabular-nums; color: var(--text-normal); user-select: none; }
+.ne-office-divider { width: 1px; height: 18px; margin: 0 4px; background-color: var(--background-modifier-border); }
 
-.ne-office-hidden {
-	display: none !important;
-}
+/* In-Document Search Bar */
+.ne-office-search-bar { display: flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: var(--radius-s, 4px); border: 1px solid var(--background-modifier-border); background-color: var(--background-primary); }
+.ne-office-search-input { width: 180px; min-width: 100px; border: none; background: transparent; color: var(--text-normal); font-size: var(--font-ui-small, 12px); padding: 2px 4px; outline: none; }
+.ne-office-search-input:focus, .ne-vault-search-input:focus { box-shadow: none; }
+.ne-office-search-count { font-size: var(--font-ui-smaller, 11px); font-variant-numeric: tabular-nums; color: var(--text-muted); white-space: nowrap; padding: 0 4px; }
 
-/* --------------------------------------------------------------------------
-   Toolbar Chrome
-   -------------------------------------------------------------------------- */
+/* Main Body, Outline Sidebar & Viewport */
+.ne-office-body { display: flex; flex: 1 1 auto; min-height: 0; overflow: hidden; position: relative; }
+.ne-office-outline { width: 240px; flex-shrink: 0; overflow-y: auto; padding: 12px 8px; border-right: 1px solid var(--background-modifier-border); background-color: var(--background-secondary); }
+.ne-office-outline-title { margin: 0 0 8px 6px; font-size: var(--font-ui-smaller, 11px); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); }
+.ne-office-outline-list { list-style: none; margin: 0; padding: 0; }
+.ne-office-outline-item { display: block; width: 100%; text-align: left; padding: 5px 8px 5px calc(8px + (var(--ne-outline-depth, 0) * 12px)); border: none; border-radius: var(--radius-s, 4px); background: transparent; color: var(--text-normal); font-size: var(--font-ui-small, 12px); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ne-office-outline-item:hover { background-color: var(--background-modifier-hover); }
+.ne-office-viewport { flex: 1 1 auto; min-width: 0; min-height: 0; overflow: auto; padding: 20px; background-color: var(--background-secondary-alt, var(--background-secondary)); display: flex; flex-direction: column; align-items: center; gap: 16px; --ne-office-zoom: 1; }
+.ne-office-stage { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 16px; align-self: start; margin-inline: auto; zoom: var(--ne-office-zoom, 1); }
 
-.ne-office-toolbar {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	justify-content: space-between;
-	gap: 8px;
-	padding: 6px 12px;
-	border-bottom: 1px solid var(--background-modifier-border);
-	background-color: var(--background-secondary);
-	flex-shrink: 0;
-	z-index: 2;
-}
-
-.ne-office-toolbar-group {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 4px;
-}
-
-.ne-office-badge {
-	display: inline-flex;
-	align-items: center;
-	gap: 4px;
-	padding: 2px 8px;
-	border-radius: var(--radius-s, 4px);
-	font-size: var(--font-ui-smaller, 11px);
-	font-weight: 600;
-	letter-spacing: 0.03em;
-	text-transform: uppercase;
-	background-color: var(--background-modifier-hover);
-	color: var(--text-normal);
-	border: 1px solid var(--background-modifier-border);
-	user-select: none;
-}
-
-.ne-office-badge--sanitized {
-	background-color: var(--background-modifier-message, var(--background-primary-alt));
-	color: var(--text-accent);
-	border-color: var(--interactive-accent);
-	text-transform: none;
-	font-weight: 500;
-}
-
-.ne-office-btn {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	gap: 4px;
-	min-height: 28px;
-	padding: 4px 8px;
-	border: 1px solid transparent;
-	border-radius: var(--radius-s, 4px);
-	background-color: transparent;
-	color: var(--text-muted);
-	font-size: var(--font-ui-small, 12px);
-	line-height: 1.2;
-	cursor: pointer;
-	box-shadow: none;
-	transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
-}
-
-.ne-office-btn:hover {
-	background-color: var(--background-modifier-hover);
-	color: var(--text-normal);
-}
-
-.ne-office-btn:focus-visible {
-	outline: 2px solid var(--interactive-accent);
-	outline-offset: 1px;
-}
-
-.ne-office-btn.is-active {
-	background-color: var(--interactive-accent);
-	color: var(--text-on-accent);
-}
-
-.ne-office-btn.is-active:hover {
-	background-color: var(--interactive-accent-hover, var(--interactive-accent));
-	color: var(--text-on-accent);
-}
-
-.ne-office-btn:disabled {
-	opacity: 0.45;
-	cursor: not-allowed;
-}
-
-.ne-office-zoom-label {
-	min-width: 44px;
-	text-align: center;
-	font-size: var(--font-ui-small, 12px);
-	font-variant-numeric: tabular-nums;
-	color: var(--text-normal);
-	user-select: none;
-}
-
-.ne-office-divider {
-	width: 1px;
-	height: 18px;
-	margin: 0 4px;
-	background-color: var(--background-modifier-border);
-}
-
-/* --------------------------------------------------------------------------
-   In-Document Search Bar
-   -------------------------------------------------------------------------- */
-
-.ne-office-search-bar {
-	display: flex;
-	align-items: center;
-	gap: 4px;
-	padding: 2px 6px;
-	border-radius: var(--radius-s, 4px);
-	border: 1px solid var(--background-modifier-border);
-	background-color: var(--background-primary);
-}
-
-.ne-office-search-input {
-	width: 180px;
-	min-width: 100px;
-	border: none;
-	background: transparent;
-	color: var(--text-normal);
-	font-size: var(--font-ui-small, 12px);
-	padding: 2px 4px;
-	outline: none;
-}
-
-.ne-office-search-input:focus {
-	box-shadow: none;
-}
-
-.ne-office-search-count {
-	font-size: var(--font-ui-smaller, 11px);
-	font-variant-numeric: tabular-nums;
-	color: var(--text-muted);
-	white-space: nowrap;
-	padding: 0 4px;
-}
-
-/* --------------------------------------------------------------------------
-   Main Body, Outline Sidebar & Viewport
-   -------------------------------------------------------------------------- */
-
-.ne-office-body {
-	display: flex;
-	flex: 1 1 auto;
-	min-height: 0;
-	overflow: hidden;
-	position: relative;
-}
-
-.ne-office-outline {
-	width: 240px;
-	flex-shrink: 0;
-	overflow-y: auto;
-	padding: 12px 8px;
-	border-right: 1px solid var(--background-modifier-border);
-	background-color: var(--background-secondary);
-}
-
-.ne-office-outline-title {
-	margin: 0 0 8px 6px;
-	font-size: var(--font-ui-smaller, 11px);
-	font-weight: 600;
-	text-transform: uppercase;
-	letter-spacing: 0.04em;
-	color: var(--text-muted);
-}
-
-.ne-office-outline-list {
-	list-style: none;
-	margin: 0;
-	padding: 0;
-}
-
-.ne-office-outline-item {
-	display: block;
-	width: 100%;
-	text-align: left;
-	padding: 5px 8px;
-	padding-left: calc(8px + (var(--ne-outline-depth, 0) * 12px));
-	border: none;
-	border-radius: var(--radius-s, 4px);
-	background: transparent;
-	color: var(--text-normal);
-	font-size: var(--font-ui-small, 12px);
-	cursor: pointer;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-.ne-office-outline-item:hover {
-	background-color: var(--background-modifier-hover);
-}
-
-.ne-office-viewport {
-	flex: 1 1 auto;
-	min-width: 0;
-	min-height: 0;
-	overflow: auto;
-	padding: 20px;
-	background-color: var(--background-secondary-alt, var(--background-secondary));
-	display: flex;
-	flex-direction: column;
-	align-items: center;
-	gap: 16px;
-	--ne-office-zoom: 1;
-}
-
-.ne-office-stage {
-	width: 100%;
-	display: flex;
-	flex-direction: column;
-	align-items: center;
-	gap: 16px;
-	align-self: start;
-	margin-inline: auto;
-	zoom: var(--ne-office-zoom, 1);
-}
-
-/* --------------------------------------------------------------------------
-   Document Paper Surface (Original Colors by Default + Smart Dark Mode)
-   -------------------------------------------------------------------------- */
-
-.ne-office-paper {
-	background-color: #ffffff;
-	color: #111111;
-	border-radius: var(--radius-s, 4px);
-	box-shadow: 0 2px 12px rgba(0, 0, 0, 0.14);
-	box-sizing: border-box;
-	max-width: 100%;
-}
-
-.ne-office-layout-page .ne-office-paper:not(.ne-ppt-slide-frame):not(.ne-ppt-thumb-preview) {
-	width: min(860px, 100%);
-	padding: 36px 40px;
-}
-
-.ne-office-layout-continuous .ne-office-paper:not(.ne-ppt-slide-frame):not(.ne-ppt-thumb-preview) {
-	width: 100%;
-	max-width: 1120px;
-	padding: 24px 28px;
-}
-
-.ne-office-smart-dark .ne-office-paper {
-	filter: invert(0.92) hue-rotate(180deg);
-}
-
+/* Document Paper Surface (Original Colors + Smart Dark Mode) */
+.ne-office-paper { background-color: #ffffff; color: #111111; border-radius: var(--radius-s, 4px); box-shadow: 0 2px 12px rgba(0, 0, 0, 0.14); box-sizing: border-box; max-width: 100%; }
+.ne-office-layout-page .ne-office-paper:not(.ne-ppt-slide-frame):not(.ne-ppt-thumb-preview) { width: min(860px, 100%); padding: 36px 40px; }
+.ne-office-layout-continuous .ne-office-paper:not(.ne-ppt-slide-frame):not(.ne-ppt-thumb-preview) { width: 100%; max-width: 1120px; padding: 24px 28px; }
+.ne-office-smart-dark .ne-office-paper { filter: invert(0.92) hue-rotate(180deg); }
 .ne-office-smart-dark .ne-office-paper img,
 .ne-office-smart-dark .ne-office-paper canvas,
 .ne-office-smart-dark .ne-office-paper .ne-preserve-color,
-.ne-office-smart-dark .ne-office-paper svg.ne-chart {
-	filter: invert(1) hue-rotate(180deg);
-}
-
+.ne-office-smart-dark .ne-office-paper svg.ne-chart { filter: invert(1) hue-rotate(180deg); }
 .ne-office-smart-dark .ne-office-paper .ne-preserve-color img,
 .ne-office-smart-dark .ne-office-paper .ne-preserve-color canvas,
-.ne-office-smart-dark .ne-office-paper .ne-preserve-color svg.ne-chart {
-	filter: none;
-}
+.ne-office-smart-dark .ne-office-paper .ne-preserve-color svg.ne-chart { filter: none; }
 
-/* --------------------------------------------------------------------------
-   Status, Empty, Loading & Error States
-   -------------------------------------------------------------------------- */
+/* Status & Password Modal */
+.ne-office-state { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 10px; max-width: 480px; margin: auto; padding: 32px 24px; border-radius: var(--radius-m, 8px); border: 1px solid var(--background-modifier-border); background-color: var(--background-primary); color: var(--text-normal); }
+.ne-office-state-title { margin: 0; font-size: var(--font-ui-large, 16px); font-weight: 600; }
+.ne-office-state-desc { margin: 0; font-size: var(--font-ui-small, 13px); color: var(--text-muted); line-height: 1.5; }
+.ne-office-state-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 6px; }
+.ne-office-password-modal .ne-office-password-desc { margin: 0 0 12px; color: var(--text-muted); font-size: var(--font-ui-small, 13px); }
+.ne-office-password-modal .ne-office-password-input { width: 100%; margin-bottom: 16px; }
+.ne-office-password-modal .ne-office-password-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
-.ne-office-state {
-	display: flex;
-	flex-direction: column;
-	align-items: center;
-	justify-content: center;
-	text-align: center;
-	gap: 10px;
-	max-width: 480px;
-	margin: auto;
-	padding: 32px 24px;
-	border-radius: var(--radius-m, 8px);
-	border: 1px solid var(--background-modifier-border);
-	background-color: var(--background-primary);
-	color: var(--text-normal);
-}
+/* Inline Markdown Embeds */
+.ne-office-embed-host { display: block; width: 100%; margin: 12px 0; }
+.ne-embed-card { display: flex; flex-direction: column; width: 100%; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m, 8px); background-color: var(--background-secondary); overflow: hidden; box-sizing: border-box; margin: 8px 0; }
+.ne-embed-card--live-preview { margin: 6px 0; }
+.ne-embed-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--background-modifier-border); background-color: var(--background-secondary); }
+.ne-embed-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }
+.ne-embed-filename { font-size: var(--font-ui-small, 12px); font-weight: 600; color: var(--text-normal); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.ne-embed-subpath-badge { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: var(--radius-s, 4px); border: 1px solid var(--background-modifier-border); background-color: var(--background-primary); color: var(--text-muted); font-family: var(--font-monospace); font-size: var(--font-ui-smaller, 11px); white-space: nowrap; }
+.ne-embed-open-btn, .ne-vault-search-reindex-btn { flex-shrink: 0; white-space: nowrap; }
+.ne-embed-open-icon { display: inline-flex; align-items: center; }
+.ne-embed-body { padding: 12px; background-color: var(--background-secondary-alt, var(--background-primary)); overflow: auto; max-height: 560px; }
+.ne-embed-content { width: 100%; }
+.ne-embed-placeholder, .ne-embed-status { padding: 18px 12px; text-align: center; font-size: var(--font-ui-small, 13px); color: var(--text-muted); }
+.ne-embed-status--locked { color: var(--text-accent); }
+.ne-embed-status--error { color: var(--text-error); }
 
-.ne-office-state-title {
-	margin: 0;
-	font-size: var(--font-ui-large, 16px);
-	font-weight: 600;
-}
-
-.ne-office-state-desc {
-	margin: 0;
-	font-size: var(--font-ui-small, 13px);
-	color: var(--text-muted);
-	line-height: 1.5;
-}
-
-.ne-office-state-actions {
-	display: flex;
-	flex-wrap: wrap;
-	justify-content: center;
-	gap: 8px;
-	margin-top: 6px;
-}
-
-/* --------------------------------------------------------------------------
-   Password Prompt Modal
-   -------------------------------------------------------------------------- */
-
-.ne-office-password-modal .ne-office-password-desc {
-	margin: 0 0 12px 0;
-	color: var(--text-muted);
-	font-size: var(--font-ui-small, 13px);
-}
-
-.ne-office-password-modal .ne-office-password-input {
-	width: 100%;
-	margin-bottom: 16px;
-}
-
-.ne-office-password-modal .ne-office-password-actions {
-	display: flex;
-	justify-content: flex-end;
-	gap: 8px;
-}
-
-/* --------------------------------------------------------------------------
-   Inline Markdown Embeds (Reading View & Live Preview)
-   -------------------------------------------------------------------------- */
-
-.ne-office-embed-host {
-	display: block;
-	width: 100%;
-	margin: 12px 0;
-}
-
-.ne-embed-card {
-	display: flex;
-	flex-direction: column;
-	width: 100%;
-	border: 1px solid var(--background-modifier-border);
-	border-radius: var(--radius-m, 8px);
-	background-color: var(--background-secondary);
-	overflow: hidden;
-	box-sizing: border-box;
-	margin: 8px 0;
-}
-
-.ne-embed-card--live-preview {
-	margin: 6px 0;
-}
-
-.ne-embed-header {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	justify-content: space-between;
-	gap: 8px;
-	padding: 6px 10px;
-	border-bottom: 1px solid var(--background-modifier-border);
-	background-color: var(--background-secondary);
-}
-
-.ne-embed-meta {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 6px;
-	min-width: 0;
-	flex: 1 1 auto;
-}
-
-.ne-embed-filename {
-	font-size: var(--font-ui-small, 12px);
-	font-weight: 600;
-	color: var(--text-normal);
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-	max-width: 100%;
-}
-
-.ne-embed-subpath-badge {
-	display: inline-flex;
-	align-items: center;
-	padding: 1px 6px;
-	border-radius: var(--radius-s, 4px);
-	border: 1px solid var(--background-modifier-border);
-	background-color: var(--background-primary);
-	color: var(--text-muted);
-	font-family: var(--font-monospace);
-	font-size: var(--font-ui-smaller, 11px);
-	white-space: nowrap;
-}
-
-.ne-embed-open-btn {
-	flex-shrink: 0;
-	white-space: nowrap;
-}
-
-.ne-embed-open-icon {
-	display: inline-flex;
-	align-items: center;
-}
-
-.ne-embed-body {
-	padding: 12px;
-	background-color: var(--background-secondary-alt, var(--background-primary));
-	overflow: auto;
-	max-height: 560px;
-}
-
-.ne-embed-content {
-	width: 100%;
-}
-
-.ne-embed-placeholder,
-.ne-embed-status {
-	padding: 18px 12px;
-	text-align: center;
-	font-size: var(--font-ui-small, 13px);
-	color: var(--text-muted);
-}
-
-.ne-embed-status--locked {
-	color: var(--text-accent);
-}
-
-.ne-embed-status--error {
-	color: var(--text-error);
-}
-
-/* --------------------------------------------------------------------------
-   Vault-Wide Office & Hangul Full-Text Search Modal
-   -------------------------------------------------------------------------- */
-
-.ne-vault-search-modal {
-	display: flex;
-	flex-direction: column;
-	gap: 10px;
-	min-height: 360px;
-}
-
-.ne-vault-search-input-row {
-	display: flex;
-	align-items: center;
-	gap: 8px;
-	padding: 6px 10px;
-	border: 1px solid var(--background-modifier-border);
-	border-radius: var(--radius-m, 6px);
-	background-color: var(--background-primary);
-}
-
-.ne-vault-search-icon {
-	display: inline-flex;
-	align-items: center;
-	color: var(--text-muted);
-	flex-shrink: 0;
-}
-
-.ne-vault-search-input {
-	flex: 1 1 auto;
-	min-width: 0;
-	border: none;
-	background: transparent;
-	color: var(--text-normal);
-	font-size: var(--font-ui-medium, 14px);
-	outline: none;
-	box-shadow: none;
-}
-
-.ne-vault-search-input:focus {
-	box-shadow: none;
-}
-
-.ne-vault-search-reindex-btn {
-	flex-shrink: 0;
-	white-space: nowrap;
-}
-
-.ne-vault-search-status {
-	font-size: var(--font-ui-smaller, 11px);
-	color: var(--text-muted);
-	padding: 0 2px;
-}
-
-.ne-vault-search-results {
-	display: flex;
-	flex-direction: column;
-	gap: 6px;
-	max-height: 420px;
-	overflow-y: auto;
-	padding-right: 2px;
-}
-
-.ne-vault-search-empty {
-	padding: 28px 16px;
-	text-align: center;
-	font-size: var(--font-ui-small, 13px);
-	color: var(--text-muted);
-}
-
-.ne-vault-search-item {
-	display: flex;
-	flex-direction: column;
-	align-items: stretch;
-	gap: 4px;
-	width: 100%;
-	padding: 8px 10px;
-	border: 1px solid var(--background-modifier-border);
-	border-radius: var(--radius-s, 4px);
-	background-color: var(--background-primary);
-	color: var(--text-normal);
-	text-align: left;
-	cursor: pointer;
-	box-shadow: none;
-	transition: background-color 120ms ease, border-color 120ms ease;
-}
-
-.ne-vault-search-item:hover,
-.ne-vault-search-item.is-selected {
-	background-color: var(--background-modifier-hover);
-	border-color: var(--interactive-accent);
-}
-
-.ne-vault-search-item-header {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	min-width: 0;
-}
-
-.ne-vault-search-item-title {
-	font-size: var(--font-ui-small, 13px);
-	font-weight: 600;
-	color: var(--text-normal);
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-	flex: 1 1 auto;
-}
-
-.ne-vault-search-location-badge {
-	display: inline-flex;
-	align-items: center;
-	padding: 1px 6px;
-	border-radius: var(--radius-s, 4px);
-	background-color: var(--background-modifier-hover);
-	border: 1px solid var(--background-modifier-border);
-	color: var(--text-accent);
-	font-size: var(--font-ui-smaller, 11px);
-	font-weight: 500;
-	white-space: nowrap;
-	flex-shrink: 0;
-}
-
-.ne-vault-search-item-path {
-	font-size: var(--font-ui-smaller, 11px);
-	color: var(--text-muted);
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-.ne-vault-search-item-snippet {
-	font-size: var(--font-ui-small, 12px);
-	color: var(--text-normal);
-	line-height: 1.45;
-	word-break: break-word;
-}
-
-.ne-vault-search-highlight {
-	background-color: rgba(250, 204, 21, 0.45);
-	color: inherit;
-	border-radius: 2px;
-	padding: 0 1px;
-}
-
-/* --------------------------------------------------------------------------
-   Responsive Layout
-   -------------------------------------------------------------------------- */
+/* Vault-Wide Search Modal */
+.ne-vault-search-modal { display: flex; flex-direction: column; gap: 10px; min-height: 360px; }
+.ne-vault-search-input-row { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m, 6px); background-color: var(--background-primary); }
+.ne-vault-search-icon { display: inline-flex; align-items: center; color: var(--text-muted); flex-shrink: 0; }
+.ne-vault-search-input { flex: 1 1 auto; min-width: 0; border: none; background: transparent; color: var(--text-normal); font-size: var(--font-ui-medium, 14px); outline: none; box-shadow: none; }
+.ne-vault-search-status { font-size: var(--font-ui-smaller, 11px); color: var(--text-muted); padding: 0 2px; }
+.ne-vault-search-results { display: flex; flex-direction: column; gap: 6px; max-height: 420px; overflow-y: auto; padding-right: 2px; }
+.ne-vault-search-empty { padding: 28px 16px; text-align: center; font-size: var(--font-ui-small, 13px); color: var(--text-muted); }
+.ne-vault-search-item { display: flex; flex-direction: column; align-items: stretch; gap: 4px; width: 100%; padding: 8px 10px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s, 4px); background-color: var(--background-primary); color: var(--text-normal); text-align: left; cursor: pointer; box-shadow: none; transition: background-color 120ms ease, border-color 120ms ease; }
+.ne-vault-search-item:hover, .ne-vault-search-item.is-selected { background-color: var(--background-modifier-hover); border-color: var(--interactive-accent); }
+.ne-vault-search-item-header { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ne-vault-search-item-title { font-size: var(--font-ui-small, 13px); font-weight: 600; color: var(--text-normal); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; }
+.ne-vault-search-location-badge { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: var(--radius-s, 4px); background-color: var(--background-modifier-hover); border: 1px solid var(--background-modifier-border); color: var(--text-accent); font-size: var(--font-ui-smaller, 11px); font-weight: 500; white-space: nowrap; flex-shrink: 0; }
+.ne-vault-search-item-path { font-size: var(--font-ui-smaller, 11px); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ne-vault-search-item-snippet { font-size: var(--font-ui-small, 12px); color: var(--text-normal); line-height: 1.45; word-break: break-word; }
+.ne-vault-search-highlight { background-color: rgba(250, 204, 21, 0.45); color: inherit; border-radius: 2px; padding: 0 1px; }
 
 @media (max-width: 640px) {
-	.ne-office-toolbar {
-		padding: 6px 8px;
-	}
-
-	.ne-office-viewport {
-		padding: 10px;
-	}
-
-	.ne-office-layout-page .ne-office-paper {
-		padding: 18px 16px;
-	}
-
-	.ne-office-outline {
-		position: absolute;
-		top: 0;
-		bottom: 0;
-		left: 0;
-		z-index: 4;
-		box-shadow: 2px 0 12px rgba(0, 0, 0, 0.2);
-	}
-
-	.ne-office-search-input {
-		width: 120px;
-	}
+	.ne-office-toolbar { padding: 6px 8px; }
+	.ne-office-viewport { padding: 10px; }
+	.ne-office-layout-page .ne-office-paper:not(.ne-ppt-slide-frame):not(.ne-ppt-thumb-preview) { padding: 18px 16px; }
+	.ne-office-outline { position: absolute; inset: 0 auto 0 0; z-index: 4; box-shadow: 2px 0 12px rgba(0, 0, 0, 0.2); }
+	.ne-office-search-input { width: 120px; }
 }

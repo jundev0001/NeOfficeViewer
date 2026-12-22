@@ -1,5 +1,4 @@
 import type { HwpDocument } from "@rhwp/core";
-import * as obsidian from "obsidian";
 import {
 	CorruptedDocumentError,
 	createEmptySanitizationReport,
@@ -23,10 +22,20 @@ import {
 import { formatLatexForClipboard } from "../../core/math";
 import { t } from "../../i18n";
 import {
-	extractEquationsByPage,
-	isHwpDistributionDocument,
-	type HwpExtractedEquation,
-} from "./equation-extractor";
+	buildSnippet,
+	clamp,
+	copyTextToClipboard,
+	getFileTitle,
+	highlightContainerMatches,
+	makeBtn,
+	makeEl,
+	resolvePageSubpathIndices,
+	scrollIntoViewSafe,
+	setCssVars,
+	showNotice,
+	unwrapMarks,
+} from "../../utils/dom";
+import { extractEquationsByPage, isHwpDistributionDocument, type HwpExtractedEquation } from "./equation-extractor";
 import {
 	buildHwpOutline,
 	extractHwpMarkdownFromDocument,
@@ -38,14 +47,9 @@ import {
 } from "./hwp-content";
 import { ensureRhwpInitialized } from "./rhwp-loader";
 
-const PAGE_RANGE_SUBPATH_PATTERN = /^#?page\s*=\s*(\d+)\s*-\s*(\d+)$/i;
-const PAGE_SINGLE_SUBPATH_PATTERN = /^#?page\s*=\s*(\d+)$/i;
-const INITIAL_EAGER_PAGES_AHEAD = 2;
-const COPIED_CHIP_DURATION_MS = 1500;
-
-interface ObsidianNoticeRuntime {
-	Notice?: new (message: string) => unknown;
-}
+const INITIAL_EAGER_AHEAD = 2;
+const COPIED_CHIP_MS = 1500;
+type HwpZoomFitMode = "custom" | "fit-width" | "fit-page";
 
 interface InternalHwpSearchMatch {
 	match: DocumentSearchMatch;
@@ -53,196 +57,58 @@ interface InternalHwpSearchMatch {
 	occurrenceInPage: number;
 }
 
-type HwpZoomFitMode = "custom" | "fit-width" | "fit-page";
-
-function getErrorMessage(error: unknown): string {
-	if (error instanceof Error) {
-		return error.message;
-	}
-	return typeof error === "string" ? error : String(error);
-}
-
-/**
- * Maps raw `@rhwp/core` constructor / `openWithPassword` exceptions into typed NeOfficeViewer errors.
- */
 export function mapRhwpOpenError(error: unknown, hasPassword: boolean): Error {
-	if (
-		error instanceof PasswordRequiredError ||
-		error instanceof UnsupportedStructureError ||
-		error instanceof CorruptedDocumentError
-	) {
-		return error;
-	}
-
-	const message = getErrorMessage(error);
-	const isIncorrectPassword =
-		/비밀번호가\s*일치하지|wrong\s*password|invalid\s*password|incorrect\s*password/i.test(
-			message
-		);
-	if (isIncorrectPassword) {
+	if (error instanceof PasswordRequiredError || error instanceof UnsupportedStructureError || error instanceof CorruptedDocumentError) return error;
+	const message = error instanceof Error ? error.message : typeof error === "string" ? error : String(error);
+	if (/비밀번호가\s*일치하지|wrong\s*password|invalid\s*password|incorrect\s*password/i.test(message)) {
 		return new PasswordRequiredError("hwp", "incorrect", message);
 	}
-
-	const isUnsupportedCrypto =
-		/(?:지원하지\s*않.*(?:암호|drm)|unsupported.*encrypt|drm\s*문서|drm\s*protected)/i.test(
-			message
-		);
-	if (isUnsupportedCrypto) {
+	if (/(?:지원하지\s*않.*(?:암호|drm)|unsupported.*encrypt|drm\s*문서|drm\s*protected)/i.test(message)) {
 		return new UnsupportedStructureError(message, "hwp", "unsupported-encryption");
 	}
-
-	const isPasswordRequired =
-		/비밀번호가\s*필요|비밀번호|암호\s*문서|암호\s*오류|password\s*required|encrypted/i.test(
-			message
-		);
-	if (isPasswordRequired) {
+	if (/비밀번호가\s*필요|비밀번호|암호\s*문서|암호\s*오류|password\s*required|encrypted/i.test(message)) {
 		return new PasswordRequiredError("hwp", hasPassword ? "incorrect" : "missing", message);
 	}
-
 	return new CorruptedDocumentError(message || "Failed to parse HWP/HWPX document.", "hwp", error);
 }
 
 async function openRhwpDocument(bytes: Uint8Array, password?: string): Promise<HwpDocument> {
 	const rhwp = await ensureRhwpInitialized();
-	const hasPassword = password !== undefined && password.length > 0;
+	const hasPassword = Boolean(password && password.length > 0);
 	try {
-		if (hasPassword) {
-			return rhwp.HwpDocument.openWithPassword(bytes, password);
-		}
-		return new rhwp.HwpDocument(bytes);
+		return hasPassword ? rhwp.HwpDocument.openWithPassword(bytes, password!) : new rhwp.HwpDocument(bytes);
 	} catch (error) {
 		throw mapRhwpOpenError(error, hasPassword);
 	}
 }
 
-function clampPageIndex(pageOneBased: number, pageCount: number): number {
-	if (pageCount <= 0) {
-		return 0;
+async function withHwpDoc<T>(data: ArrayBuffer, password: string | undefined, fn: (doc: HwpDocument, rawBytes: Uint8Array) => T): Promise<T> {
+	const rawBytes = new Uint8Array(data);
+	const doc = await openRhwpDocument(rawBytes, password);
+	try {
+		return fn(doc, rawBytes);
+	} finally {
+		doc.free();
 	}
-	return Math.min(pageCount - 1, Math.max(0, pageOneBased - 1));
 }
 
-function normalizeSlug(text: string): string {
-	return text
-		.trim()
-		.toLowerCase()
-		.replace(/[^\p{L}\p{N}\s-]/gu, "")
-		.replace(/\s+/g, "-")
-		.replace(/-+/g, "-")
-		.replace(/^-|-$/g, "");
-}
+const normalizeSlug = (text: string): string =>
+	text.trim().toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, "").replace(/\s+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
 
-/**
- * Resolves an `EmbedSubpathTarget` (including `#page=2` and `#page=1-3` ranges) into 0-based page indices.
- */
 export function resolveHwpTargetPages(
 	target: EmbedSubpathTarget | undefined,
 	pageCount: number,
 	outline: readonly DocumentOutlineItem[]
 ): number[] {
-	if (pageCount <= 0 || !target || target.kind === "none") {
-		return [];
-	}
-
-	if (target.kind === "page") {
-		return [clampPageIndex(target.page, pageCount)];
-	}
-
-	const rawCandidates = [target.kind === "heading" ? target.heading : "", target.raw ?? ""];
-	for (const candidate of rawCandidates) {
-		const trimmed = candidate.trim();
-		if (!trimmed) {
-			continue;
-		}
-		const rangeMatch = PAGE_RANGE_SUBPATH_PATTERN.exec(trimmed);
-		if (rangeMatch) {
-			const first = Number.parseInt(rangeMatch[1] ?? "0", 10);
-			const second = Number.parseInt(rangeMatch[2] ?? "0", 10);
-			if (first >= 1 && second >= 1) {
-				const startIdx = clampPageIndex(Math.min(first, second), pageCount);
-				const endIdx = clampPageIndex(Math.max(first, second), pageCount);
-				const pages: number[] = [];
-				for (let p = startIdx; p <= endIdx; p += 1) {
-					pages.push(p);
-				}
-				return pages;
-			}
-		}
-
-		const singleMatch = PAGE_SINGLE_SUBPATH_PATTERN.exec(trimmed);
-		if (singleMatch) {
-			const pageNum = Number.parseInt(singleMatch[1] ?? "0", 10);
-			if (pageNum >= 1) {
-				return [clampPageIndex(pageNum, pageCount)];
-			}
-		}
-	}
-
-	if (target.kind === "heading") {
-		const needle = target.heading.trim().toLowerCase();
-		const needleSlug = normalizeSlug(target.heading);
-		const matched = outline.find((item) => {
-			if (item.id.toLowerCase() === needle) {
-				return true;
-			}
-			const titleLower = item.title.toLowerCase();
-			if (titleLower === needle || titleLower.includes(needle)) {
-				return true;
-			}
-			return needleSlug.length > 0 && normalizeSlug(item.title) === needleSlug;
-		});
-		if (matched?.target?.kind === "page") {
-			return [clampPageIndex(matched.target.page, pageCount)];
-		}
-	}
-
-	return [];
-}
-
-async function copyTextToClipboard(text: string): Promise<boolean> {
-	if (
-		typeof navigator === "undefined" ||
-		!navigator.clipboard ||
-		typeof navigator.clipboard.writeText !== "function"
-	) {
-		return false;
-	}
-	try {
-		await navigator.clipboard.writeText(text);
-		return true;
-	} catch {
-		return false;
-	}
-}
-
-function showLatexCopiedNotice(): void {
-	const runtime = obsidian as unknown as ObsidianNoticeRuntime;
-	if (typeof runtime.Notice === "function") {
-		try {
-			new runtime.Notice(t("toast.latexCopied"));
-		} catch {
-			// Ignore Notice failures in test/detached environments.
-		}
-	}
-}
-
-function safeScrollIntoView(el: HTMLElement): void {
-	if (typeof el.scrollIntoView === "function") {
-		try {
-			el.scrollIntoView({ behavior: "smooth", block: "center" });
-		} catch {
-			// Ignore JSDOM or detached scrollIntoView errors.
-		}
-	}
-}
-
-function buildSnippet(text: string, matchStart: number, matchLen: number): string {
-	const radius = 36;
-	const start = Math.max(0, matchStart - radius);
-	const end = Math.min(text.length, matchStart + matchLen + radius);
-	const prefix = start > 0 ? "…" : "";
-	const suffix = end < text.length ? "…" : "";
-	return `${prefix}${text.slice(start, end).replace(/\s+/g, " ").trim()}${suffix}`;
+	const direct = resolvePageSubpathIndices(target, pageCount);
+	if (direct.length > 0 || pageCount <= 0 || target?.kind !== "heading") return direct;
+	const needle = target.heading.trim().toLowerCase();
+	const needleSlug = normalizeSlug(target.heading);
+	const matched = outline.find((item) => {
+		const lower = item.title.toLowerCase();
+		return item.id.toLowerCase() === needle || lower === needle || lower.includes(needle) || (needleSlug.length > 0 && normalizeSlug(item.title) === needleSlug);
+	});
+	return matched?.target?.kind === "page" ? [clamp(matched.target.page - 1, 0, pageCount - 1)] : [];
 }
 
 function createEquationChipBar(
@@ -251,172 +117,64 @@ function createEquationChipBar(
 	enableClickCopy: boolean,
 	activeTimers: Set<number>
 ): HTMLElement {
-	const barEl = ownerDoc.createElement("div");
-	barEl.className = "ne-hwp-equation-bar";
-	barEl.setAttribute("role", "region");
-	barEl.setAttribute("aria-label", "Page equations (LaTeX)");
+	const barEl = makeEl(ownerDoc, "div", "ne-hwp-equation-bar", undefined, { role: "region", "aria-label": "Page equations (LaTeX)" });
+	const listEl = makeEl(ownerDoc, "div", "ne-hwp-equation-chips");
+	barEl.append(makeEl(ownerDoc, "span", "ne-hwp-equation-bar-title", "Page equations (LaTeX)"), listEl);
 
-	const titleEl = ownerDoc.createElement("span");
-	titleEl.className = "ne-hwp-equation-bar-title";
-	titleEl.textContent = "Page equations (LaTeX)";
-	barEl.appendChild(titleEl);
-
-	const listEl = ownerDoc.createElement("div");
-	listEl.className = "ne-hwp-equation-chips";
-	barEl.appendChild(listEl);
-
-	for (let i = 0; i < equations.length; i += 1) {
-		const eq = equations[i];
-		if (!eq) {
-			continue;
-		}
-		const chipEl = ownerDoc.createElement("button");
+	for (const eq of equations) {
+		const formatted = formatLatexForClipboard(eq.latex, eq.display);
+		const chipEl = makeEl(ownerDoc, "button", "ne-hwp-equation-chip", undefined, {
+			"data-equation-id": eq.id,
+			"data-latex": eq.latex,
+			"data-script": eq.script,
+			"data-display": String(eq.display),
+			"aria-label": `Copy LaTeX: ${eq.latex}`,
+			title: enableClickCopy ? `Click to copy ${formatted}` : eq.latex,
+		});
 		chipEl.type = "button";
-		chipEl.className = "ne-hwp-equation-chip";
-		chipEl.setAttribute("data-equation-id", eq.id);
-		chipEl.setAttribute("data-latex", eq.latex);
-		chipEl.setAttribute("data-script", eq.script);
-		chipEl.setAttribute("data-display", eq.display ? "true" : "false");
-
-		const formattedClipboard = formatLatexForClipboard(eq.latex, eq.display);
-		chipEl.setAttribute("aria-label", `Copy LaTeX: ${eq.latex}`);
-		chipEl.setAttribute("title", enableClickCopy ? `Click to copy ${formattedClipboard}` : eq.latex);
-
-		const codeEl = ownerDoc.createElement("code");
-		codeEl.className = "ne-hwp-equation-chip-code";
-		codeEl.textContent = eq.latex;
-		chipEl.appendChild(codeEl);
-
+		chipEl.appendChild(makeEl(ownerDoc, "code", "ne-hwp-equation-chip-code", eq.latex));
 		if (enableClickCopy) {
-			const badgeEl = ownerDoc.createElement("span");
-			badgeEl.className = "ne-hwp-equation-chip-action";
-			badgeEl.textContent = "Copy";
+			const badgeEl = makeEl(ownerDoc, "span", "ne-hwp-equation-chip-action", "Copy");
 			chipEl.appendChild(badgeEl);
-
-			const onCopy = async (): Promise<void> => {
-				const copied = await copyTextToClipboard(formattedClipboard);
-				if (!copied) {
-					return;
-				}
-				chipEl.classList.add("is-copied");
-				badgeEl.textContent = "Copied";
-				showLatexCopiedNotice();
-				const hostWin = ownerDoc.defaultView ?? window;
-				const timerId = hostWin.setTimeout(() => {
-					activeTimers.delete(timerId);
-					chipEl.classList.remove("is-copied");
-					badgeEl.textContent = "Copy";
-				}, COPIED_CHIP_DURATION_MS);
-				activeTimers.add(timerId);
-			};
-
 			chipEl.addEventListener("click", (evt: Event) => {
 				evt.stopPropagation();
-				void onCopy();
+				void (async () => {
+					if (!(await copyTextToClipboard(formatted))) return;
+					chipEl.classList.add("is-copied");
+					badgeEl.textContent = "Copied";
+					showNotice(t("toast.latexCopied"));
+					const tid = (ownerDoc.defaultView ?? window).setTimeout(() => {
+						activeTimers.delete(tid);
+						chipEl.classList.remove("is-copied");
+						badgeEl.textContent = "Copy";
+					}, COPIED_CHIP_MS);
+					activeTimers.add(tid);
+				})();
 			});
 		} else {
 			chipEl.disabled = true;
 		}
-
 		listEl.appendChild(chipEl);
 	}
-
 	return barEl;
-}
-
-function unwrapSearchMarks(rootEl: HTMLElement): void {
-	const marks = Array.from(rootEl.querySelectorAll("mark.ne-hwp-search-mark"));
-	for (const mark of marks) {
-		const parent = mark.parentNode;
-		if (!parent) {
-			continue;
-		}
-		parent.replaceChild(rootEl.ownerDocument.createTextNode(mark.textContent ?? ""), mark);
-		parent.normalize();
-	}
-}
-
-function highlightTextMatchesInElement(
-	containerEl: HTMLElement,
-	queryLower: string,
-	activeOccurrenceIndex: number | null
-): HTMLElement | null {
-	const ownerDoc = containerEl.ownerDocument;
-	const textNodes: Text[] = [];
-	const walker = ownerDoc.createTreeWalker(containerEl, NodeFilter.SHOW_TEXT);
-	let current = walker.nextNode();
-	while (current) {
-		const parentEl = current.parentElement;
-		if (
-			parentEl &&
-			!parentEl.closest(".ne-math-widget") &&
-			!parentEl.closest(".ne-hwp-equation-bar") &&
-			current.nodeValue &&
-			current.nodeValue.trim().length > 0
-		) {
-			textNodes.push(current as Text);
-		}
-		current = walker.nextNode();
-	}
-
-	let occurrence = 0;
-	let activeMarkEl: HTMLElement | null = null;
-	const queryLen = queryLower.length;
-
-	for (const textNode of textNodes) {
-		const raw = textNode.nodeValue ?? "";
-		const lower = raw.toLowerCase();
-		let searchFrom = 0;
-		let hitPos = lower.indexOf(queryLower, searchFrom);
-		if (hitPos < 0) {
-			continue;
-		}
-
-		const fragment = ownerDoc.createDocumentFragment();
-		while (hitPos >= 0) {
-			if (hitPos > searchFrom) {
-				fragment.appendChild(ownerDoc.createTextNode(raw.slice(searchFrom, hitPos)));
-			}
-			const markEl = ownerDoc.createElement("mark");
-			markEl.className = "ne-hwp-search-mark";
-			if (activeOccurrenceIndex !== null && occurrence === activeOccurrenceIndex) {
-				markEl.classList.add("is-active");
-				activeMarkEl = markEl;
-			}
-			markEl.textContent = raw.slice(hitPos, hitPos + queryLen);
-			fragment.appendChild(markEl);
-
-			occurrence += 1;
-			searchFrom = hitPos + queryLen;
-			hitPos = lower.indexOf(queryLower, searchFrom);
-		}
-		if (searchFrom < raw.length) {
-			fragment.appendChild(ownerDoc.createTextNode(raw.slice(searchFrom)));
-		}
-		textNode.parentNode?.replaceChild(fragment, textNode);
-	}
-
-	return activeMarkEl;
 }
 
 class HwpViewerSession implements FormatRenderSession {
 	readonly family = "hwp" as const;
-	readonly sanitizationReport: SanitizationReport;
-
+	readonly sanitizationReport: SanitizationReport = createEmptySanitizationReport();
 	private doc: HwpDocument | null;
 	private disposed = false;
 	private readonly ownerDoc: Document;
 	private readonly containerEl: HTMLElement;
 	private readonly rootEl: HTMLElement;
 	private readonly pagesHostEl: HTMLElement;
-	private readonly pageInputEl: HTMLInputElement | null;
-	private readonly pageTotalEl: HTMLElement | null;
-	private readonly prevBtnEl: HTMLButtonElement | null;
-	private readonly nextBtnEl: HTMLButtonElement | null;
-	private readonly zoomLabelEl: HTMLElement | null;
-	private readonly fitWidthBtnEl: HTMLButtonElement | null;
-	private readonly fitPageBtnEl: HTMLButtonElement | null;
-
+	private readonly pageInputEl: HTMLInputElement | null = null;
+	private readonly pageTotalEl: HTMLElement | null = null;
+	private readonly prevBtnEl: HTMLButtonElement | null = null;
+	private readonly nextBtnEl: HTMLButtonElement | null = null;
+	private readonly zoomLabelEl: HTMLElement | null = null;
+	private readonly fitWidthBtnEl: HTMLButtonElement | null = null;
+	private readonly fitPageBtnEl: HTMLButtonElement | null = null;
 	private readonly pageCount: number;
 	private readonly pageDimensions: readonly HwpPageDimensions[];
 	private readonly equationsByPage: ReadonlyMap<number, readonly HwpExtractedEquation[]>;
@@ -425,18 +183,15 @@ class HwpViewerSession implements FormatRenderSession {
 	private readonly isEmbed: boolean;
 	private readonly embedPageIndices: readonly number[];
 	private readonly onSanitizationReport?: (report: SanitizationReport) => void;
-
 	private layoutMode: WordLayoutMode;
 	private themeMode: ViewerThemeMode;
 	private zoom = 1;
 	private zoomFitMode: HwpZoomFitMode = "fit-width";
 	private currentPageIndex = 0;
-
 	private readonly pageSlots = new Map<number, HTMLElement>();
 	private readonly renderedPages = new Set<number>();
 	private observer: IntersectionObserver | null = null;
 	private readonly activeTimers = new Set<number>();
-
 	private cachedSearchSections: IndexedDocumentSection[] | null = null;
 	private activeSearchQuery = "";
 	private searchMatches: InternalHwpSearchMatch[] = [];
@@ -453,569 +208,248 @@ class HwpViewerSession implements FormatRenderSession {
 		this.doc = options.doc;
 		this.containerEl = options.context.containerEl;
 		this.ownerDoc = this.containerEl.ownerDocument;
-		this.sanitizationReport = createEmptySanitizationReport();
 		this.onSanitizationReport = options.context.onSanitizationReport;
 		this.enableMathClickCopy = options.context.enableMathClickCopy;
 		this.isEmbed = options.isEmbed;
 		this.embedPageIndices = options.embedPageIndices;
-
 		this.pageCount = Math.max(0, options.doc.pageCount());
 		this.equationsByPage = options.equationsByPage;
 		this.outline = options.outline;
 		this.layoutMode = options.isEmbed ? "page" : options.context.wordLayout;
 		this.themeMode = options.context.themeMode;
-
-		const dims: HwpPageDimensions[] = [];
-		for (let p = 0; p < this.pageCount; p += 1) {
-			dims.push(getHwpPageDimensions(options.doc, p));
-		}
-		this.pageDimensions = dims;
+		this.pageDimensions = Array.from({ length: this.pageCount }, (_, p) => getHwpPageDimensions(options.doc, p));
 
 		this.containerEl.replaceChildren();
-		this.rootEl = this.ownerDoc.createElement("div");
-		this.rootEl.className = this.isEmbed ? "ne-hwp-root ne-hwp-embed" : "ne-hwp-root";
-		this.rootEl.setAttribute("data-hwp-page-count", String(this.pageCount));
-		this.rootEl.setAttribute("data-hwp-layout", this.layoutMode);
-		if (options.isDistribution) {
-			this.rootEl.setAttribute("data-hwp-distribution", "true");
-		}
+		this.rootEl = makeEl(this.ownerDoc, "div", this.isEmbed ? "ne-hwp-root ne-hwp-embed" : "ne-hwp-root", undefined, {
+			"data-hwp-page-count": String(this.pageCount),
+			"data-hwp-layout": this.layoutMode,
+		});
+		if (options.isDistribution) this.rootEl.setAttribute("data-hwp-distribution", "true");
 		this.containerEl.appendChild(this.rootEl);
 
 		if (!this.isEmbed) {
-			const bar = this.buildControlsBar(options.context.extension, options.isDistribution);
-			this.rootEl.appendChild(bar.barEl);
-			this.pageInputEl = bar.pageInputEl;
-			this.pageTotalEl = bar.pageTotalEl;
-			this.prevBtnEl = bar.prevBtnEl;
-			this.nextBtnEl = bar.nextBtnEl;
-			this.zoomLabelEl = bar.zoomLabelEl;
-			this.fitWidthBtnEl = bar.fitWidthBtnEl;
-			this.fitPageBtnEl = bar.fitPageBtnEl;
-		} else {
-			this.pageInputEl = null;
-			this.pageTotalEl = null;
-			this.prevBtnEl = null;
-			this.nextBtnEl = null;
-			this.zoomLabelEl = null;
-			this.fitWidthBtnEl = null;
-			this.fitPageBtnEl = null;
+			const barEl = makeEl(this.ownerDoc, "div", "ne-hwp-subbar");
+			const navGroup = makeEl(this.ownerDoc, "div", "ne-hwp-subbar-group");
+			this.prevBtnEl = makeBtn(this.ownerDoc, "ne-office-btn ne-hwp-nav-btn", "Prev", () => {
+				if (this.currentPageIndex > 0) this.jumpToPage(this.currentPageIndex - 1);
+			}, { "aria-label": "Previous page" });
+			const pageInput = makeEl(this.ownerDoc, "input", "ne-hwp-page-input", undefined, { "aria-label": "Page number" });
+			pageInput.type = "number";
+			pageInput.min = "1";
+			pageInput.max = String(Math.max(1, this.pageCount));
+			pageInput.value = "1";
+			pageInput.addEventListener("change", () => {
+				const parsed = Number.parseInt(pageInput.value, 10);
+				if (Number.isFinite(parsed) && parsed >= 1 && this.pageCount > 0) this.jumpToPage(clamp(parsed - 1, 0, this.pageCount - 1));
+				else pageInput.value = String(this.currentPageIndex + 1);
+			});
+			this.pageInputEl = pageInput;
+			this.pageTotalEl = makeEl(this.ownerDoc, "span", "ne-hwp-page-total", `/ ${this.pageCount}`);
+			this.nextBtnEl = makeBtn(this.ownerDoc, "ne-office-btn ne-hwp-nav-btn", "Next", () => {
+				if (this.currentPageIndex + 1 < this.pageCount) this.jumpToPage(this.currentPageIndex + 1);
+			}, { "aria-label": "Next page" });
+			navGroup.append(this.prevBtnEl, makeEl(this.ownerDoc, "span", "ne-hwp-page-label", "Page"), pageInput, this.pageTotalEl, this.nextBtnEl);
+
+			const zoomGroup = makeEl(this.ownerDoc, "div", "ne-hwp-subbar-group");
+			const setFit = (mode: HwpZoomFitMode): void => {
+				this.zoomFitMode = mode;
+				this.zoom = 1;
+				this.applyZoomStyles();
+				this.updateControlsState();
+			};
+			this.fitWidthBtnEl = makeBtn(this.ownerDoc, "ne-office-btn ne-hwp-fit-btn is-active", "Fit width", () => setFit("fit-width"));
+			this.fitPageBtnEl = makeBtn(this.ownerDoc, "ne-office-btn ne-hwp-fit-btn", "Fit page", () => setFit("fit-page"));
+			this.zoomLabelEl = makeEl(this.ownerDoc, "span", "ne-hwp-zoom-badge", "100%");
+			zoomGroup.append(this.fitWidthBtnEl, this.fitPageBtnEl, this.zoomLabelEl, makeEl(this.ownerDoc, "span", "ne-hwp-meta-badge", options.context.extension.toUpperCase()));
+			if (options.isDistribution) zoomGroup.appendChild(makeEl(this.ownerDoc, "span", "ne-hwp-meta-badge ne-hwp-meta-badge--distribution", "Distribution document"));
+			barEl.append(navGroup, zoomGroup);
+			this.rootEl.appendChild(barEl);
 		}
 
-		this.pagesHostEl = this.ownerDoc.createElement("div");
-		this.pagesHostEl.className = "ne-hwp-pages";
+		this.pagesHostEl = makeEl(this.ownerDoc, "div", "ne-hwp-pages");
 		this.rootEl.appendChild(this.pagesHostEl);
-
 		this.applyThemeClass();
 		this.applyZoomStyles();
-
-		const initialPages = resolveHwpTargetPages(
-			options.context.initialTarget,
-			this.pageCount,
-			this.outline
-		);
-		this.currentPageIndex = initialPages[0] ?? 0;
-
+		this.currentPageIndex = resolveHwpTargetPages(options.context.initialTarget, this.pageCount, this.outline)[0] ?? 0;
 		this.rebuildLayout();
 		this.updateControlsState();
 	}
 
-	private buildControlsBar(
-		extension: OfficeExtension,
-		isDistribution: boolean
-	): {
-		barEl: HTMLElement;
-		pageInputEl: HTMLInputElement;
-		pageTotalEl: HTMLElement;
-		prevBtnEl: HTMLButtonElement;
-		nextBtnEl: HTMLButtonElement;
-		zoomLabelEl: HTMLElement;
-		fitWidthBtnEl: HTMLButtonElement;
-		fitPageBtnEl: HTMLButtonElement;
-	} {
-		const barEl = this.ownerDoc.createElement("div");
-		barEl.className = "ne-hwp-subbar";
-
-		// Page navigation group
-		const navGroup = this.ownerDoc.createElement("div");
-		navGroup.className = "ne-hwp-subbar-group";
-
-		const prevBtnEl = this.ownerDoc.createElement("button");
-		prevBtnEl.type = "button";
-		prevBtnEl.className = "ne-office-btn ne-hwp-nav-btn";
-		prevBtnEl.textContent = "Prev";
-		prevBtnEl.setAttribute("aria-label", "Previous page");
-		prevBtnEl.addEventListener("click", () => {
-			if (this.currentPageIndex > 0) {
-				this.jumpToPage(this.currentPageIndex - 1);
-			}
-		});
-		navGroup.appendChild(prevBtnEl);
-
-		const pagePrefix = this.ownerDoc.createElement("span");
-		pagePrefix.className = "ne-hwp-page-label";
-		pagePrefix.textContent = "Page";
-		navGroup.appendChild(pagePrefix);
-
-		const pageInputEl = this.ownerDoc.createElement("input");
-		pageInputEl.type = "number";
-		pageInputEl.className = "ne-hwp-page-input";
-		pageInputEl.min = "1";
-		pageInputEl.max = String(Math.max(1, this.pageCount));
-		pageInputEl.value = "1";
-		pageInputEl.setAttribute("aria-label", "Page number");
-		pageInputEl.addEventListener("change", () => {
-			const parsed = Number.parseInt(pageInputEl.value, 10);
-			if (Number.isFinite(parsed) && parsed >= 1 && this.pageCount > 0) {
-				this.jumpToPage(clampPageIndex(parsed, this.pageCount));
-			} else {
-				pageInputEl.value = String(this.currentPageIndex + 1);
-			}
-		});
-		navGroup.appendChild(pageInputEl);
-
-		const pageTotalEl = this.ownerDoc.createElement("span");
-		pageTotalEl.className = "ne-hwp-page-total";
-		pageTotalEl.textContent = `/ ${this.pageCount}`;
-		navGroup.appendChild(pageTotalEl);
-
-		const nextBtnEl = this.ownerDoc.createElement("button");
-		nextBtnEl.type = "button";
-		nextBtnEl.className = "ne-office-btn ne-hwp-nav-btn";
-		nextBtnEl.textContent = "Next";
-		nextBtnEl.setAttribute("aria-label", "Next page");
-		nextBtnEl.addEventListener("click", () => {
-			if (this.currentPageIndex + 1 < this.pageCount) {
-				this.jumpToPage(this.currentPageIndex + 1);
-			}
-		});
-		navGroup.appendChild(nextBtnEl);
-
-		barEl.appendChild(navGroup);
-
-		// Fit & zoom group
-		const zoomGroup = this.ownerDoc.createElement("div");
-		zoomGroup.className = "ne-hwp-subbar-group";
-
-		const fitWidthBtnEl = this.ownerDoc.createElement("button");
-		fitWidthBtnEl.type = "button";
-		fitWidthBtnEl.className = "ne-office-btn ne-hwp-fit-btn is-active";
-		fitWidthBtnEl.textContent = "Fit width";
-		fitWidthBtnEl.addEventListener("click", () => {
-			this.zoomFitMode = "fit-width";
-			this.zoom = 1;
-			this.applyZoomStyles();
-			this.updateControlsState();
-		});
-		zoomGroup.appendChild(fitWidthBtnEl);
-
-		const fitPageBtnEl = this.ownerDoc.createElement("button");
-		fitPageBtnEl.type = "button";
-		fitPageBtnEl.className = "ne-office-btn ne-hwp-fit-btn";
-		fitPageBtnEl.textContent = "Fit page";
-		fitPageBtnEl.addEventListener("click", () => {
-			this.zoomFitMode = "fit-page";
-			this.zoom = 1;
-			this.applyZoomStyles();
-			this.updateControlsState();
-		});
-		zoomGroup.appendChild(fitPageBtnEl);
-
-		const zoomLabelEl = this.ownerDoc.createElement("span");
-		zoomLabelEl.className = "ne-hwp-zoom-badge";
-		zoomLabelEl.textContent = "100%";
-		zoomGroup.appendChild(zoomLabelEl);
-
-		const formatBadge = this.ownerDoc.createElement("span");
-		formatBadge.className = "ne-hwp-meta-badge";
-		formatBadge.textContent = extension.toUpperCase();
-		zoomGroup.appendChild(formatBadge);
-
-		if (isDistribution) {
-			const distBadge = this.ownerDoc.createElement("span");
-			distBadge.className = "ne-hwp-meta-badge ne-hwp-meta-badge--distribution";
-			distBadge.textContent = "Distribution document";
-			zoomGroup.appendChild(distBadge);
-		}
-
-		barEl.appendChild(zoomGroup);
-
-		return {
-			barEl,
-			pageInputEl,
-			pageTotalEl,
-			prevBtnEl,
-			nextBtnEl,
-			zoomLabelEl,
-			fitWidthBtnEl,
-			fitPageBtnEl,
-		};
-	}
-
 	private getDisplayedPageIndices(): number[] {
-		if (this.isEmbed && this.embedPageIndices.length > 0) {
-			return [...this.embedPageIndices];
-		}
-		if (this.isEmbed) {
-			return this.pageCount > 0 ? [0] : [];
-		}
-		return Array.from({ length: this.pageCount }, (_unused, idx) => idx);
-	}
-
-	private disconnectObserver(): void {
-		if (this.observer) {
-			this.observer.disconnect();
-			this.observer = null;
-		}
+		return this.isEmbed
+			? (this.embedPageIndices.length > 0 ? [...this.embedPageIndices] : this.pageCount > 0 ? [0] : [])
+			: Array.from({ length: this.pageCount }, (_, i) => i);
 	}
 
 	private rebuildLayout(): void {
-		this.disconnectObserver();
+		this.observer?.disconnect();
+		this.observer = null;
 		this.pageSlots.clear();
 		this.renderedPages.clear();
 		this.pagesHostEl.replaceChildren();
 		this.rootEl.setAttribute("data-hwp-layout", this.layoutMode);
 		this.pagesHostEl.classList.toggle("ne-hwp-pages--page", this.layoutMode === "page");
-		this.pagesHostEl.classList.toggle(
-			"ne-hwp-pages--continuous",
-			this.layoutMode === "continuous"
-		);
+		this.pagesHostEl.classList.toggle("ne-hwp-pages--continuous", this.layoutMode === "continuous");
 
 		const pageIndices = this.getDisplayedPageIndices();
 		if (pageIndices.length === 0) {
-			const emptyEl = this.ownerDoc.createElement("div");
-			emptyEl.className = "ne-office-state";
-			emptyEl.textContent = "Empty Hangul document.";
-			this.pagesHostEl.appendChild(emptyEl);
+			this.pagesHostEl.appendChild(makeEl(this.ownerDoc, "div", "ne-office-state", "Empty Hangul document."));
 			return;
 		}
 
 		if (this.layoutMode === "page") {
-			for (const pageIndex of pageIndices) {
-				const dims = this.pageDimensions[pageIndex] ?? {
-					width: 793.7,
-					height: 1122.5,
-					pageNumber: pageIndex + 1,
-					sectionIndex: 0,
-				};
-				const cardEl = this.ownerDoc.createElement("article");
-				cardEl.className = "ne-hwp-page-card";
-				cardEl.setAttribute("data-page-index", String(pageIndex));
-				cardEl.setAttribute("data-page-number", String(pageIndex + 1));
-
-				const labelEl = this.ownerDoc.createElement("div");
-				labelEl.className = "ne-hwp-page-card-header";
-				labelEl.textContent = `Page ${pageIndex + 1} / ${this.pageCount}`;
-				cardEl.appendChild(labelEl);
-
-				const paperEl = this.ownerDoc.createElement("div");
-				paperEl.className = "ne-office-paper ne-hwp-page-paper";
-				paperEl.style.setProperty("--ne-hwp-page-width", `${dims.width}px`);
-				paperEl.style.setProperty("--ne-hwp-page-ratio", `${dims.width} / ${dims.height}`);
-				paperEl.setAttribute("data-rendered", "false");
-
-				const placeholderEl = this.ownerDoc.createElement("div");
-				placeholderEl.className = "ne-hwp-page-placeholder";
-				placeholderEl.textContent = `Page ${pageIndex + 1}`;
-				paperEl.appendChild(placeholderEl);
-
-				cardEl.appendChild(paperEl);
-
-				const pageEquations = this.equationsByPage.get(pageIndex) ?? [];
-				if (pageEquations.length > 0) {
-					cardEl.appendChild(
-						createEquationChipBar(
-							this.ownerDoc,
-							pageEquations,
-							this.enableMathClickCopy,
-							this.activeTimers
-						)
-					);
-				}
-
+			for (const p of pageIndices) {
+				const dims = this.pageDimensions[p] ?? { width: 793.7, height: 1122.5, pageNumber: p + 1, sectionIndex: 0 };
+				const cardEl = makeEl(this.ownerDoc, "article", "ne-hwp-page-card", undefined, { "data-page-index": String(p), "data-page-number": String(p + 1) });
+				const paperEl = makeEl(this.ownerDoc, "div", "ne-office-paper ne-hwp-page-paper", undefined, { "data-rendered": "false" });
+				setCssVars(paperEl, { "--ne-hwp-page-width": `${dims.width}px`, "--ne-hwp-page-ratio": `${dims.width} / ${dims.height}` });
+				paperEl.appendChild(makeEl(this.ownerDoc, "div", "ne-hwp-page-placeholder", `Page ${p + 1}`));
+				cardEl.append(makeEl(this.ownerDoc, "div", "ne-hwp-page-card-header", `Page ${p + 1} / ${this.pageCount}`), paperEl);
+				const eqs = this.equationsByPage.get(p) ?? [];
+				if (eqs.length > 0) cardEl.appendChild(createEquationChipBar(this.ownerDoc, eqs, this.enableMathClickCopy, this.activeTimers));
 				this.pagesHostEl.appendChild(cardEl);
-				this.pageSlots.set(pageIndex, cardEl);
+				this.pageSlots.set(p, cardEl);
 			}
 		} else {
-			const continuousPaperEl = this.ownerDoc.createElement("div");
-			continuousPaperEl.className = "ne-office-paper ne-hwp-continuous-paper";
-			this.pagesHostEl.appendChild(continuousPaperEl);
-
-			for (const pageIndex of pageIndices) {
-				const slotEl = this.ownerDoc.createElement("div");
-				slotEl.className = "ne-hwp-continuous-slot";
-				slotEl.setAttribute("data-page-index", String(pageIndex));
-				slotEl.setAttribute("data-page-number", String(pageIndex + 1));
-				slotEl.setAttribute("data-rendered", "false");
-				continuousPaperEl.appendChild(slotEl);
-				this.pageSlots.set(pageIndex, slotEl);
+			const paper = makeEl(this.ownerDoc, "div", "ne-office-paper ne-hwp-continuous-paper");
+			this.pagesHostEl.appendChild(paper);
+			for (const p of pageIndices) {
+				const slotEl = makeEl(this.ownerDoc, "div", "ne-hwp-continuous-slot", undefined, { "data-page-index": String(p), "data-page-number": String(p + 1), "data-rendered": "false" });
+				paper.appendChild(slotEl);
+				this.pageSlots.set(p, slotEl);
 			}
 		}
 
-		this.setupVirtualization(pageIndices);
-
-		// Eagerly render the initial viewport window so visible pages paint immediately (including in JSDOM).
-		const anchorPos = Math.max(0, pageIndices.indexOf(this.currentPageIndex));
-		const eagerStart = Math.max(0, anchorPos - 1);
-		const eagerEnd = Math.min(pageIndices.length - 1, anchorPos + INITIAL_EAGER_PAGES_AHEAD);
-		for (let i = eagerStart; i <= eagerEnd; i += 1) {
-			const pageIdx = pageIndices[i];
-			if (pageIdx !== undefined) {
-				this.ensurePageRendered(pageIdx);
-			}
-		}
-	}
-
-	private setupVirtualization(pageIndices: readonly number[]): void {
-		if (typeof IntersectionObserver !== "function" || pageIndices.length === 0) {
-			return;
-		}
-		try {
-			this.observer = new IntersectionObserver(
-				(entries) => {
+		if (typeof IntersectionObserver === "function") {
+			try {
+				this.observer = new IntersectionObserver((entries) => {
 					for (const entry of entries) {
-						if (!entry.isIntersecting) {
-							continue;
-						}
-						const rawIdx = (entry.target as HTMLElement).getAttribute("data-page-index");
-						const pageIdx = rawIdx !== null ? Number.parseInt(rawIdx, 10) : Number.NaN;
-						if (Number.isInteger(pageIdx) && pageIdx >= 0) {
-							this.ensurePageRendered(pageIdx);
-							if (entry.intersectionRatio >= 0.35 && !this.isEmbed) {
-								this.currentPageIndex = pageIdx;
-								this.updateControlsState();
-							}
-						}
+						if (!entry.isIntersecting) continue;
+						const p = Number.parseInt((entry.target as HTMLElement).getAttribute("data-page-index") ?? "", 10);
+						if (!Number.isInteger(p) || p < 0) continue;
+						this.ensurePageRendered(p);
+						if (entry.intersectionRatio >= 0.35 && !this.isEmbed) { this.currentPageIndex = p; this.updateControlsState(); }
 					}
-				},
-				{
-					rootMargin: "600px 0px",
-					threshold: [0.01, 0.35],
-				}
-			);
+				}, { rootMargin: "600px 0px", threshold: [0.01, 0.35] });
+				for (const p of pageIndices) { const slot = this.pageSlots.get(p); if (slot) this.observer.observe(slot); }
+			} catch { this.observer = null; }
+		}
 
-			for (const pageIdx of pageIndices) {
-				const slotEl = this.pageSlots.get(pageIdx);
-				if (slotEl) {
-					this.observer.observe(slotEl);
-				}
-			}
-		} catch {
-			this.observer = null;
+		const anchor = Math.max(0, pageIndices.indexOf(this.currentPageIndex));
+		for (let i = Math.max(0, anchor - 1); i <= Math.min(pageIndices.length - 1, anchor + INITIAL_EAGER_AHEAD); i += 1) {
+			const p = pageIndices[i];
+			if (p !== undefined) this.ensurePageRendered(p);
 		}
 	}
 
 	private ensurePageRendered(pageIndex: number): void {
-		if (this.disposed || !this.doc || this.renderedPages.has(pageIndex)) {
-			return;
-		}
+		if (this.disposed || !this.doc || this.renderedPages.has(pageIndex)) return;
 		const slotEl = this.pageSlots.get(pageIndex);
-		if (!slotEl) {
-			return;
-		}
-
+		if (!slotEl) return;
 		this.renderedPages.add(pageIndex);
 
-		if (this.layoutMode === "page") {
-			const paperEl = slotEl.querySelector<HTMLElement>(".ne-hwp-page-paper");
-			if (!paperEl) {
-				return;
-			}
-			try {
-				const rawSvg = this.doc.renderPageSvg(pageIndex);
-				const mounted = mountSanitizedHwpSvg(rawSvg, this.ownerDoc);
-				paperEl.replaceChildren();
-				if (mounted.svgEl) {
-					paperEl.appendChild(mounted.svgEl);
-				} else {
-					const fallbackEl = this.ownerDoc.createElement("div");
-					fallbackEl.className = "ne-hwp-page-placeholder";
-					fallbackEl.textContent = `Page ${pageIndex + 1}`;
-					paperEl.appendChild(fallbackEl);
-				}
-				paperEl.setAttribute("data-rendered", "true");
+		const targetEl = this.layoutMode === "page" ? slotEl.querySelector<HTMLElement>(".ne-hwp-page-paper") : slotEl;
+		if (!targetEl) return;
+		try {
+			if (this.layoutMode === "page") {
+				const mounted = mountSanitizedHwpSvg(this.doc.renderPageSvg(pageIndex), this.ownerDoc);
+				targetEl.replaceChildren(mounted.svgEl ?? makeEl(this.ownerDoc, "div", "ne-hwp-page-placeholder", `Page ${pageIndex + 1}`));
 				this.recordSanitization(mounted.svgsSanitized, mounted.externalRefsBlocked);
-			} catch {
-				paperEl.setAttribute("data-rendered", "error");
-			}
-		} else {
-			try {
-				const pageEquations = this.equationsByPage.get(pageIndex) ?? [];
-				const reflowed = renderReflowedHwpPageHtml(
-					this.doc,
-					pageIndex,
-					pageEquations,
-					this.ownerDoc,
-					this.enableMathClickCopy
-				);
-				slotEl.replaceChildren(reflowed.element);
-				slotEl.setAttribute("data-rendered", "true");
+			} else {
+				const reflowed = renderReflowedHwpPageHtml(this.doc, pageIndex, this.equationsByPage.get(pageIndex) ?? [], this.ownerDoc, this.enableMathClickCopy);
+				targetEl.replaceChildren(reflowed.element);
 				this.recordSanitization(0, reflowed.externalRefsBlocked);
-			} catch {
-				slotEl.setAttribute("data-rendered", "error");
 			}
+			targetEl.setAttribute("data-rendered", "true");
+		} catch {
+			targetEl.setAttribute("data-rendered", "error");
 		}
 	}
 
-	private recordSanitization(svgsSanitized: number, externalRefsBlocked: number): void {
-		if (svgsSanitized === 0 && externalRefsBlocked === 0) {
-			return;
-		}
-		this.sanitizationReport.svgsSanitized += svgsSanitized;
-		this.sanitizationReport.externalTrackingBlocked += externalRefsBlocked;
+	private recordSanitization(svgs: number, extRefs: number): void {
+		if (svgs === 0 && extRefs === 0) return;
+		this.sanitizationReport.svgsSanitized += svgs;
+		this.sanitizationReport.externalTrackingBlocked += extRefs;
 		this.onSanitizationReport?.({ ...this.sanitizationReport });
 	}
 
-	private applyThemeClass(): void {
-		this.rootEl.classList.toggle("ne-office-smart-dark", this.themeMode === "smart-dark");
-	}
-
+	private applyThemeClass(): void { this.rootEl.classList.toggle("ne-office-smart-dark", this.themeMode === "smart-dark"); }
 	private applyZoomStyles(): void {
 		this.rootEl.style.setProperty("--ne-hwp-zoom", String(this.zoom));
 		this.rootEl.classList.toggle("ne-hwp-fit-width", this.zoomFitMode === "fit-width");
 		this.rootEl.classList.toggle("ne-hwp-fit-page", this.zoomFitMode === "fit-page");
 	}
-
 	private updateControlsState(): void {
-		if (this.pageInputEl) {
-			this.pageInputEl.value = String(this.currentPageIndex + 1);
-		}
-		if (this.pageTotalEl) {
-			this.pageTotalEl.textContent = `/ ${this.pageCount}`;
-		}
-		if (this.prevBtnEl) {
-			this.prevBtnEl.disabled = this.currentPageIndex <= 0;
-		}
-		if (this.nextBtnEl) {
-			this.nextBtnEl.disabled = this.currentPageIndex + 1 >= this.pageCount;
-		}
-		if (this.zoomLabelEl) {
-			this.zoomLabelEl.textContent = `${Math.round(this.zoom * 100)}%`;
-		}
-		if (this.fitWidthBtnEl) {
-			this.fitWidthBtnEl.classList.toggle("is-active", this.zoomFitMode === "fit-width");
-		}
-		if (this.fitPageBtnEl) {
-			this.fitPageBtnEl.classList.toggle("is-active", this.zoomFitMode === "fit-page");
-		}
+		if (this.pageInputEl) this.pageInputEl.value = String(this.currentPageIndex + 1);
+		if (this.pageTotalEl) this.pageTotalEl.textContent = `/ ${this.pageCount}`;
+		if (this.prevBtnEl) this.prevBtnEl.disabled = this.currentPageIndex <= 0;
+		if (this.nextBtnEl) this.nextBtnEl.disabled = this.currentPageIndex + 1 >= this.pageCount;
+		if (this.zoomLabelEl) this.zoomLabelEl.textContent = `${Math.round(this.zoom * 100)}%`;
+		this.fitWidthBtnEl?.classList.toggle("is-active", this.zoomFitMode === "fit-width");
+		this.fitPageBtnEl?.classList.toggle("is-active", this.zoomFitMode === "fit-page");
 	}
 
 	private jumpToPage(pageIndex: number): boolean {
-		if (pageIndex < 0 || pageIndex >= this.pageCount) {
-			return false;
-		}
+		if (pageIndex < 0 || pageIndex >= this.pageCount) return false;
 		this.currentPageIndex = pageIndex;
 		this.ensurePageRendered(pageIndex);
-		if (pageIndex + 1 < this.pageCount) {
-			this.ensurePageRendered(pageIndex + 1);
-		}
-		const slotEl = this.pageSlots.get(pageIndex);
-		if (slotEl) {
-			safeScrollIntoView(slotEl);
-		}
+		if (pageIndex + 1 < this.pageCount) this.ensurePageRendered(pageIndex + 1);
+		const slot = this.pageSlots.get(pageIndex);
+		if (slot) scrollIntoViewSafe(slot, { behavior: "smooth", block: "center" });
 		this.updateControlsState();
 		return true;
 	}
 
-	getOutline(): DocumentOutlineItem[] {
-		return [...this.outline];
-	}
-
+	getOutline(): DocumentOutlineItem[] { return [...this.outline]; }
 	navigateTo(target: EmbedSubpathTarget): boolean {
-		const pages = resolveHwpTargetPages(target, this.pageCount, this.outline);
-		const first = pages[0];
-		if (first === undefined) {
-			return false;
-		}
-		return this.jumpToPage(first);
+		const first = resolveHwpTargetPages(target, this.pageCount, this.outline)[0];
+		return first !== undefined ? this.jumpToPage(first) : false;
 	}
 
 	search(query: string): DocumentSearchMatch[] {
 		this.clearSearch();
 		const trimmed = query.trim();
-		if (!trimmed || this.disposed || !this.doc) {
-			return [];
-		}
-
+		if (!trimmed || this.disposed || !this.doc) return [];
 		this.activeSearchQuery = trimmed;
-		const queryLower = trimmed.toLowerCase();
-
-		if (!this.cachedSearchSections) {
-			this.cachedSearchSections = extractHwpSearchSectionsFromDocument(
-				this.doc,
-				this.equationsByPage
-			);
-		}
-
+		const qLower = trimmed.toLowerCase();
+		this.cachedSearchSections ??= extractHwpSearchSectionsFromDocument(this.doc, this.equationsByPage);
 		const results: InternalHwpSearchMatch[] = [];
-		let globalIdx = 0;
-
-		for (let pageIndex = 0; pageIndex < this.cachedSearchSections.length; pageIndex += 1) {
-			const section = this.cachedSearchSections[pageIndex];
-			if (!section || !section.text) {
-				continue;
-			}
+		this.cachedSearchSections.forEach((section, pageIndex) => {
+			if (!section.text) return;
 			const lower = section.text.toLowerCase();
-			let searchPos = 0;
-			let occurrenceInPage = 0;
-			let foundPos = lower.indexOf(queryLower, searchPos);
-
-			while (foundPos >= 0) {
+			let occ = 0;
+			for (let pos = lower.indexOf(qLower); pos >= 0; pos = lower.indexOf(qLower, pos + qLower.length)) {
 				const slotEl = this.pageSlots.get(pageIndex);
-				if (slotEl) {
-					slotEl.classList.add("ne-hwp-search-hit");
-				}
+				slotEl?.classList.add("ne-hwp-search-hit");
+				const idx = results.length;
 				results.push({
-					match: {
-						id: `hwp-match-${globalIdx + 1}`,
-						index: globalIdx,
-						locationLabel: section.locationLabel,
-						subpath: section.subpath,
-						snippet: buildSnippet(section.text, foundPos, trimmed.length),
-						element: slotEl,
-					},
+					match: { id: `hwp-match-${idx + 1}`, index: idx, locationLabel: section.locationLabel, subpath: section.subpath, snippet: buildSnippet(section.text, pos, trimmed.length, 36, true), element: slotEl },
 					pageIndex,
-					occurrenceInPage,
+					occurrenceInPage: occ++,
 				});
-				globalIdx += 1;
-				occurrenceInPage += 1;
-				searchPos = foundPos + queryLower.length;
-				foundPos = lower.indexOf(queryLower, searchPos);
 			}
-		}
-
+		});
 		this.searchMatches = results;
-		return results.map((entry) => entry.match);
+		return results.map((r) => r.match);
 	}
 
 	highlightMatch(matchIndex: number): void {
 		for (const slot of this.pageSlots.values()) {
 			slot.classList.remove("ne-hwp-search-active");
-			if (this.layoutMode === "continuous") {
-				unwrapSearchMarks(slot);
-			}
+			if (this.layoutMode === "continuous") unwrapMarks(slot.querySelectorAll<HTMLElement>("mark.ne-hwp-search-mark"));
 		}
-
 		const target = this.searchMatches[matchIndex];
-		if (!target || !this.activeSearchQuery) {
-			return;
-		}
-
+		if (!target || !this.activeSearchQuery) return;
 		this.jumpToPage(target.pageIndex);
 		const slotEl = this.pageSlots.get(target.pageIndex);
-		if (!slotEl) {
-			return;
-		}
+		if (!slotEl) return;
 		slotEl.classList.add("ne-hwp-search-active");
-
 		if (this.layoutMode === "continuous") {
-			const activeMark = highlightTextMatchesInElement(
-				slotEl,
-				this.activeSearchQuery.toLowerCase(),
-				target.occurrenceInPage
-			);
-			if (activeMark) {
-				safeScrollIntoView(activeMark);
-			}
+			let activeMark: HTMLElement | null = null;
+			highlightContainerMatches(slotEl, this.activeSearchQuery, "ne-hwp-search-mark", ".ne-math-widget, .ne-hwp-equation-bar", (mark, _raw, _pos, occ) => {
+				if (occ === target.occurrenceInPage) { mark.classList.add("is-active"); activeMark = mark; }
+			});
+			if (activeMark) scrollIntoViewSafe(activeMark, { behavior: "smooth", block: "center" });
 		}
 	}
 
@@ -1024,92 +458,49 @@ class HwpViewerSession implements FormatRenderSession {
 		this.searchMatches = [];
 		for (const slot of this.pageSlots.values()) {
 			slot.classList.remove("ne-hwp-search-hit", "ne-hwp-search-active");
-			unwrapSearchMarks(slot);
+			unwrapMarks(slot.querySelectorAll<HTMLElement>("mark.ne-hwp-search-mark"));
 		}
 	}
 
 	setZoom(scale: number): void {
-		const clamped = Math.min(3, Math.max(0.5, Number(scale.toFixed(2))));
-		this.zoom = clamped;
-		this.zoomFitMode = clamped === 1 ? "fit-width" : "custom";
+		this.zoom = clamp(Number(scale.toFixed(2)), 0.5, 3);
+		this.zoomFitMode = this.zoom === 1 ? "fit-width" : "custom";
 		this.applyZoomStyles();
 		this.updateControlsState();
 	}
-
 	setLayoutMode(mode: WordLayoutMode): void {
-		if (this.isEmbed || this.layoutMode === mode) {
-			return;
-		}
+		if (this.isEmbed || this.layoutMode === mode) return;
 		this.layoutMode = mode;
-		const previousQuery = this.activeSearchQuery;
+		const prevQuery = this.activeSearchQuery;
 		this.rebuildLayout();
 		this.jumpToPage(this.currentPageIndex);
-		if (previousQuery) {
-			const nextMatches = this.search(previousQuery);
-			if (nextMatches.length > 0) {
-				this.highlightMatch(0);
-			}
-		}
+		if (prevQuery && this.search(prevQuery).length > 0) this.highlightMatch(0);
 	}
-
-	setThemeMode(mode: ViewerThemeMode): void {
-		this.themeMode = mode;
-		this.applyThemeClass();
-	}
-
+	setThemeMode(mode: ViewerThemeMode): void { this.themeMode = mode; this.applyThemeClass(); }
 	toMarkdown(): string {
-		if (this.disposed || !this.doc) {
-			return "";
-		}
-		const targetPages = this.isEmbed ? this.getDisplayedPageIndices() : undefined;
-		return extractHwpMarkdownFromDocument(this.doc, this.equationsByPage, targetPages);
+		return this.disposed || !this.doc ? "" : extractHwpMarkdownFromDocument(this.doc, this.equationsByPage, this.isEmbed ? this.getDisplayedPageIndices() : undefined);
 	}
-
-	isDisposed(): boolean {
-		return this.disposed;
-	}
+	isDisposed(): boolean { return this.disposed; }
 
 	destroy(): void {
-		if (this.disposed) {
-			return;
-		}
+		if (this.disposed) return;
 		this.disposed = true;
-		this.disconnectObserver();
-
+		this.observer?.disconnect();
+		this.observer = null;
 		const hostWin = this.ownerDoc.defaultView ?? window;
-		for (const timerId of this.activeTimers) {
-			hostWin.clearTimeout(timerId);
-		}
+		for (const id of this.activeTimers) hostWin.clearTimeout(id);
 		this.activeTimers.clear();
-
 		this.pageSlots.clear();
 		this.renderedPages.clear();
 		this.searchMatches = [];
 		this.cachedSearchSections = null;
-
 		if (this.doc) {
-			try {
-				this.doc.free();
-			} finally {
-				this.doc = null;
-			}
+			try { this.doc.free(); } finally { this.doc = null; }
 		}
-
 		this.containerEl.replaceChildren();
 	}
 }
 
-function getFileTitle(filePath: string): string {
-	const normalized = filePath.replace(/\\/g, "/");
-	const base = normalized.slice(normalized.lastIndexOf("/") + 1);
-	const dot = base.lastIndexOf(".");
-	return dot > 0 ? base.slice(0, dot) : base;
-}
-
-/**
- * Format adapter for Korean Hangul `.hwp` (HWP 5.0 / distribution docs) and `.hwpx` (OWPML)
- * powered by lazily initialized offline `@rhwp/core` WebAssembly.
- */
 export class HwpFormatAdapter implements FormatRendererAdapter {
 	readonly id = "hwp-rhwp";
 	readonly family = "hwp" as const;
@@ -1123,24 +514,23 @@ export class HwpFormatAdapter implements FormatRendererAdapter {
 		supportsZoom: true,
 	};
 
-	async render(context: FormatRenderContext): Promise<FormatRenderSession> {
+	private async renderInternal(context: FormatRenderContext, isEmbed: boolean, target?: EmbedSubpathTarget): Promise<FormatRenderSession> {
 		const rawBytes = new Uint8Array(context.data);
 		const doc = await openRhwpDocument(rawBytes, context.password);
 		try {
-			const equationsByPage = extractEquationsByPage(doc, rawBytes);
 			const outline = buildHwpOutline(doc);
-			const isDistribution = isHwpDistributionDocument(rawBytes);
-
+			const pageCount = Math.max(0, doc.pageCount());
+			const resolved = isEmbed ? resolveHwpTargetPages(target, pageCount, outline) : [];
 			const session = new HwpViewerSession({
 				doc,
-				context,
-				equationsByPage,
+				context: isEmbed ? { ...context, wordLayout: "page", initialTarget: target } : context,
+				equationsByPage: extractEquationsByPage(doc, rawBytes),
 				outline,
-				isDistribution,
-				isEmbed: false,
-				embedPageIndices: [],
+				isDistribution: isHwpDistributionDocument(rawBytes),
+				isEmbed,
+				embedPageIndices: isEmbed ? (resolved.length > 0 ? resolved : pageCount > 0 ? [0] : []) : [],
 			});
-			context.onOutlineChange?.(outline);
+			if (!isEmbed) context.onOutlineChange?.(outline);
 			return session;
 		} catch (error) {
 			doc.free();
@@ -1148,95 +538,31 @@ export class HwpFormatAdapter implements FormatRendererAdapter {
 		}
 	}
 
-	async renderEmbed(
-		context: FormatRenderContext & { target: EmbedSubpathTarget }
-	): Promise<FormatRenderSession> {
-		const rawBytes = new Uint8Array(context.data);
-		const doc = await openRhwpDocument(rawBytes, context.password);
-		try {
-			const pageCount = Math.max(0, doc.pageCount());
-			const equationsByPage = extractEquationsByPage(doc, rawBytes);
-			const outline = buildHwpOutline(doc);
-			const resolvedPages = resolveHwpTargetPages(context.target, pageCount, outline);
-			const embedPageIndices =
-				resolvedPages.length > 0 ? resolvedPages : pageCount > 0 ? [0] : [];
-
-			return new HwpViewerSession({
-				doc,
-				context: {
-					...context,
-					wordLayout: "page",
-					initialTarget: context.target,
-				},
-				equationsByPage,
-				outline,
-				isDistribution: isHwpDistributionDocument(rawBytes),
-				isEmbed: true,
-				embedPageIndices,
-			});
-		} catch (error) {
-			doc.free();
-			throw error;
-		}
+	render(context: FormatRenderContext): Promise<FormatRenderSession> {
+		return this.renderInternal(context, false);
 	}
-
-	async extractMarkdown(data: ArrayBuffer, password?: string): Promise<string> {
-		const rawBytes = new Uint8Array(data);
-		const doc = await openRhwpDocument(rawBytes, password);
-		try {
-			const equationsByPage = extractEquationsByPage(doc, rawBytes);
-			return extractHwpMarkdownFromDocument(doc, equationsByPage);
-		} finally {
-			doc.free();
-		}
+	renderEmbed(context: FormatRenderContext & { target: EmbedSubpathTarget }): Promise<FormatRenderSession> {
+		return this.renderInternal(context, true, context.target);
 	}
-
-	async extractSearchSections(
-		data: ArrayBuffer,
-		password?: string
-	): Promise<IndexedDocumentSection[]> {
-		const rawBytes = new Uint8Array(data);
-		const doc = await openRhwpDocument(rawBytes, password);
-		try {
-			const equationsByPage = extractEquationsByPage(doc, rawBytes);
-			return extractHwpSearchSectionsFromDocument(doc, equationsByPage);
-		} finally {
-			doc.free();
-		}
+	extractMarkdown(data: ArrayBuffer, password?: string): Promise<string> {
+		return withHwpDoc(data, password, (doc, raw) => extractHwpMarkdownFromDocument(doc, extractEquationsByPage(doc, raw)));
 	}
-
-	async extractIndexData(
-		data: ArrayBuffer,
-		filePath: string,
-		_extension: OfficeExtension,
-		mtime: number,
-		size: number
-	): Promise<IndexedDocumentRecord | null> {
-		const rawBytes = new Uint8Array(data);
-		let doc: HwpDocument;
+	extractSearchSections(data: ArrayBuffer, password?: string): Promise<IndexedDocumentSection[]> {
+		return withHwpDoc(data, password, (doc, raw) => extractHwpSearchSectionsFromDocument(doc, extractEquationsByPage(doc, raw)));
+	}
+	async extractIndexData(data: ArrayBuffer, filePath: string, _ext: OfficeExtension, mtime: number, size: number): Promise<IndexedDocumentRecord | null> {
 		try {
-			doc = await openRhwpDocument(rawBytes);
-		} catch (error) {
-			if (error instanceof PasswordRequiredError) {
-				// Skip password-protected Hangul files during unattended background indexing.
-				return null;
-			}
-			throw error;
-		}
-
-		try {
-			const equationsByPage = extractEquationsByPage(doc, rawBytes);
-			const sections = extractHwpSearchSectionsFromDocument(doc, equationsByPage);
-			return {
+			return await withHwpDoc(data, undefined, (doc, raw) => ({
 				path: filePath,
 				mtime,
 				size,
-				family: "hwp",
+				family: "hwp" as const,
 				title: getFileTitle(filePath),
-				sections,
-			};
-		} finally {
-			doc.free();
+				sections: extractHwpSearchSectionsFromDocument(doc, extractEquationsByPage(doc, raw)),
+			}));
+		} catch (error) {
+			if (error instanceof PasswordRequiredError) return null;
+			throw error;
 		}
 	}
 }

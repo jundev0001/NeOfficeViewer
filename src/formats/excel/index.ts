@@ -11,6 +11,7 @@ import {
 	type OfficeExtension,
 	type ViewerThemeMode,
 } from "../../contracts/types";
+import { clearElement, getFileTitle, makeEl } from "../../utils/dom";
 import { ExcelRenderSession } from "./excel-session";
 import {
 	formatRangeAddress,
@@ -22,36 +23,13 @@ import {
 } from "./excel-utils";
 import { loadExcelWorkbook } from "./workbook-loader";
 
-const EXCEL_EXTENSIONS: readonly ExcelExtension[] = [
-	"xlsx",
-	"xlsm",
-	"xltx",
-	"xltm",
-	"xls",
-	"csv",
-	"tsv",
-];
+const EXCEL_EXTENSIONS: readonly ExcelExtension[] = ["xlsx", "xlsm", "xltx", "xltm", "xls", "csv", "tsv"];
+const EMBED_MAX_ROWS = 50;
+const EMBED_MAX_COLS = 20;
+const INDEX_MAX_ROWS = 5000;
 
-const EMBED_DEFAULT_MAX_ROWS = 50;
-const EMBED_DEFAULT_MAX_COLS = 20;
-const INDEX_MAX_ROWS_PER_SHEET = 5000;
-
-function clearElement(el: HTMLElement): void {
-	while (el.firstChild) {
-		el.removeChild(el.firstChild);
-	}
-}
-
-function findSheetByName(
-	sheets: readonly ParsedSheetModel[],
-	name: string
-): ParsedSheetModel | undefined {
-	const exact = sheets.find((s) => s.name === name);
-	if (exact) {
-		return exact;
-	}
-	const lower = name.trim().toLowerCase();
-	return sheets.find((s) => s.name.trim().toLowerCase() === lower);
+function findSheetByName(sheets: readonly ParsedSheetModel[], name: string): ParsedSheetModel | undefined {
+	return sheets.find((s) => s.name === name) ?? sheets.find((s) => s.name.trim().toLowerCase() === name.trim().toLowerCase());
 }
 
 function renderCompactRangeTable(
@@ -62,12 +40,7 @@ function renderCompactRangeTable(
 ): HTMLElement {
 	const doc = containerEl.ownerDocument;
 	clearElement(containerEl);
-
-	const rootEl = doc.createElement("div");
-	rootEl.classList.add("ne-excel-embed-root");
-	if (themeMode === "smart-dark") {
-		rootEl.classList.add("ne-office-smart-dark");
-	}
+	const rootEl = makeEl(doc, "div", themeMode === "smart-dark" ? "ne-excel-embed-root ne-office-smart-dark" : "ne-excel-embed-root");
 
 	const norm = normalizeRange(range);
 	const startR = Math.max(0, norm.s.r);
@@ -75,25 +48,16 @@ function renderCompactRangeTable(
 	const startC = Math.max(0, norm.s.c);
 	const endC = Math.min(sheet.colCount - 1, norm.e.c);
 
-	const captionBar = doc.createElement("div");
-	captionBar.classList.add("ne-excel-embed-caption");
-	captionBar.textContent = `${sheet.name}!${formatRangeAddress({ s: { r: startR, c: startC }, e: { r: Math.max(startR, endR), c: Math.max(startC, endC) } })}`;
-	rootEl.appendChild(captionBar);
-
-	const tableWrap = doc.createElement("div");
-	tableWrap.classList.add("ne-excel-embed-table-wrap", "ne-office-paper");
-
-	const table = doc.createElement("table");
-	table.classList.add("ne-excel-embed-table");
+	const captionText = `${sheet.name}!${formatRangeAddress({ s: { r: startR, c: startC }, e: { r: Math.max(startR, endR), c: Math.max(startC, endC) } })}`;
+	const tableWrap = makeEl(doc, "div", "ne-excel-embed-table-wrap ne-office-paper");
+	const table = makeEl(doc, "table", "ne-excel-embed-table");
 	const tbody = doc.createElement("tbody");
 
 	const covered = new Set<string>();
 	const mergeMap = new Map<string, CellRange>();
 	for (const rawMerge of sheet.merges) {
 		const m = normalizeRange(rawMerge);
-		if (m.e.r < startR || m.s.r > endR || m.e.c < startC || m.s.c > endC) {
-			continue;
-		}
+		if (m.e.r < startR || m.s.r > endR || m.e.c < startC || m.s.c > endC) continue;
 		const clipped: CellRange = {
 			s: { r: Math.max(startR, m.s.r), c: Math.max(startC, m.s.c) },
 			e: { r: Math.min(endR, m.e.r), c: Math.min(endC, m.e.c) },
@@ -101,10 +65,7 @@ function renderCompactRangeTable(
 		mergeMap.set(`${clipped.s.r}:${clipped.s.c}`, clipped);
 		for (let mr = clipped.s.r; mr <= clipped.e.r; mr += 1) {
 			for (let mc = clipped.s.c; mc <= clipped.e.c; mc += 1) {
-				if (mr === clipped.s.r && mc === clipped.s.c) {
-					continue;
-				}
-				covered.add(`${mr}:${mc}`);
+				if (mr !== clipped.s.r || mc !== clipped.s.c) covered.add(`${mr}:${mc}`);
 			}
 		}
 	}
@@ -113,37 +74,23 @@ function renderCompactRangeTable(
 		const tr = doc.createElement("tr");
 		for (let c = startC; c <= endC; c += 1) {
 			const key = `${r}:${c}`;
-			if (covered.has(key)) {
-				continue;
-			}
+			if (covered.has(key)) continue;
 			const cell = sheet.getCell(r, c);
-			const td = doc.createElement(r === startR ? "th" : "td");
-			td.classList.add("ne-excel-embed-cell");
-			td.setAttribute("data-r", String(r));
-			td.setAttribute("data-c", String(c));
-
+			const td = makeEl(doc, r === startR ? "th" : "td", "ne-excel-embed-cell", cell?.text ?? "", {
+				"data-r": String(r),
+				"data-c": String(c),
+			});
 			const merge = mergeMap.get(key);
 			if (merge) {
-				const rowSpan = merge.e.r - merge.s.r + 1;
-				const colSpan = merge.e.c - merge.s.c + 1;
-				if (rowSpan > 1) {
-					td.rowSpan = rowSpan;
-				}
-				if (colSpan > 1) {
-					td.colSpan = colSpan;
-				}
+				const rs = merge.e.r - merge.s.r + 1;
+				const cs = merge.e.c - merge.s.c + 1;
+				if (rs > 1) td.rowSpan = rs;
+				if (cs > 1) td.colSpan = cs;
 			}
-
-			if (cell?.style?.align === "right") {
-				td.classList.add("ne-excel-cell--right");
-			} else if (cell?.style?.align === "center") {
-				td.classList.add("ne-excel-cell--center");
+			if (cell?.style?.align === "right" || cell?.style?.align === "center") {
+				td.classList.add(`ne-excel-cell--${cell.style.align}`);
 			}
-			if (cell?.style?.bold) {
-				td.classList.add("ne-excel-cell--bold");
-			}
-
-			td.textContent = cell?.text ?? "";
+			if (cell?.style?.bold) td.classList.add("ne-excel-cell--bold");
 			tr.appendChild(td);
 		}
 		tbody.appendChild(tr);
@@ -151,9 +98,8 @@ function renderCompactRangeTable(
 
 	table.appendChild(tbody);
 	tableWrap.appendChild(table);
-	rootEl.appendChild(tableWrap);
+	rootEl.append(makeEl(doc, "div", "ne-excel-embed-caption", captionText), tableWrap);
 	containerEl.appendChild(rootEl);
-
 	return rootEl;
 }
 
@@ -171,15 +117,8 @@ export class ExcelFormatAdapter implements FormatRendererAdapter {
 	};
 
 	async render(context: FormatRenderContext): Promise<FormatRenderSession> {
-		const workbook = await loadExcelWorkbook(context.data, {
-			extension: context.extension,
-			fileName: context.fileName,
-			password: context.password,
-			requestPassword: context.requestPassword,
-		});
-
+		const workbook = await loadExcelWorkbook(context.data, context);
 		context.onSanitizationReport?.(workbook.sanitizationReport);
-
 		const session = new ExcelRenderSession({
 			containerEl: context.containerEl,
 			filePath: context.filePath,
@@ -187,69 +126,32 @@ export class ExcelFormatAdapter implements FormatRendererAdapter {
 			themeMode: context.themeMode,
 			onOutlineChange: context.onOutlineChange,
 		});
-
-		if (context.initialTarget && context.initialTarget.kind !== "none") {
-			session.navigateTo(context.initialTarget);
-		}
-
+		if (context.initialTarget && context.initialTarget.kind !== "none") session.navigateTo(context.initialTarget);
 		return session;
 	}
 
-	async renderEmbed(
-		context: FormatRenderContext & { target: EmbedSubpathTarget }
-	): Promise<FormatRenderSession> {
-		const workbook = await loadExcelWorkbook(context.data, {
-			extension: context.extension,
-			fileName: context.fileName,
-			password: context.password,
-			requestPassword: context.requestPassword,
-		});
-
+	async renderEmbed(context: FormatRenderContext & { target: EmbedSubpathTarget }): Promise<FormatRenderSession> {
+		const workbook = await loadExcelWorkbook(context.data, context);
 		context.onSanitizationReport?.(workbook.sanitizationReport);
 
 		let targetSheet = workbook.sheets[0];
+		if (context.target.kind === "sheet" || context.target.kind === "sheet-range") {
+			targetSheet = findSheetByName(workbook.sheets, context.target.sheet) ?? targetSheet;
+		}
 		let targetRange: CellRange = {
 			s: { r: 0, c: 0 },
 			e: {
-				r: Math.max(0, Math.min((targetSheet?.rowCount ?? 1) - 1, EMBED_DEFAULT_MAX_ROWS - 1)),
-				c: Math.max(0, Math.min((targetSheet?.colCount ?? 1) - 1, EMBED_DEFAULT_MAX_COLS - 1)),
+				r: Math.max(0, Math.min((targetSheet?.rowCount ?? 1) - 1, EMBED_MAX_ROWS - 1)),
+				c: Math.max(0, Math.min((targetSheet?.colCount ?? 1) - 1, EMBED_MAX_COLS - 1)),
 			},
 		};
-
-		if (context.target.kind === "sheet") {
-			targetSheet = findSheetByName(workbook.sheets, context.target.sheet) ?? targetSheet;
-			if (targetSheet) {
-				targetRange = {
-					s: { r: 0, c: 0 },
-					e: {
-						r: Math.max(0, Math.min(targetSheet.rowCount - 1, EMBED_DEFAULT_MAX_ROWS - 1)),
-						c: Math.max(0, Math.min(targetSheet.colCount - 1, EMBED_DEFAULT_MAX_COLS - 1)),
-					},
-				};
-			}
-		} else if (context.target.kind === "sheet-range") {
-			targetSheet = findSheetByName(workbook.sheets, context.target.sheet) ?? targetSheet;
-			if (targetSheet) {
-				const parsed = parseA1Range(
-					context.target.range,
-					targetSheet.rowCount,
-					targetSheet.colCount
-				);
-				if (parsed) {
-					targetRange = parsed;
-				}
-			}
+		if (context.target.kind === "sheet-range" && targetSheet) {
+			targetRange = parseA1Range(context.target.range, targetSheet.rowCount, targetSheet.colCount) ?? targetRange;
 		}
 
 		const rootEl = targetSheet
-			? renderCompactRangeTable(
-					context.containerEl,
-					targetSheet,
-					targetRange,
-					context.themeMode
-				)
+			? renderCompactRangeTable(context.containerEl, targetSheet, targetRange, context.themeMode)
 			: context.containerEl;
-
 		const markdown = targetSheet ? rangeToMarkdownTable(targetSheet, targetRange) : "";
 
 		return {
@@ -274,14 +176,10 @@ export class ExcelFormatAdapter implements FormatRendererAdapter {
 			search: () => [],
 			highlightMatch: () => {},
 			clearSearch: () => {},
-			setThemeMode: (mode) => {
-				rootEl.classList.toggle("ne-office-smart-dark", mode === "smart-dark");
-			},
+			setThemeMode: (mode) => rootEl.classList.toggle("ne-office-smart-dark", mode === "smart-dark"),
 			toMarkdown: () => markdown,
 			destroy: () => {
-				if (rootEl !== context.containerEl) {
-					rootEl.remove();
-				}
+				if (rootEl !== context.containerEl) rootEl.remove();
 			},
 		};
 	}
@@ -293,26 +191,18 @@ export class ExcelFormatAdapter implements FormatRendererAdapter {
 		mtime: number,
 		size: number
 	): Promise<IndexedDocumentRecord | null> {
-		const fileName = filePath.split("/").pop() ?? filePath;
 		try {
-			const workbook = await loadExcelWorkbook(data, {
-				extension,
-				fileName,
-			});
+			const workbook = await loadExcelWorkbook(data, { extension, fileName: filePath.split("/").pop() ?? filePath });
 			const sections: IndexedDocumentSection[] = workbook.sheets.map((sheet) => {
 				const lines: string[] = [];
-				const maxRows = Math.min(sheet.rowCount, INDEX_MAX_ROWS_PER_SHEET);
+				const maxRows = Math.min(sheet.rowCount, INDEX_MAX_ROWS);
 				for (let r = 0; r < maxRows; r += 1) {
 					const rowParts: string[] = [];
 					for (let c = 0; c < sheet.colCount; c += 1) {
-						const cell = sheet.getCell(r, c);
-						if (cell?.text.trim()) {
-							rowParts.push(cell.text.trim());
-						}
+						const t = sheet.getCell(r, c)?.text.trim();
+						if (t) rowParts.push(t);
 					}
-					if (rowParts.length > 0) {
-						lines.push(rowParts.join("\t"));
-					}
+					if (rowParts.length > 0) lines.push(rowParts.join("\t"));
 				}
 				return {
 					locationLabel: sheet.name,
@@ -320,15 +210,7 @@ export class ExcelFormatAdapter implements FormatRendererAdapter {
 					text: lines.join("\n"),
 				};
 			});
-
-			return {
-				path: filePath,
-				mtime,
-				size,
-				family: "excel",
-				title: fileName.replace(/\.[^.]+$/, ""),
-				sections,
-			};
+			return { path: filePath, mtime, size, family: "excel", title: getFileTitle(filePath), sections };
 		} catch {
 			return null;
 		}

@@ -14,7 +14,7 @@ import {
 	type ViewerThemeMode,
 	type WordLayoutMode,
 } from "./contracts/types";
-import { t } from "./i18n";
+import { t, type TranslationKey } from "./i18n";
 
 export interface NeOfficeViewerSettings {
 	enableWord: boolean;
@@ -44,58 +44,46 @@ export const DEFAULT_SETTINGS: Readonly<NeOfficeViewerSettings> = {
 	companionNoteFolder: "",
 };
 
-const EXCEL_WORKBOOK_EXTENSIONS: readonly OfficeExtension[] = [
-	"xlsx",
-	"xlsm",
-	"xltx",
-	"xltm",
-	"xls",
+type BooleanSettingKey =
+	| "enableWord"
+	| "enablePpt"
+	| "enableExcel"
+	| "enableCsvTsv"
+	| "enableHwp"
+	| "enableTiff"
+	| "enableMathClickCopy"
+	| "enableBackgroundSearchIndex";
+
+type SettingKey = keyof NeOfficeViewerSettings;
+
+const FORMAT_GROUPS: ReadonlyArray<readonly [BooleanSettingKey, readonly OfficeExtension[], TranslationKey, TranslationKey]> = [
+	["enableWord", FAMILY_EXTENSIONS.word, "settings.enableWord.name", "settings.enableWord.desc"],
+	["enablePpt", FAMILY_EXTENSIONS.ppt, "settings.enablePpt.name", "settings.enablePpt.desc"],
+	["enableExcel", ["xlsx", "xlsm", "xltx", "xltm", "xls"], "settings.enableExcel.name", "settings.enableExcel.desc"],
+	["enableCsvTsv", ["csv", "tsv"], "settings.enableCsvTsv.name", "settings.enableCsvTsv.desc"],
+	["enableHwp", FAMILY_EXTENSIONS.hwp, "settings.enableHwp.name", "settings.enableHwp.desc"],
+	["enableTiff", FAMILY_EXTENSIONS.tiff, "settings.enableTiff.name", "settings.enableTiff.desc"],
 ];
-const DELIMITED_TABLE_EXTENSIONS: readonly OfficeExtension[] = ["csv", "tsv"];
 
 export function getEnabledExtensions(settings: NeOfficeViewerSettings): OfficeExtension[] {
 	const extensions: OfficeExtension[] = [];
-	if (settings.enableWord) {
-		extensions.push(...FAMILY_EXTENSIONS.word);
-	}
-	if (settings.enablePpt) {
-		extensions.push(...FAMILY_EXTENSIONS.ppt);
-	}
-	if (settings.enableExcel) {
-		extensions.push(...EXCEL_WORKBOOK_EXTENSIONS);
-	}
-	if (settings.enableCsvTsv) {
-		extensions.push(...DELIMITED_TABLE_EXTENSIONS);
-	}
-	if (settings.enableHwp) {
-		extensions.push(...FAMILY_EXTENSIONS.hwp);
-	}
-	if (settings.enableTiff) {
-		extensions.push(...FAMILY_EXTENSIONS.tiff);
+	for (const [key, list] of FORMAT_GROUPS) {
+		if (settings[key]) extensions.push(...list);
 	}
 	return extensions;
 }
 
 export function sanitizeCompanionNoteFolder(rawFolder: string): string {
 	const trimmed = rawFolder.trim();
-	if (!trimmed) {
-		return "";
-	}
+	if (!trimmed) return "";
 	const normalized = normalizePath(trimmed);
 	return normalized === "/" || normalized === "." ? "" : normalized;
 }
 
-export function mergeSettings(
-	saved: Partial<NeOfficeViewerSettings> | null | undefined
-): NeOfficeViewerSettings {
-	const merged: NeOfficeViewerSettings = {
-		...DEFAULT_SETTINGS,
-		...(saved ?? {}),
-	};
-	merged.defaultThemeMode =
-		merged.defaultThemeMode === "smart-dark" ? "smart-dark" : "original";
-	merged.defaultWordLayout =
-		merged.defaultWordLayout === "continuous" ? "continuous" : "page";
+export function mergeSettings(saved: Partial<NeOfficeViewerSettings> | null | undefined): NeOfficeViewerSettings {
+	const merged: NeOfficeViewerSettings = { ...DEFAULT_SETTINGS, ...(saved ?? {}) };
+	merged.defaultThemeMode = merged.defaultThemeMode === "smart-dark" ? "smart-dark" : "original";
+	merged.defaultWordLayout = merged.defaultWordLayout === "continuous" ? "continuous" : "page";
 	merged.companionNoteFolder = sanitizeCompanionNoteFolder(merged.companionNoteFolder);
 	return merged;
 }
@@ -106,8 +94,6 @@ export interface NeOfficeSettingsHost extends Plugin {
 	clearCache(): Promise<void>;
 }
 
-type SettingKey = keyof NeOfficeViewerSettings;
-
 export class NeOfficeSettingTab extends PluginSettingTab {
 	private readonly host: NeOfficeSettingsHost;
 
@@ -117,36 +103,19 @@ export class NeOfficeSettingTab extends PluginSettingTab {
 	}
 
 	override getControlValue(key: string): unknown {
-		const typedKey = key as SettingKey;
-		return this.host.settings[typedKey];
+		return this.host.settings[key as SettingKey];
 	}
 
 	override async setControlValue(key: string, value: unknown): Promise<void> {
-		const typedKey = key as SettingKey;
-		switch (typedKey) {
-			case "enableWord":
-			case "enablePpt":
-			case "enableExcel":
-			case "enableHwp":
-			case "enableTiff":
-			case "enableCsvTsv":
-			case "enableMathClickCopy":
-			case "enableBackgroundSearchIndex":
-				this.host.settings[typedKey] = Boolean(value);
-				break;
-			case "defaultThemeMode":
-				this.host.settings.defaultThemeMode =
-					value === "smart-dark" ? "smart-dark" : "original";
-				break;
-			case "defaultWordLayout":
-				this.host.settings.defaultWordLayout =
-					value === "continuous" ? "continuous" : "page";
-				break;
-			case "companionNoteFolder":
-				this.host.settings.companionNoteFolder = sanitizeCompanionNoteFolder(
-					typeof value === "string" ? value : ""
-				);
-				break;
+		const k = key as SettingKey;
+		if (k === "defaultThemeMode") {
+			this.host.settings.defaultThemeMode = value === "smart-dark" ? "smart-dark" : "original";
+		} else if (k === "defaultWordLayout") {
+			this.host.settings.defaultWordLayout = value === "continuous" ? "continuous" : "page";
+		} else if (k === "companionNoteFolder") {
+			this.host.settings.companionNoteFolder = sanitizeCompanionNoteFolder(typeof value === "string" ? value : "");
+		} else {
+			this.host.settings[k] = Boolean(value);
 		}
 		await this.host.saveSettings();
 	}
@@ -156,38 +125,11 @@ export class NeOfficeSettingTab extends PluginSettingTab {
 			{
 				type: "group",
 				heading: t("settings.sectionFormats"),
-				items: [
-					{
-						name: t("settings.enableWord.name"),
-						desc: t("settings.enableWord.desc"),
-						control: { type: "toggle", key: "enableWord", defaultValue: true },
-					},
-					{
-						name: t("settings.enablePpt.name"),
-						desc: t("settings.enablePpt.desc"),
-						control: { type: "toggle", key: "enablePpt", defaultValue: true },
-					},
-					{
-						name: t("settings.enableExcel.name"),
-						desc: t("settings.enableExcel.desc"),
-						control: { type: "toggle", key: "enableExcel", defaultValue: true },
-					},
-					{
-						name: t("settings.enableCsvTsv.name"),
-						desc: t("settings.enableCsvTsv.desc"),
-						control: { type: "toggle", key: "enableCsvTsv", defaultValue: true },
-					},
-					{
-						name: t("settings.enableHwp.name"),
-						desc: t("settings.enableHwp.desc"),
-						control: { type: "toggle", key: "enableHwp", defaultValue: true },
-					},
-					{
-						name: t("settings.enableTiff.name"),
-						desc: t("settings.enableTiff.desc"),
-						control: { type: "toggle", key: "enableTiff", defaultValue: true },
-					},
-				],
+				items: FORMAT_GROUPS.map(([key, , nameKey, descKey]) => ({
+					name: t(nameKey),
+					desc: t(descKey),
+					control: { type: "toggle", key, defaultValue: true },
+				})),
 			},
 			{
 				type: "group",
@@ -233,11 +175,7 @@ export class NeOfficeSettingTab extends PluginSettingTab {
 					{
 						name: t("settings.enableBackgroundSearchIndex.name"),
 						desc: t("settings.enableBackgroundSearchIndex.desc"),
-						control: {
-							type: "toggle",
-							key: "enableBackgroundSearchIndex",
-							defaultValue: true,
-						},
+						control: { type: "toggle", key: "enableBackgroundSearchIndex", defaultValue: true },
 					},
 					{
 						name: t("settings.companionNoteFolder.name"),
@@ -258,9 +196,7 @@ export class NeOfficeSettingTab extends PluginSettingTab {
 					{
 						name: t("settings.clearCache.name"),
 						desc: t("settings.clearCache.desc"),
-						action: () => {
-							void this.handleClearCache();
-						},
+						action: () => void this.handleClearCache(),
 					},
 				],
 			},
@@ -272,157 +208,72 @@ export class NeOfficeSettingTab extends PluginSettingTab {
 		new Notice(t("toast.cacheCleared"));
 	}
 
+	private addToggle(el: HTMLElement, key: BooleanSettingKey, nameKey: TranslationKey, descKey: TranslationKey): void {
+		new Setting(el)
+			.setName(t(nameKey))
+			.setDesc(t(descKey))
+			.addToggle((toggle) => toggle.setValue(this.host.settings[key]).onChange((v) => this.setControlValue(key, v)));
+	}
+
+	private addDropdown(
+		el: HTMLElement,
+		key: "defaultThemeMode" | "defaultWordLayout",
+		nameKey: TranslationKey,
+		descKey: TranslationKey,
+		options: ReadonlyArray<readonly [string, TranslationKey]>
+	): void {
+		new Setting(el)
+			.setName(t(nameKey))
+			.setDesc(t(descKey))
+			.addDropdown((dd) => {
+				for (const [val, labelKey] of options) dd.addOption(val, t(labelKey));
+				dd.setValue(this.host.settings[key]).onChange((v) => this.setControlValue(key, v));
+			});
+	}
+
 	override display(): void {
 		const { containerEl } = this;
 		containerEl.empty();
 
 		new Setting(containerEl).setName(t("settings.sectionFormats")).setHeading();
-
-		this.addFormatToggle(
-			containerEl,
-			"enableWord",
-			t("settings.enableWord.name"),
-			t("settings.enableWord.desc")
-		);
-		this.addFormatToggle(
-			containerEl,
-			"enablePpt",
-			t("settings.enablePpt.name"),
-			t("settings.enablePpt.desc")
-		);
-		this.addFormatToggle(
-			containerEl,
-			"enableExcel",
-			t("settings.enableExcel.name"),
-			t("settings.enableExcel.desc")
-		);
-		this.addFormatToggle(
-			containerEl,
-			"enableCsvTsv",
-			t("settings.enableCsvTsv.name"),
-			t("settings.enableCsvTsv.desc")
-		);
-		this.addFormatToggle(
-			containerEl,
-			"enableHwp",
-			t("settings.enableHwp.name"),
-			t("settings.enableHwp.desc")
-		);
-		this.addFormatToggle(
-			containerEl,
-			"enableTiff",
-			t("settings.enableTiff.name"),
-			t("settings.enableTiff.desc")
-		);
+		for (const [key, , nameKey, descKey] of FORMAT_GROUPS) this.addToggle(containerEl, key, nameKey, descKey);
 
 		new Setting(containerEl).setName(t("settings.sectionDisplay")).setHeading();
-
-		new Setting(containerEl)
-			.setName(t("settings.defaultThemeMode.name"))
-			.setDesc(t("settings.defaultThemeMode.desc"))
-			.addDropdown((dropdown) => {
-				dropdown
-					.addOption("original", t("settings.defaultThemeMode.original"))
-					.addOption("smart-dark", t("settings.defaultThemeMode.smartDark"))
-					.setValue(this.host.settings.defaultThemeMode)
-					.onChange(async (value) => {
-						this.host.settings.defaultThemeMode =
-							value === "smart-dark" ? "smart-dark" : "original";
-						await this.host.saveSettings();
-					});
-			});
-
-		new Setting(containerEl)
-			.setName(t("settings.defaultWordLayout.name"))
-			.setDesc(t("settings.defaultWordLayout.desc"))
-			.addDropdown((dropdown) => {
-				dropdown
-					.addOption("page", t("settings.defaultWordLayout.page"))
-					.addOption("continuous", t("settings.defaultWordLayout.continuous"))
-					.setValue(this.host.settings.defaultWordLayout)
-					.onChange(async (value) => {
-						this.host.settings.defaultWordLayout =
-							value === "continuous" ? "continuous" : "page";
-						await this.host.saveSettings();
-					});
-			});
-
-		new Setting(containerEl)
-			.setName(t("settings.enableMathClickCopy.name"))
-			.setDesc(t("settings.enableMathClickCopy.desc"))
-			.addToggle((toggle) => {
-				toggle
-					.setValue(this.host.settings.enableMathClickCopy)
-					.onChange(async (value) => {
-						this.host.settings.enableMathClickCopy = value;
-						await this.host.saveSettings();
-					});
-			});
+		this.addDropdown(containerEl, "defaultThemeMode", "settings.defaultThemeMode.name", "settings.defaultThemeMode.desc", [
+			["original", "settings.defaultThemeMode.original"],
+			["smart-dark", "settings.defaultThemeMode.smartDark"],
+		]);
+		this.addDropdown(containerEl, "defaultWordLayout", "settings.defaultWordLayout.name", "settings.defaultWordLayout.desc", [
+			["page", "settings.defaultWordLayout.page"],
+			["continuous", "settings.defaultWordLayout.continuous"],
+		]);
+		this.addToggle(containerEl, "enableMathClickCopy", "settings.enableMathClickCopy.name", "settings.enableMathClickCopy.desc");
 
 		new Setting(containerEl).setName(t("settings.sectionSearch")).setHeading();
-
-		new Setting(containerEl)
-			.setName(t("settings.enableBackgroundSearchIndex.name"))
-			.setDesc(t("settings.enableBackgroundSearchIndex.desc"))
-			.addToggle((toggle) => {
-				toggle
-					.setValue(this.host.settings.enableBackgroundSearchIndex)
-					.onChange(async (value) => {
-						this.host.settings.enableBackgroundSearchIndex = value;
-						await this.host.saveSettings();
-					});
-			});
-
+		this.addToggle(
+			containerEl,
+			"enableBackgroundSearchIndex",
+			"settings.enableBackgroundSearchIndex.name",
+			"settings.enableBackgroundSearchIndex.desc"
+		);
 		new Setting(containerEl)
 			.setName(t("settings.companionNoteFolder.name"))
 			.setDesc(t("settings.companionNoteFolder.desc"))
-			.addText((text) => {
+			.addText((text) =>
 				text
 					.setPlaceholder(t("settings.companionNoteFolder.placeholder"))
 					.setValue(this.host.settings.companionNoteFolder)
-					.onChange(async (value) => {
-						this.host.settings.companionNoteFolder = sanitizeCompanionNoteFolder(value);
-						await this.host.saveSettings();
-					});
-			});
+					.onChange((v) => this.setControlValue("companionNoteFolder", v))
+			);
 
 		new Setting(containerEl).setName(t("settings.sectionStorage")).setHeading();
-
 		new Setting(containerEl)
 			.setName(t("settings.clearCache.name"))
 			.setDesc(t("settings.clearCache.desc"))
 			.addButton((button) => {
-				button.setButtonText(t("settings.clearCache.button")).onClick(() => {
-					void this.handleClearCache();
-				});
-				if (requireApiVersion("1.13.0")) {
-					button.setDestructive();
-				} else {
-					button.buttonEl.addClass("mod-warning");
-				}
-			});
-	}
-
-	private addFormatToggle(
-		containerEl: HTMLElement,
-		key:
-			| "enableWord"
-			| "enablePpt"
-			| "enableExcel"
-			| "enableCsvTsv"
-			| "enableHwp"
-			| "enableTiff",
-		name: string,
-		desc: string
-	): void {
-		new Setting(containerEl)
-			.setName(name)
-			.setDesc(desc)
-			.addToggle((toggle) => {
-				toggle.setValue(this.host.settings[key]).onChange(async (value) => {
-					this.host.settings[key] = value;
-					await this.host.saveSettings();
-				});
+				button.setButtonText(t("settings.clearCache.button")).onClick(() => void this.handleClearCache());
+				if (requireApiVersion("1.13.0")) button.setDestructive();
+				else button.buttonEl.addClass("mod-warning");
 			});
 	}
 }

@@ -162,7 +162,7 @@ export function parseEmbedSubpath(
 	if (slideRangeMatch) {
 		const first = Number.parseInt(slideRangeMatch[1] ?? "0", 10);
 		const second = Number.parseInt(slideRangeMatch[2] ?? "0", 10);
-		if (first >= 1 && second >= 1) {
+		if (Number.isSafeInteger(first) && Number.isSafeInteger(second) && first >= 1 && second >= 1) {
 			return {
 				kind: "slide-range",
 				startSlide: Math.min(first, second),
@@ -175,7 +175,7 @@ export function parseEmbedSubpath(
 	const slideSingleMatch = SLIDE_SINGLE_PATTERN.exec(stripped);
 	if (slideSingleMatch) {
 		const slide = Number.parseInt(slideSingleMatch[1] ?? "0", 10);
-		if (slide >= 1) {
+		if (Number.isSafeInteger(slide) && slide >= 1) {
 			return { kind: "slide", slide, raw };
 		}
 	}
@@ -183,7 +183,7 @@ export function parseEmbedSubpath(
 	const pageMatch = PAGE_SINGLE_PATTERN.exec(stripped);
 	if (pageMatch) {
 		const page = Number.parseInt(pageMatch[1] ?? "0", 10);
-		if (page >= 1) {
+		if (Number.isSafeInteger(page) && page >= 1) {
 			return { kind: "page", page, raw };
 		}
 	}

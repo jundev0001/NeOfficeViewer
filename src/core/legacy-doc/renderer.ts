@@ -10,574 +10,251 @@ import type {
 	LegacyDocRun,
 } from "./types";
 
-function createEl<K extends keyof HTMLElementTagNameMap>(
-	doc: Document,
-	tag: K,
-	className?: string,
-	textContent?: string
-): HTMLElementTagNameMap[K] {
-	const el = doc.createElement(tag);
-	if (className) {
-		el.className = className;
-	}
-	if (textContent !== undefined) {
-		el.textContent = textContent;
-	}
-	return el;
+function el<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
+	const node = doc.createElement(tag);
+	if (className) node.className = className;
+	if (text !== undefined) node.textContent = text;
+	return node;
 }
 
 export function slugifyHeading(text: string, usedSlugs: Set<string>): string {
-	const base = text
-		.trim()
-		.toLowerCase()
-		.replace(/[^\p{L}\p{N}\s-]/gu, "")
-		.replace(/\s+/g, "-")
-		.replace(/-+/g, "-")
-		.replace(/^-|-$/g, "");
-	const candidateBase = base || "section";
-	let slug = candidateBase;
-	let suffix = 2;
-	while (usedSlugs.has(slug)) {
-		slug = `${candidateBase}-${suffix}`;
-		suffix += 1;
-	}
+	const base = text.trim().toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, "").replace(/\s+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "") || "section";
+	let slug = base, n = 2;
+	while (usedSlugs.has(slug)) { slug = `${base}-${n}`; n += 1; }
 	usedSlugs.add(slug);
 	return slug;
 }
 
-export function runsToPlainText(runs: readonly LegacyDocRun[]): string {
-	return runs.map((run) => run.text).join("");
-}
+export const runsToPlainText = (runs: readonly LegacyDocRun[]): string => runs.map((r) => r.text).join("");
 
-/**
- * Assigns deterministic unique slugs to every heading block and returns the outline list.
- */
-export function assignHeadingIdsAndBuildOutline(
-	blocks: LegacyDocBlock[]
-): DocumentOutlineItem[] {
-	const usedSlugs = new Set<string>();
-	const outline: DocumentOutlineItem[] = [];
-
-	for (const block of blocks) {
-		if (block.kind !== "heading") {
-			continue;
-		}
-		const title = runsToPlainText(block.runs).replace(/\s+/g, " ").trim();
-		const id = slugifyHeading(title, usedSlugs);
-		block.id = id;
-		if (title.length > 0) {
-			outline.push({
-				id,
-				title,
-				level: block.level,
-				subpath: `#${id}`,
-				target: { kind: "heading", heading: id },
-			});
-		}
+export function assignHeadingIdsAndBuildOutline(blocks: LegacyDocBlock[]): DocumentOutlineItem[] {
+	const used = new Set<string>(), outline: DocumentOutlineItem[] = [];
+	for (const b of blocks) {
+		if (b.kind !== "heading") continue;
+		const title = runsToPlainText(b.runs).replace(/\s+/g, " ").trim();
+		const id = slugifyHeading(title, used);
+		b.id = id;
+		if (title) outline.push({ id, title, level: b.level, subpath: `#${id}`, target: { kind: "heading", heading: id } });
 	}
-
 	return outline;
 }
 
-function formatRunMarkdown(
-	run: LegacyDocRun,
-	imageById: ReadonlyMap<string, LegacyDocImage>
-): string {
+function formatRunMd(run: LegacyDocRun, imgMap: ReadonlyMap<string, LegacyDocImage>): string {
 	if (run.imageId) {
-		const img = imageById.get(run.imageId);
-		const fileName = img ? `${img.id}.${img.ext}` : run.imageId;
-		return `![${run.imageId}](${fileName})`;
+		const img = imgMap.get(run.imageId);
+		return `![${run.imageId}](${img ? `${img.id}.${img.ext}` : run.imageId})`;
 	}
-
-	let text = run.text;
-	if (!text) {
-		return "";
-	}
-
-	// Preserve leading/trailing whitespace outside emphasis markers.
-	const leadingMatch = /^(\s*)/.exec(text);
-	const trailingMatch = /(\s*)$/.exec(text);
-	const leading = leadingMatch?.[1] ?? "";
-	const trailing = trailingMatch?.[1] ?? "";
-	const core = text.slice(leading.length, text.length - trailing.length);
-	if (!core) {
-		return text;
-	}
-
-	let formatted = core;
-	if (run.style.bold && run.style.italic) {
-		formatted = `***${formatted}***`;
-	} else if (run.style.bold) {
-		formatted = `**${formatted}**`;
-	} else if (run.style.italic) {
-		formatted = `*${formatted}*`;
-	}
-	if (run.style.strike) {
-		formatted = `~~${formatted}~~`;
-	}
-	if (run.style.underline) {
-		formatted = `<u>${formatted}</u>`;
-	}
-	if (run.style.script === "sup") {
-		formatted = `<sup>${formatted}</sup>`;
-	} else if (run.style.script === "sub") {
-		formatted = `<sub>${formatted}</sub>`;
-	}
-
-	return `${leading}${formatted}${trailing}`;
+	if (!run.text) return "";
+	const lead = /^(\s*)/.exec(run.text)?.[1] ?? "";
+	const trail = /(\s*)$/.exec(run.text)?.[1] ?? "";
+	let core = run.text.slice(lead.length, run.text.length - trail.length);
+	if (!core) return run.text;
+	if (run.style.bold && run.style.italic) core = `***${core}***`;
+	else if (run.style.bold) core = `**${core}**`;
+	else if (run.style.italic) core = `*${core}*`;
+	if (run.style.strike) core = `~~${core}~~`;
+	if (run.style.underline) core = `<u>${core}</u>`;
+	if (run.style.script === "sup") core = `<sup>${core}</sup>`;
+	else if (run.style.script === "sub") core = `<sub>${core}</sub>`;
+	return `${lead}${core}${trail}`;
 }
 
-function runsToMarkdown(
-	runs: readonly LegacyDocRun[],
-	imageById: ReadonlyMap<string, LegacyDocImage>
-): string {
-	return runs
-		.map((run) => formatRunMarkdown(run, imageById))
-		.join("")
-		.replace(/\n/g, "  \n");
-}
-
-function escapeMarkdownTableCell(text: string): string {
-	return text.replace(/\|/g, "\\|").replace(/\r?\n/g, "<br>").trim();
-}
+const runsToMd = (runs: readonly LegacyDocRun[], imgMap: ReadonlyMap<string, LegacyDocImage>): string =>
+	runs.map((r) => formatRunMd(r, imgMap)).join("").replace(/\n/g, "  \n");
 
 export function renderLegacyDocToMarkdown(
-	blocks: readonly LegacyDocBlock[],
-	footnotes: readonly LegacyDocFootnote[],
-	images: readonly LegacyDocImage[]
+	blocks: readonly LegacyDocBlock[], footnotes: readonly LegacyDocFootnote[], images: readonly LegacyDocImage[]
 ): string {
-	const imageById = new Map<string, LegacyDocImage>();
-	for (const img of images) {
-		imageById.set(img.id, img);
-	}
-
+	const imgMap = new Map(images.map((img) => [img.id, img]));
 	const parts: string[] = [];
-
-	for (const block of blocks) {
-		switch (block.kind) {
-			case "heading": {
-				const hashes = "#".repeat(Math.min(6, Math.max(1, block.level)));
-				const text = runsToPlainText(block.runs).replace(/\s+/g, " ").trim();
-				if (text) {
-					parts.push(`${hashes} ${text}`);
-				}
-				break;
-			}
-			case "paragraph": {
-				const md = runsToMarkdown(block.runs, imageById).trim();
-				if (md) {
-					parts.push(md);
-				}
-				break;
-			}
-			case "list": {
-				const lines: string[] = [];
-				let orderedCounter = 1;
-				for (const item of block.items) {
-					const indent = "  ".repeat(Math.max(0, item.level));
-					const prefix = item.ordered ? `${orderedCounter}. ` : "- ";
-					if (item.ordered) {
-						orderedCounter += 1;
-					}
-					const content = runsToMarkdown(item.runs, imageById).trim();
-					if (content) {
-						lines.push(`${indent}${prefix}${content}`);
-					}
-				}
-				if (lines.length > 0) {
-					parts.push(lines.join("\n"));
-				}
-				break;
-			}
-			case "table": {
-				if (block.rows.length === 0) {
-					break;
-				}
-				const colCount = Math.max(
-					1,
-					...block.rows.map((row) => row.cells.length)
-				);
-				const mdRows: string[] = [];
-				for (let r = 0; r < block.rows.length; r += 1) {
-					const row = block.rows[r];
-					if (!row) {
-						continue;
-					}
-					const cells: string[] = [];
-					for (let c = 0; c < colCount; c += 1) {
-						const cell = row.cells[c];
-						const cellText = cell
-							? cell.paragraphs
-									.map((p) => runsToMarkdown(p.runs, imageById).trim())
-									.filter((t) => t.length > 0)
-									.join(" ")
-							: "";
-						cells.push(escapeMarkdownTableCell(cellText));
-					}
-					mdRows.push(`| ${cells.join(" | ")} |`);
-					if (r === 0) {
-						mdRows.push(`| ${Array<string>(colCount).fill("---").join(" | ")} |`);
-					}
-				}
-				parts.push(mdRows.join("\n"));
-				break;
-			}
-			case "page-break":
-				parts.push("---");
-				break;
-			case "image": {
-				const alt = block.alt ?? block.image.id;
-				parts.push(`![${alt}](${block.image.id}.${block.image.ext})`);
-				break;
-			}
+	for (const b of blocks) {
+		if (b.kind === "heading") {
+			const text = runsToPlainText(b.runs).replace(/\s+/g, " ").trim();
+			if (text) parts.push(`${"#".repeat(Math.min(6, Math.max(1, b.level)))} ${text}`);
+		} else if (b.kind === "paragraph") {
+			const md = runsToMd(b.runs, imgMap).trim();
+			if (md) parts.push(md);
+		} else if (b.kind === "list") {
+			let num = 1;
+			const lines = b.items.map((it) => {
+				const pre = it.ordered ? `${num++}. ` : "- ";
+				const c = runsToMd(it.runs, imgMap).trim();
+				return c ? `${"  ".repeat(Math.max(0, it.level))}${pre}${c}` : "";
+			}).filter(Boolean);
+			if (lines.length > 0) parts.push(lines.join("\n"));
+		} else if (b.kind === "table" && b.rows.length > 0) {
+			const cols = Math.max(1, ...b.rows.map((r) => r.cells.length));
+			const mdRows: string[] = [];
+			b.rows.forEach((row, rIdx) => {
+				const cells = Array.from({ length: cols }, (_, c) => {
+					const txt = row.cells[c]?.paragraphs.map((p) => runsToMd(p.runs, imgMap).trim()).filter(Boolean).join(" ") ?? "";
+					return txt.replace(/\|/g, "\\|").replace(/\r?\n/g, "<br>").trim();
+				});
+				mdRows.push(`| ${cells.join(" | ")} |`);
+				if (rIdx === 0) mdRows.push(`| ${Array<string>(cols).fill("---").join(" | ")} |`);
+			});
+			parts.push(mdRows.join("\n"));
+		} else if (b.kind === "page-break") {
+			parts.push("---");
+		} else if (b.kind === "image") {
+			parts.push(`![${b.alt ?? b.image.id}](${b.image.id}.${b.image.ext})`);
 		}
 	}
-
-	if (footnotes.length > 0) {
-		const noteLines = footnotes
-			.filter((fn) => fn.text.trim().length > 0)
-			.map((fn) => `[^${fn.index}]: ${fn.text.trim()}`);
-		if (noteLines.length > 0) {
-			parts.push(noteLines.join("\n"));
-		}
-	}
-
+	const notes = footnotes.filter((f) => f.text.trim()).map((f) => `[^${f.index}]: ${f.text.trim()}`);
+	if (notes.length > 0) parts.push(notes.join("\n"));
 	return parts.join("\n\n");
 }
 
 export function renderLegacyDocToPlainText(
-	blocks: readonly LegacyDocBlock[],
-	footnotes: readonly LegacyDocFootnote[],
-	headers: readonly LegacyDocHeaderFooter[]
+	blocks: readonly LegacyDocBlock[], footnotes: readonly LegacyDocFootnote[], headers: readonly LegacyDocHeaderFooter[]
 ): string {
-	const lines: string[] = [];
-
-	for (const header of headers) {
-		const trimmed = header.text.trim();
-		if (trimmed) {
-			lines.push(trimmed);
+	const lines: string[] = headers.map((h) => h.text.trim()).filter(Boolean);
+	for (const b of blocks) {
+		if (b.kind === "heading" || b.kind === "paragraph") {
+			const t = runsToPlainText(b.runs).trim();
+			if (t) lines.push(t);
+		} else if (b.kind === "list") {
+			for (const it of b.items) { const t = runsToPlainText(it.runs).trim(); if (t) lines.push(t); }
+		} else if (b.kind === "table") {
+			for (const row of b.rows) {
+				const rt = row.cells.map((c) => c.paragraphs.map((p) => runsToPlainText(p.runs).trim()).filter(Boolean).join(" ")).join("\t");
+				if (rt.trim()) lines.push(rt);
+			}
 		}
 	}
-
-	for (const block of blocks) {
-		switch (block.kind) {
-			case "heading":
-			case "paragraph": {
-				const text = runsToPlainText(block.runs).trim();
-				if (text) {
-					lines.push(text);
-				}
-				break;
-			}
-			case "list": {
-				for (const item of block.items) {
-					const text = runsToPlainText(item.runs).trim();
-					if (text) {
-						lines.push(text);
-					}
-				}
-				break;
-			}
-			case "table": {
-				for (const row of block.rows) {
-					const rowText = row.cells
-						.map((cell) =>
-							cell.paragraphs
-								.map((p) => runsToPlainText(p.runs).trim())
-								.filter((s) => s.length > 0)
-								.join(" ")
-						)
-						.join("\t");
-					if (rowText.trim()) {
-						lines.push(rowText);
-					}
-				}
-				break;
-			}
-			case "page-break":
-			case "image":
-				break;
-		}
-	}
-
-	for (const fn of footnotes) {
-		const trimmed = fn.text.trim();
-		if (trimmed) {
-			lines.push(`[${fn.index}] ${trimmed}`);
-		}
-	}
-
+	for (const fn of footnotes) { const t = fn.text.trim(); if (t) lines.push(`[${fn.index}] ${t}`); }
 	return lines.join("\n");
 }
 
 function uint8ToBase64(bytes: Uint8Array): string {
-	const chunkSize = 0x8000;
 	const parts: string[] = [];
-	for (let i = 0; i < bytes.byteLength; i += chunkSize) {
-		const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.byteLength));
-		parts.push(String.fromCharCode(...slice));
+	for (let i = 0; i < bytes.byteLength; i += 0x8000) {
+		parts.push(String.fromCharCode(...bytes.subarray(i, Math.min(i + 0x8000, bytes.byteLength))));
 	}
 	return btoa(parts.join(""));
 }
 
-function resolveImageSource(
-	image: LegacyDocImage,
-	options?: LegacyDocRenderOptions
-): string {
-	if (options?.createObjectUrl) {
-		return options.createObjectUrl(image);
-	}
-	return `data:${image.mimeType};base64,${uint8ToBase64(image.data)}`;
+const imgSrc = (img: LegacyDocImage, opts?: LegacyDocRenderOptions): string =>
+	opts?.createObjectUrl ? opts.createObjectUrl(img) : `data:${img.mimeType};base64,${uint8ToBase64(img.data)}`;
+const alignCls = (a?: LegacyDocAlignment): string => (!a || a === "left" ? "" : ` ne-legacy-align-${a}`);
+
+function createImgEl(doc: Document, img: LegacyDocImage, alt: string, opts?: LegacyDocRenderOptions): HTMLImageElement {
+	const imgEl = el(doc, "img", "ne-legacy-image ne-preserve-color");
+	imgEl.setAttribute("src", imgSrc(img, opts));
+	imgEl.setAttribute("alt", alt);
+	imgEl.setAttribute("data-image-id", img.id);
+	opts?.onImageRendered?.(imgEl, img);
+	return imgEl;
 }
 
-function alignmentClass(alignment?: LegacyDocAlignment): string {
-	if (!alignment || alignment === "left") {
-		return "";
-	}
-	return ` ne-legacy-align-${alignment}`;
-}
-
-function appendRunsToElement(
-	doc: Document,
-	parent: HTMLElement,
-	runs: readonly LegacyDocRun[],
-	imageById: ReadonlyMap<string, LegacyDocImage>,
-	options?: LegacyDocRenderOptions
+function appendRuns(
+	doc: Document, parent: HTMLElement, runs: readonly LegacyDocRun[],
+	imgMap: ReadonlyMap<string, LegacyDocImage>, opts?: LegacyDocRenderOptions
 ): void {
 	for (const run of runs) {
 		if (run.imageId) {
-			const img = imageById.get(run.imageId);
-			if (img) {
-				const imgEl = createEl(doc, "img", "ne-legacy-image ne-preserve-color");
-				imgEl.setAttribute("src", resolveImageSource(img, options));
-				imgEl.setAttribute("alt", img.id);
-				imgEl.setAttribute("data-image-id", img.id);
-				options?.onImageRendered?.(imgEl, img);
-				parent.appendChild(imgEl);
-			}
+			const img = imgMap.get(run.imageId);
+			if (img) parent.appendChild(createImgEl(doc, img, img.id, opts));
 			continue;
 		}
-
-		if (!run.text) {
-			continue;
-		}
-
-		const { style } = run;
-		const hasFormatting =
-			style.bold ||
-			style.italic ||
-			style.underline ||
-			style.strike ||
-			style.script ||
-			style.color ||
-			style.fontSizePt;
-
-		if (!hasFormatting) {
+		if (!run.text) continue;
+		const s = run.style;
+		if (!s.bold && !s.italic && !s.underline && !s.strike && !s.script && !s.color && !s.fontSizePt) {
 			parent.appendChild(doc.createTextNode(run.text));
 			continue;
 		}
+		const span = el(doc, "span", "ne-legacy-run");
+		if (s.color) { span.style.setProperty("--ne-run-color", s.color); span.classList.add("ne-legacy-run--colored"); }
+		if (s.fontSizePt) { span.style.setProperty("--ne-run-size", `${s.fontSizePt}pt`); span.classList.add("ne-legacy-run--sized"); }
+		let cur: HTMLElement = span;
+		const wrap = (tag: "strong" | "em" | "u" | "s" | "sup" | "sub"): void => { const w = el(doc, tag); cur.appendChild(w); cur = w; };
+		if (s.bold) wrap("strong");
+		if (s.italic) wrap("em");
+		if (s.underline) wrap("u");
+		if (s.strike) wrap("s");
+		if (s.script === "sup" || s.script === "sub") wrap(s.script);
 
-		const span = createEl(doc, "span", "ne-legacy-run");
-		if (style.color) {
-			span.style.setProperty("--ne-run-color", style.color);
-			span.classList.add("ne-legacy-run--colored");
-		}
-		if (style.fontSizePt) {
-			span.style.setProperty("--ne-run-size", `${style.fontSizePt}pt`);
-			span.classList.add("ne-legacy-run--sized");
-		}
-
-		let currentContainer: HTMLElement = span;
-		if (style.bold) {
-			const strong = createEl(doc, "strong");
-			currentContainer.appendChild(strong);
-			currentContainer = strong;
-		}
-		if (style.italic) {
-			const em = createEl(doc, "em");
-			currentContainer.appendChild(em);
-			currentContainer = em;
-		}
-		if (style.underline) {
-			const u = createEl(doc, "u");
-			currentContainer.appendChild(u);
-			currentContainer = u;
-		}
-		if (style.strike) {
-			const s = createEl(doc, "s");
-			currentContainer.appendChild(s);
-			currentContainer = s;
-		}
-		if (style.script === "sup") {
-			const sup = createEl(doc, "sup");
-			currentContainer.appendChild(sup);
-			currentContainer = sup;
-		} else if (style.script === "sub") {
-			const sub = createEl(doc, "sub");
-			currentContainer.appendChild(sub);
-			currentContainer = sub;
-		}
-
-		// Preserve explicit soft line breaks inside runs.
 		const lines = run.text.split("\n");
-		for (let idx = 0; idx < lines.length; idx += 1) {
-			const line = lines[idx] ?? "";
-			if (line.length > 0) {
-				currentContainer.appendChild(doc.createTextNode(line));
-			}
-			if (idx < lines.length - 1) {
-				currentContainer.appendChild(createEl(doc, "br"));
-			}
-		}
-
+		lines.forEach((line, idx) => {
+			if (line) cur.appendChild(doc.createTextNode(line));
+			if (idx < lines.length - 1) cur.appendChild(el(doc, "br"));
+		});
 		parent.appendChild(span);
 	}
 }
 
-/**
- * Safely renders a parsed `LegacyDocDocument` into a container element using pure DOM APIs
- * (zero `innerHTML`, zero static inline style assignments).
- */
-export function renderLegacyDocToDom(
-	documentModel: LegacyDocDocument,
-	container: HTMLElement,
-	options?: LegacyDocRenderOptions
-): void {
+export function renderLegacyDocToDom(model: LegacyDocDocument, container: HTMLElement, options?: LegacyDocRenderOptions): void {
 	const doc = options?.doc ?? container.ownerDocument;
-	while (container.firstChild) {
-		container.removeChild(container.firstChild);
-	}
+	while (container.firstChild) container.removeChild(container.firstChild);
+	const imgMap = new Map(model.images.map((img) => [img.id, img]));
+	const article = el(doc, "article", "ne-legacy-doc ne-office-paper");
+	article.setAttribute("data-source-kind", model.sourceKind);
 
-	const imageById = new Map<string, LegacyDocImage>();
-	for (const img of documentModel.images) {
-		imageById.set(img.id, img);
-	}
-
-	const article = createEl(doc, "article", "ne-legacy-doc ne-office-paper");
-	article.setAttribute("data-source-kind", documentModel.sourceKind);
-
-	if (options?.showHeaders !== false && documentModel.headers.length > 0) {
-		const headerEl = createEl(doc, "header", "ne-legacy-doc-header");
-		for (const hdr of documentModel.headers) {
-			const p = createEl(doc, "p", "ne-legacy-header-line");
-			appendRunsToElement(doc, p, hdr.runs, imageById, options);
-			headerEl.appendChild(p);
+	if (options?.showHeaders !== false && model.headers.length > 0) {
+		const hdrEl = el(doc, "header", "ne-legacy-doc-header");
+		for (const h of model.headers) {
+			const p = el(doc, "p", "ne-legacy-header-line");
+			appendRuns(doc, p, h.runs, imgMap, options);
+			hdrEl.appendChild(p);
 		}
-		article.appendChild(headerEl);
+		article.appendChild(hdrEl);
 	}
 
-	for (const block of documentModel.blocks) {
-		switch (block.kind) {
-			case "heading": {
-				const tag = `h${block.level}` as const;
-				const headingEl = createEl(
-					doc,
-					tag,
-					`ne-legacy-heading ne-legacy-heading-${block.level}${alignmentClass(block.alignment)}`
-				);
-				if (block.id) {
-					headingEl.id = block.id;
-					headingEl.setAttribute("data-heading-id", block.id);
-				}
-				appendRunsToElement(doc, headingEl, block.runs, imageById, options);
-				article.appendChild(headingEl);
-				break;
+	for (const b of model.blocks) {
+		if (b.kind === "heading") {
+			const h = el(doc, `h${b.level}` as const, `ne-legacy-heading ne-legacy-heading-${b.level}${alignCls(b.alignment)}`);
+			if (b.id) { h.id = b.id; h.setAttribute("data-heading-id", b.id); }
+			appendRuns(doc, h, b.runs, imgMap, options);
+			article.appendChild(h);
+		} else if (b.kind === "paragraph") {
+			const p = el(doc, "p", `ne-legacy-paragraph${alignCls(b.alignment)}`);
+			if (b.indentLeftPt && b.indentLeftPt > 0) { p.style.setProperty("--ne-para-indent", `${b.indentLeftPt}pt`); p.classList.add("ne-legacy-paragraph--indented"); }
+			appendRuns(doc, p, b.runs, imgMap, options);
+			article.appendChild(p);
+		} else if (b.kind === "list") {
+			const listEl = el(doc, b.ordered ? "ol" : "ul", "ne-legacy-list");
+			for (const item of b.items) {
+				const li = el(doc, "li", "ne-legacy-list-item");
+				if (item.level > 0) li.setAttribute("data-list-level", String(item.level));
+				appendRuns(doc, li, item.runs, imgMap, options);
+				listEl.appendChild(li);
 			}
-			case "paragraph": {
-				const p = createEl(
-					doc,
-					"p",
-					`ne-legacy-paragraph${alignmentClass(block.alignment)}`
-				);
-				if (block.indentLeftPt && block.indentLeftPt > 0) {
-					p.style.setProperty("--ne-para-indent", `${block.indentLeftPt}pt`);
-					p.classList.add("ne-legacy-paragraph--indented");
-				}
-				appendRunsToElement(doc, p, block.runs, imageById, options);
-				article.appendChild(p);
-				break;
-			}
-			case "list": {
-				const listEl = createEl(
-					doc,
-					block.ordered ? "ol" : "ul",
-					"ne-legacy-list"
-				);
-				for (const item of block.items) {
-					const li = createEl(doc, "li", "ne-legacy-list-item");
-					if (item.level > 0) {
-						li.setAttribute("data-list-level", String(item.level));
+			article.appendChild(listEl);
+		} else if (b.kind === "table") {
+			const table = el(doc, "table", "ne-legacy-table"), tbody = el(doc, "tbody");
+			for (const row of b.rows) {
+				const tr = el(doc, "tr", "ne-legacy-table-row");
+				for (const cell of row.cells) {
+					const cellEl = el(doc, row.isHeader || cell.isHeader ? "th" : "td", "ne-legacy-table-cell");
+					for (const p of cell.paragraphs) {
+						if (cell.paragraphs.length === 1) appendRuns(doc, cellEl, p.runs, imgMap, options);
+						else { const cp = el(doc, "p", "ne-legacy-table-para"); appendRuns(doc, cp, p.runs, imgMap, options); cellEl.appendChild(cp); }
 					}
-					appendRunsToElement(doc, li, item.runs, imageById, options);
-					listEl.appendChild(li);
+					tr.appendChild(cellEl);
 				}
-				article.appendChild(listEl);
-				break;
+				tbody.appendChild(tr);
 			}
-			case "table": {
-				const table = createEl(doc, "table", "ne-legacy-table");
-				const tbody = createEl(doc, "tbody");
-				for (let r = 0; r < block.rows.length; r += 1) {
-					const row = block.rows[r];
-					if (!row) {
-						continue;
-					}
-					const tr = createEl(doc, "tr", "ne-legacy-table-row");
-					for (const cell of row.cells) {
-						const cellTag = row.isHeader || cell.isHeader ? "th" : "td";
-						const cellEl = createEl(doc, cellTag, "ne-legacy-table-cell");
-						for (let pIdx = 0; pIdx < cell.paragraphs.length; pIdx += 1) {
-							const para = cell.paragraphs[pIdx];
-							if (!para) {
-								continue;
-							}
-							if (cell.paragraphs.length === 1) {
-								appendRunsToElement(doc, cellEl, para.runs, imageById, options);
-							} else {
-								const cellP = createEl(doc, "p", "ne-legacy-table-para");
-								appendRunsToElement(doc, cellP, para.runs, imageById, options);
-								cellEl.appendChild(cellP);
-							}
-						}
-						tr.appendChild(cellEl);
-					}
-					tbody.appendChild(tr);
-				}
-				table.appendChild(tbody);
-				article.appendChild(table);
-				break;
-			}
-			case "page-break": {
-				const hr = createEl(doc, "hr", "ne-legacy-page-break");
-				article.appendChild(hr);
-				break;
-			}
-			case "image": {
-				const figure = createEl(doc, "figure", "ne-legacy-figure");
-				const imgEl = createEl(doc, "img", "ne-legacy-image ne-preserve-color");
-				imgEl.setAttribute("src", resolveImageSource(block.image, options));
-				imgEl.setAttribute("alt", block.alt ?? block.image.id);
-				imgEl.setAttribute("data-image-id", block.image.id);
-				options?.onImageRendered?.(imgEl, block.image);
-				figure.appendChild(imgEl);
-				article.appendChild(figure);
-				break;
-			}
+			table.appendChild(tbody);
+			article.appendChild(table);
+		} else if (b.kind === "page-break") {
+			article.appendChild(el(doc, "hr", "ne-legacy-page-break"));
+		} else if (b.kind === "image") {
+			const fig = el(doc, "figure", "ne-legacy-figure");
+			fig.appendChild(createImgEl(doc, b.image, b.alt ?? b.image.id, options));
+			article.appendChild(fig);
 		}
 	}
 
-	if (options?.showFootnotes !== false && documentModel.footnotes.length > 0) {
-		const section = createEl(doc, "section", "ne-legacy-footnotes");
-		const ol = createEl(doc, "ol", "ne-legacy-footnote-list");
-		for (const fn of documentModel.footnotes) {
-			const li = createEl(doc, "li", "ne-legacy-footnote-item");
+	if (options?.showFootnotes !== false && model.footnotes.length > 0) {
+		const sec = el(doc, "section", "ne-legacy-footnotes"), ol = el(doc, "ol", "ne-legacy-footnote-list");
+		for (const fn of model.footnotes) {
+			const li = el(doc, "li", "ne-legacy-footnote-item");
 			li.setAttribute("data-footnote-index", String(fn.index));
-			appendRunsToElement(doc, li, fn.runs, imageById, options);
+			appendRuns(doc, li, fn.runs, imgMap, options);
 			ol.appendChild(li);
 		}
-		section.appendChild(ol);
-		article.appendChild(section);
+		sec.appendChild(ol);
+		article.appendChild(sec);
 	}
-
 	container.appendChild(article);
 }

@@ -1,467 +1,77 @@
-/* ==========================================================================
-   NeOfficeViewer — PowerPoint Viewer Styles (.pptx / .pptm / .ppsx / .potx / .potm / .ppt)
-   ========================================================================== */
-
-.ne-office-viewport:has(> .ne-office-stage > .ne-ppt-root) {
-	overflow: hidden;
-	padding: 12px 16px;
-}
-
-.ne-office-stage:has(> .ne-ppt-root) {
-	flex: 1 1 auto;
-	height: 100%;
-	min-height: 0;
-	align-items: stretch;
-}
-
-.ne-ppt-root {
-	display: flex;
-	flex-direction: row;
-	flex: 1 1 auto;
-	position: relative;
-	width: 100%;
-	height: 100%;
-	min-height: 0;
-	gap: 12px;
-	outline: none;
-	box-sizing: border-box;
-}
-
-.ne-ppt-hidden {
-	display: none !important;
-}
+/* NeOfficeViewer — PowerPoint Viewer Styles */
+.ne-office-viewport:has(> .ne-office-stage > .ne-ppt-root) { overflow: hidden; padding: 12px 16px; }
+.ne-office-stage:has(> .ne-ppt-root) { flex: 1 1 auto; height: 100%; min-height: 0; align-items: stretch; }
+.ne-ppt-root { display: flex; flex-direction: row; flex: 1 1 auto; position: relative; width: 100%; height: 100%; min-height: 0; gap: 12px; outline: none; box-sizing: border-box; }
+.ne-ppt-hidden { display: none !important; }
 
 /* Left virtualized thumbnail rail */
-.ne-ppt-rail {
-	width: 184px;
-	flex-shrink: 0;
-	overflow-y: auto;
-	overflow-x: hidden;
-	padding: 8px;
-	border-radius: var(--radius-s, 4px);
-	border: 1px solid var(--background-modifier-border);
-	background-color: var(--background-secondary);
-	max-height: 100%;
-	position: relative;
-}
-
-.ne-ppt-rail-track {
-	position: relative;
-	width: 100%;
-	height: var(--ne-ppt-rail-height, 0px);
-}
-
-.ne-ppt-thumb-item {
-	position: absolute;
-	top: 0;
-	left: 0;
-	width: 100%;
-	height: 96px;
-	transform: translate3d(0, var(--ne-thumb-y, 0px), 0);
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	padding: 4px;
-	border: 2px solid transparent;
-	border-radius: var(--radius-s, 4px);
-	background: transparent;
-	cursor: pointer;
-	text-align: left;
-	box-sizing: border-box;
-}
-
-.ne-ppt-thumb-item:hover {
-	background-color: var(--background-modifier-hover);
-}
-
-.ne-ppt-thumb-item.is-active {
-	border-color: var(--interactive-accent);
-	background-color: var(--background-modifier-hover);
-}
-
-.ne-ppt-thumb-num {
-	width: 20px;
-	flex-shrink: 0;
-	font-size: 11px;
-	font-variant-numeric: tabular-nums;
-	color: var(--text-muted);
-	text-align: right;
-}
-
-.ne-ppt-thumb-preview {
-	width: 144px;
-	height: 82px;
-	padding: 0;
-	overflow: hidden;
-	border-radius: 3px;
-	border: 1px solid rgba(0, 0, 0, 0.12);
-	position: relative;
-	flex-shrink: 0;
-	pointer-events: none;
-	box-sizing: content-box;
-	background-color: #ffffff;
-}
-
-.ne-ppt-thumb-canvas {
-	position: absolute;
-	top: 0;
-	left: 0;
-	width: var(--ne-ppt-width, 960px);
-	height: var(--ne-ppt-height, 540px);
-	transform: scale(var(--ne-thumb-scale, 0.15));
-	transform-origin: top left;
-}
+.ne-ppt-rail { width: 184px; flex-shrink: 0; overflow-y: auto; overflow-x: hidden; padding: 8px; border-radius: var(--radius-s, 4px); border: 1px solid var(--background-modifier-border); background-color: var(--background-secondary); max-height: 100%; position: relative; }
+.ne-ppt-rail-track { position: relative; width: 100%; height: var(--ne-ppt-rail-height, 0px); }
+.ne-ppt-thumb-item { position: absolute; top: 0; left: 0; width: 100%; height: 96px; transform: translate3d(0, var(--ne-thumb-y, 0px), 0); display: flex; align-items: center; gap: 6px; padding: 4px; border: 2px solid transparent; border-radius: var(--radius-s, 4px); background: transparent; cursor: pointer; text-align: left; box-sizing: border-box; }
+.ne-ppt-thumb-item:hover { background-color: var(--background-modifier-hover); }
+.ne-ppt-thumb-item.is-active { border-color: var(--interactive-accent); background-color: var(--background-modifier-hover); }
+.ne-ppt-thumb-num { width: 20px; flex-shrink: 0; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--text-muted); text-align: right; }
+.ne-ppt-thumb-preview { width: 144px; height: 82px; padding: 0; overflow: hidden; border-radius: 3px; border: 1px solid rgba(0, 0, 0, 0.12); position: relative; flex-shrink: 0; pointer-events: none; box-sizing: content-box; background-color: #ffffff; }
+.ne-ppt-thumb-canvas { position: absolute; top: 0; left: 0; width: var(--ne-ppt-width, 960px); height: var(--ne-ppt-height, 540px); transform: scale(var(--ne-thumb-scale, 0.15)); transform-origin: top left; }
 
 /* Main slide stage */
-.ne-ppt-stage-area {
-	flex: 1 1 auto;
-	min-width: 0;
-	display: flex;
-	flex-direction: column;
-	gap: 10px;
-}
+.ne-ppt-stage-area { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.ne-ppt-nav-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: var(--radius-s, 4px); border: 1px solid var(--background-modifier-border); background-color: var(--background-secondary); }
+.ne-ppt-nav-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ne-ppt-btn { padding: 4px 10px; border-radius: var(--radius-s, 4px); border: 1px solid var(--background-modifier-border); background-color: var(--background-primary); color: var(--text-normal); font-size: var(--font-ui-small, 12px); cursor: pointer; }
+.ne-ppt-btn:hover:not(:disabled) { background-color: var(--background-modifier-hover); }
+.ne-ppt-btn.is-active { background-color: var(--interactive-accent); color: var(--text-on-accent); border-color: var(--interactive-accent); }
+.ne-ppt-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.ne-ppt-counter { display: inline-flex; align-items: center; gap: 4px; font-size: var(--font-ui-small, 12px); font-variant-numeric: tabular-nums; color: var(--text-normal); padding: 0 4px; }
+.ne-ppt-counter-label, .ne-ppt-counter-total { color: var(--text-muted); white-space: nowrap; user-select: none; }
+.ne-ppt-slide-input { width: 48px; min-width: 40px; padding: 2px 6px; border-radius: var(--radius-s, 4px); border: 1px solid var(--background-modifier-border); background-color: var(--background-primary); color: var(--text-normal); font-size: var(--font-ui-small, 12px); font-variant-numeric: tabular-nums; text-align: center; box-sizing: border-box; appearance: textfield; -moz-appearance: textfield; }
+.ne-ppt-slide-input::-webkit-inner-spin-button, .ne-ppt-slide-input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.ne-ppt-slide-input:focus { outline: 2px solid var(--interactive-accent); outline-offset: 1px; border-color: var(--interactive-accent); }
+.ne-ppt-slide-viewport { flex: 1 1 auto; min-width: 0; min-height: 0; overflow: auto; display: flex; justify-content: center; align-items: flex-start; padding: 8px; }
+.ne-ppt-slide-frame { width: calc(var(--ne-ppt-width, 960px) * var(--ne-ppt-effective-scale, 1)); height: calc(var(--ne-ppt-height, 540px) * var(--ne-ppt-effective-scale, 1)); max-width: none; padding: 0; overflow: hidden; position: relative; flex-shrink: 0; }
+.ne-ppt-slide-canvas { position: absolute; top: 0; left: 0; width: var(--ne-ppt-width, 960px); height: var(--ne-ppt-height, 540px); transform: scale(var(--ne-ppt-effective-scale, 1)); transform-origin: top left; }
+.ne-ppt-slide-canvas math { line-height: 1; vertical-align: baseline; }
+.ne-ppt-slide-canvas .ne-math-widget { display: inline-block; vertical-align: baseline; line-height: 1; font-size: inherit; color: inherit; padding: 0; margin: 0; cursor: pointer; }
+.ne-ppt-slide-canvas .ne-math-widget mjx-container { display: inline-block; margin: 0; font-size: 1em; color: inherit; }
+.ne-ppt-slide-canvas .ne-math-copy-badge { display: none; }
+.ne-ppt-legacy-svg-host, .ne-ppt-legacy-svg { width: 100%; height: 100%; display: block; }
 
-.ne-ppt-nav-bar {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	justify-content: space-between;
-	gap: 8px;
-	padding: 6px 10px;
-	border-radius: var(--radius-s, 4px);
-	border: 1px solid var(--background-modifier-border);
-	background-color: var(--background-secondary);
-}
+/* Slide Equations & Speaker Notes */
+.ne-ppt-equations-bar, .ne-ppt-notes-drawer { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; border-radius: var(--radius-s, 4px); border: 1px solid var(--background-modifier-border); background-color: var(--background-secondary); }
+.ne-ppt-notes-drawer { padding: 10px 12px; max-height: 200px; }
+.ne-ppt-equations-header, .ne-ppt-notes-title { font-size: var(--font-ui-smaller, 11px); font-weight: 600; color: var(--text-muted); }
+.ne-ppt-equations-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.ne-ppt-equation-chip .ne-math-widget { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: var(--radius-s, 4px); border: 1px solid var(--background-modifier-border); background-color: var(--background-primary); color: var(--text-normal); font-size: 13px; cursor: pointer; }
+.ne-ppt-equation-chip .ne-math-widget:hover { border-color: var(--interactive-accent); background-color: var(--background-modifier-hover); }
+.ne-ppt-equation-chip .ne-math-copy-badge { font-size: 10px; padding: 1px 5px; border-radius: 3px; background-color: var(--background-modifier-hover); color: var(--text-muted); }
+.ne-ppt-notes-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ne-ppt-notes-body { overflow-y: auto; font-size: var(--font-ui-small, 13px); color: var(--text-normal); line-height: 1.5; }
+.ne-ppt-notes-body p { margin: 0 0 6px; }
+.ne-ppt-notes-body p:last-child { margin-bottom: 0; }
+.ne-ppt-notes-empty { color: var(--text-muted); font-style: italic; }
+.ne-ppt-search-hit { background-color: #fde047; color: #111111; border-radius: 2px; padding: 0 1px; }
 
-.ne-ppt-nav-group {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 6px;
-}
-
-.ne-ppt-btn {
-	padding: 4px 10px;
-	border-radius: var(--radius-s, 4px);
-	border: 1px solid var(--background-modifier-border);
-	background-color: var(--background-primary);
-	color: var(--text-normal);
-	font-size: var(--font-ui-small, 12px);
-	cursor: pointer;
-}
-
-.ne-ppt-btn:hover:not(:disabled) {
-	background-color: var(--background-modifier-hover);
-}
-
-.ne-ppt-btn.is-active {
-	background-color: var(--interactive-accent);
-	color: var(--text-on-accent);
-	border-color: var(--interactive-accent);
-}
-
-.ne-ppt-btn:disabled {
-	opacity: 0.45;
-	cursor: not-allowed;
-}
-
-.ne-ppt-counter {
-	display: inline-flex;
-	align-items: center;
-	gap: 4px;
-	font-size: var(--font-ui-small, 12px);
-	font-variant-numeric: tabular-nums;
-	color: var(--text-normal);
-	padding: 0 4px;
-}
-
-.ne-ppt-counter-label,
-.ne-ppt-counter-total {
-	color: var(--text-muted);
-	white-space: nowrap;
-	user-select: none;
-}
-
-.ne-ppt-slide-input {
-	width: 48px;
-	min-width: 40px;
-	padding: 2px 6px;
-	border-radius: var(--radius-s, 4px);
-	border: 1px solid var(--background-modifier-border);
-	background-color: var(--background-primary);
-	color: var(--text-normal);
-	font-size: var(--font-ui-small, 12px);
-	font-variant-numeric: tabular-nums;
-	text-align: center;
-	box-sizing: border-box;
-	appearance: textfield;
-	-moz-appearance: textfield;
-}
-
-.ne-ppt-slide-input::-webkit-inner-spin-button,
-.ne-ppt-slide-input::-webkit-outer-spin-button {
-	-webkit-appearance: none;
-	margin: 0;
-}
-
-.ne-ppt-slide-input:focus {
-	outline: 2px solid var(--interactive-accent);
-	outline-offset: 1px;
-	border-color: var(--interactive-accent);
-}
-
-.ne-ppt-slide-viewport {
-	flex: 1 1 auto;
-	min-width: 0;
-	min-height: 0;
-	overflow: auto;
-	display: flex;
-	justify-content: center;
-	align-items: flex-start;
-	padding: 8px;
-}
-
-.ne-ppt-slide-frame {
-	width: calc(var(--ne-ppt-width, 960px) * var(--ne-ppt-effective-scale, 1));
-	height: calc(var(--ne-ppt-height, 540px) * var(--ne-ppt-effective-scale, 1));
-	max-width: none;
-	padding: 0;
-	overflow: hidden;
-	position: relative;
-	flex-shrink: 0;
-}
-
-.ne-ppt-slide-canvas {
-	position: absolute;
-	top: 0;
-	left: 0;
-	width: var(--ne-ppt-width, 960px);
-	height: var(--ne-ppt-height, 540px);
-	transform: scale(var(--ne-ppt-effective-scale, 1));
-	transform-origin: top left;
-}
-
-.ne-ppt-slide-canvas math {
-	line-height: 1;
-	vertical-align: baseline;
-}
-
-.ne-ppt-slide-canvas .ne-math-widget {
-	display: inline-block;
-	vertical-align: baseline;
-	line-height: 1;
-	font-size: inherit;
-	color: inherit;
-	padding: 0;
-	margin: 0;
-	cursor: pointer;
-}
-
-.ne-ppt-slide-canvas .ne-math-widget mjx-container {
-	display: inline-block;
-	margin: 0;
-	font-size: 1em;
-	color: inherit;
-}
-
-.ne-ppt-slide-canvas .ne-math-copy-badge {
-	display: none;
-}
-
-.ne-ppt-legacy-svg-host,
-.ne-ppt-legacy-svg {
-	width: 100%;
-	height: 100%;
-	display: block;
-}
-
-/* Interactive Slide Equations bar */
-.ne-ppt-equations-bar {
-	display: flex;
-	flex-direction: column;
-	gap: 6px;
-	padding: 8px 12px;
-	border-radius: var(--radius-s, 4px);
-	border: 1px solid var(--background-modifier-border);
-	background-color: var(--background-secondary);
-}
-
-.ne-ppt-equations-header {
-	font-size: var(--font-ui-smaller, 11px);
-	font-weight: 600;
-	color: var(--text-muted);
-}
-
-.ne-ppt-equations-list {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 8px;
-}
-
-.ne-ppt-equation-chip .ne-math-widget {
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-	padding: 4px 8px;
-	border-radius: var(--radius-s, 4px);
-	border: 1px solid var(--background-modifier-border);
-	background-color: var(--background-primary);
-	color: var(--text-normal);
-	font-size: 13px;
-	cursor: pointer;
-}
-
-.ne-ppt-equation-chip .ne-math-widget:hover {
-	border-color: var(--interactive-accent);
-	background-color: var(--background-modifier-hover);
-}
-
-.ne-ppt-equation-chip .ne-math-copy-badge {
-	font-size: 10px;
-	padding: 1px 5px;
-	border-radius: 3px;
-	background-color: var(--background-modifier-hover);
-	color: var(--text-muted);
-}
-
-/* Collapsible Speaker Notes drawer */
-.ne-ppt-notes-drawer {
-	display: flex;
-	flex-direction: column;
-	gap: 6px;
-	padding: 10px 12px;
-	border-radius: var(--radius-s, 4px);
-	border: 1px solid var(--background-modifier-border);
-	background-color: var(--background-secondary);
-	max-height: 200px;
-}
-
-.ne-ppt-notes-header {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: 8px;
-}
-
-.ne-ppt-notes-title {
-	font-size: var(--font-ui-smaller, 11px);
-	font-weight: 600;
-	color: var(--text-muted);
-}
-
-.ne-ppt-notes-body {
-	overflow-y: auto;
-	font-size: var(--font-ui-small, 13px);
-	color: var(--text-normal);
-	line-height: 1.5;
-}
-
-.ne-ppt-notes-body p {
-	margin: 0 0 6px 0;
-}
-
-.ne-ppt-notes-body p:last-child {
-	margin-bottom: 0;
-}
-
-.ne-ppt-notes-empty {
-	color: var(--text-muted);
-	font-style: italic;
-}
-
-.ne-ppt-search-hit {
-	background-color: #fde047;
-	color: #111111;
-	border-radius: 2px;
-	padding: 0 1px;
-}
-
-/* Focus / minimal UI mode */
-.ne-ppt-focus-floating-bar {
-	position: absolute;
-	top: 10px;
-	right: 12px;
-	z-index: 20;
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	padding: 5px 8px;
-	border-radius: var(--radius-m, 6px);
-	border: 1px solid var(--background-modifier-border);
-	background-color: var(--background-secondary);
-	box-shadow: 0 2px 10px rgba(0, 0, 0, 0.16);
-	opacity: 0.35;
-	transition: opacity 160ms ease;
-}
-
-.ne-ppt-focus-floating-bar:hover,
-.ne-ppt-focus-floating-bar:focus-within {
-	opacity: 1;
-}
-
-.ne-ppt-focus-counter {
-	font-size: var(--font-ui-small, 12px);
-	font-variant-numeric: tabular-nums;
-	color: var(--text-normal);
-	padding: 0 4px;
-	white-space: nowrap;
-	user-select: none;
-}
-
+/* Focus mode, Embeds & Smart Dark */
+.ne-ppt-focus-floating-bar { position: absolute; top: 10px; right: 12px; z-index: 20; display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: var(--radius-m, 6px); border: 1px solid var(--background-modifier-border); background-color: var(--background-secondary); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.16); opacity: 0.35; transition: opacity 160ms ease; }
+.ne-ppt-focus-floating-bar:hover, .ne-ppt-focus-floating-bar:focus-within { opacity: 1; }
+.ne-ppt-focus-counter { font-size: var(--font-ui-small, 12px); font-variant-numeric: tabular-nums; color: var(--text-normal); padding: 0 4px; white-space: nowrap; user-select: none; }
 .ne-ppt-focus-mode .ne-office-toolbar,
 .ne-ppt-focus-mode .ne-office-outline,
 .ne-ppt-root.ne-ppt-focus-mode .ne-ppt-rail,
 .ne-ppt-root.ne-ppt-focus-mode .ne-ppt-nav-bar,
 .ne-ppt-root.ne-ppt-focus-mode .ne-ppt-equations-bar,
-.ne-ppt-root.ne-ppt-focus-mode .ne-ppt-notes-drawer {
-	display: none !important;
-}
-
-.ne-ppt-focus-mode .ne-office-viewport {
-	padding: 6px;
-}
-
-.ne-ppt-focus-mode .ne-office-stage {
-	height: 100%;
-	flex: 1 1 auto;
-}
-
-.ne-ppt-root.ne-ppt-focus-mode {
-	gap: 0;
-	min-height: 0;
-	height: 100%;
-}
-
-.ne-ppt-root.ne-ppt-focus-mode .ne-ppt-slide-viewport {
-	align-items: center;
-	padding: 4px;
-}
-
-/* Embed modes */
-.ne-ppt-embed-single,
-.ne-ppt-embed-range {
-	min-height: 0;
-	height: auto;
-}
-
-/* Smart dark mode on standalone .ne-ppt-root */
-.ne-ppt-root.ne-office-smart-dark .ne-office-paper {
-	filter: invert(0.92) hue-rotate(180deg);
-}
-
+.ne-ppt-root.ne-ppt-focus-mode .ne-ppt-notes-drawer { display: none !important; }
+.ne-ppt-focus-mode .ne-office-viewport { padding: 6px; }
+.ne-ppt-focus-mode .ne-office-stage { height: 100%; flex: 1 1 auto; }
+.ne-ppt-root.ne-ppt-focus-mode { gap: 0; min-height: 0; height: 100%; }
+.ne-ppt-root.ne-ppt-focus-mode .ne-ppt-slide-viewport { align-items: center; padding: 4px; }
+.ne-ppt-embed-single, .ne-ppt-embed-range { min-height: 0; height: auto; }
+.ne-ppt-root.ne-office-smart-dark .ne-office-paper { filter: invert(0.92) hue-rotate(180deg); }
 .ne-ppt-root.ne-office-smart-dark .ne-office-paper img,
 .ne-ppt-root.ne-office-smart-dark .ne-office-paper canvas,
-.ne-ppt-root.ne-office-smart-dark .ne-office-paper .ne-preserve-color {
-	filter: invert(1) hue-rotate(180deg);
-}
+.ne-ppt-root.ne-office-smart-dark .ne-office-paper .ne-preserve-color { filter: invert(1) hue-rotate(180deg); }
 
 @media (max-width: 720px) {
-	.ne-ppt-root {
-		flex-direction: column;
-	}
-
-	.ne-ppt-rail {
-		width: 100%;
-		max-height: 120px;
-	}
+	.ne-ppt-root { flex-direction: column; }
+	.ne-ppt-rail { width: 100%; max-height: 120px; }
 }

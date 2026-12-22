@@ -12,11 +12,8 @@ import {
 import { t } from "../i18n";
 import type { AdapterRegistry } from "../registry/adapter-registry";
 import type { NeOfficeViewerSettings } from "../settings";
-import {
-	buildOpenLinkTarget,
-	formatEmbedBadgeLabel,
-	resolveDefaultEmbedTarget,
-} from "./embed-parser";
+import { makeBtn, makeEl } from "../utils/dom";
+import { buildOpenLinkTarget, formatEmbedBadgeLabel, resolveDefaultEmbedTarget } from "./embed-parser";
 
 export interface EmbedHostContext {
 	readonly app: App;
@@ -34,10 +31,6 @@ export interface EmbedCardOptions {
 	lazy?: boolean;
 }
 
-/**
- * Shared inline embed card renderer used by both Reading View post-processor
- * and CodeMirror 6 Live Preview widgets.
- */
 export class EmbedCardController {
 	readonly cardEl: HTMLElement;
 	readonly headerEl: HTMLElement;
@@ -62,13 +55,9 @@ export class EmbedCardController {
 
 	constructor(options: EmbedCardOptions) {
 		const ext = options.file.extension.toLowerCase();
-		if (!isOfficeExtension(ext)) {
-			throw new Error(`Unsupported embed extension: ${options.file.extension}`);
-		}
+		if (!isOfficeExtension(ext)) throw new Error(`Unsupported embed extension: ${options.file.extension}`);
 		const family = getFormatFamily(ext);
-		if (!family) {
-			throw new Error(`Unknown format family for extension: ${ext}`);
-		}
+		if (!family) throw new Error(`Unknown format family for extension: ${ext}`);
 
 		this.host = options.host;
 		this.file = options.file;
@@ -80,78 +69,52 @@ export class EmbedCardController {
 		this.lazy = options.lazy ?? true;
 		this.openTarget = buildOpenLinkTarget(options.file.path, this.target, options.rawSubpath);
 
-		const ownerDoc = options.ownerDocument ?? window.document;
+		const doc = options.ownerDocument ?? window.document;
+		this.cardEl = makeEl(
+			doc,
+			"div",
+			options.host.settings.defaultThemeMode === "smart-dark" ? "ne-embed-card ne-office-smart-dark" : "ne-embed-card",
+			undefined,
+			{
+				"data-ne-office-embed": "true",
+				"data-file-path": options.file.path,
+				"data-subpath": this.rawSubpath,
+				"data-format-family": this.family,
+				"data-embed-state": "pending",
+			}
+		);
 
-		this.cardEl = ownerDoc.createElement("div");
-		this.cardEl.className = "ne-embed-card";
-		if (options.host.settings.defaultThemeMode === "smart-dark") {
-			this.cardEl.classList.add("ne-office-smart-dark");
-		}
-		this.cardEl.setAttribute("data-ne-office-embed", "true");
-		this.cardEl.setAttribute("data-file-path", options.file.path);
-		this.cardEl.setAttribute("data-subpath", this.rawSubpath);
-		this.cardEl.setAttribute("data-format-family", this.family);
-		this.cardEl.setAttribute("data-embed-state", "pending");
+		this.headerEl = makeEl(doc, "div", "ne-embed-header");
+		const metaEl = makeEl(doc, "div", "ne-embed-meta");
+		const displayName = options.alias?.trim() ? `${options.alias.trim()} (${options.file.name})` : options.file.name;
+		this.subpathBadgeEl = makeEl(doc, "span", "ne-embed-subpath-badge", formatEmbedBadgeLabel(this.target, this.family));
+		metaEl.append(
+			makeEl(doc, "span", "ne-office-badge ne-embed-format-badge", getFormatBadgeLabel(ext)),
+			makeEl(doc, "span", "ne-embed-filename", displayName, { title: options.file.path }),
+			this.subpathBadgeEl
+		);
 
-		// Compact header bar: format badge, filename, subpath badge, Open at location button
-		this.headerEl = ownerDoc.createElement("div");
-		this.headerEl.className = "ne-embed-header";
-
-		const metaEl = ownerDoc.createElement("div");
-		metaEl.className = "ne-embed-meta";
-
-		const formatBadgeEl = ownerDoc.createElement("span");
-		formatBadgeEl.className = "ne-office-badge ne-embed-format-badge";
-		formatBadgeEl.textContent = getFormatBadgeLabel(ext);
-		metaEl.appendChild(formatBadgeEl);
-
-		const filenameEl = ownerDoc.createElement("span");
-		filenameEl.className = "ne-embed-filename";
-		const displayName = options.alias?.trim()
-			? `${options.alias.trim()} (${options.file.name})`
-			: options.file.name;
-		filenameEl.textContent = displayName;
-		filenameEl.setAttribute("title", options.file.path);
-		metaEl.appendChild(filenameEl);
-
-		this.subpathBadgeEl = ownerDoc.createElement("span");
-		this.subpathBadgeEl.className = "ne-embed-subpath-badge";
-		this.subpathBadgeEl.textContent = formatEmbedBadgeLabel(this.target, this.family);
-		metaEl.appendChild(this.subpathBadgeEl);
-
-		this.headerEl.appendChild(metaEl);
-
-		this.openBtnEl = ownerDoc.createElement("button");
-		this.openBtnEl.type = "button";
-		this.openBtnEl.className = "ne-office-btn ne-embed-open-btn";
 		const openLabel = t("embed.openAtLocation");
-		this.openBtnEl.setAttribute("aria-label", openLabel);
-		const iconSpan = ownerDoc.createElement("span");
-		iconSpan.className = "ne-embed-open-icon";
+		this.openBtnEl = makeBtn(
+			doc,
+			"ne-office-btn ne-embed-open-btn",
+			"",
+			(evt) => {
+				evt.preventDefault();
+				evt.stopPropagation();
+				void this.openAtLocation(evt.ctrlKey || evt.metaKey);
+			},
+			{ "aria-label": openLabel }
+		);
+		const iconSpan = makeEl(doc, "span", "ne-embed-open-icon");
 		setIcon(iconSpan, "external-link");
-		this.openBtnEl.appendChild(iconSpan);
-		const textSpan = ownerDoc.createElement("span");
-		textSpan.className = "ne-embed-open-label";
-		textSpan.textContent = openLabel;
-		this.openBtnEl.appendChild(textSpan);
+		this.openBtnEl.append(iconSpan, makeEl(doc, "span", "ne-embed-open-label", openLabel));
 		setTooltip(this.openBtnEl, openLabel);
 
-		this.openBtnEl.addEventListener("click", (evt: MouseEvent) => {
-			evt.preventDefault();
-			evt.stopPropagation();
-			void this.openAtLocation(evt.ctrlKey || evt.metaKey);
-		});
-
-		this.headerEl.appendChild(this.openBtnEl);
-		this.cardEl.appendChild(this.headerEl);
-
-		this.bodyEl = ownerDoc.createElement("div");
-		this.bodyEl.className = "ne-embed-body";
-		const placeholderEl = ownerDoc.createElement("div");
-		placeholderEl.className = "ne-embed-placeholder";
-		placeholderEl.textContent = t("embed.loading");
-		this.bodyEl.appendChild(placeholderEl);
-		this.cardEl.appendChild(this.bodyEl);
+		this.headerEl.append(metaEl, this.openBtnEl);
+		this.bodyEl = makeEl(doc, "div", "ne-embed-body");
+		this.bodyEl.appendChild(makeEl(doc, "div", "ne-embed-placeholder", t("embed.loading")));
+		this.cardEl.append(this.headerEl, this.bodyEl);
 	}
 
 	async openAtLocation(newLeaf = false): Promise<void> {
@@ -159,25 +122,18 @@ export class EmbedCardController {
 	}
 
 	start(): void {
-		if (this.disposed || this.hydratePromise) {
-			return;
-		}
+		if (this.disposed || this.hydratePromise) return;
 		if (this.lazy && typeof IntersectionObserver === "function") {
 			try {
 				this.observer = new IntersectionObserver(
 					(entries) => {
-						for (const entry of entries) {
-							if (entry.isIntersecting) {
-								this.disconnectObserver();
-								void this.hydrate();
-								break;
-							}
+						if (entries.some((e) => e.isIntersecting)) {
+							this.observer?.disconnect();
+							this.observer = null;
+							void this.hydrate();
 						}
 					},
-					{
-						rootMargin: "250px 0px",
-						threshold: 0.01,
-					}
+					{ rootMargin: "250px 0px", threshold: 0.01 }
 				);
 				this.observer.observe(this.cardEl);
 				return;
@@ -189,38 +145,23 @@ export class EmbedCardController {
 	}
 
 	hydrate(): Promise<void> {
-		if (this.disposed) {
-			return Promise.resolve();
-		}
-		if (this.hydratePromise) {
-			return this.hydratePromise;
-		}
-		this.hydratePromise = this.performHydration();
-		return this.hydratePromise;
+		if (this.disposed) return Promise.resolve();
+		return (this.hydratePromise ??= this.performHydration());
 	}
 
 	private async performHydration(): Promise<void> {
-		if (this.disposed) {
-			return;
-		}
+		if (this.disposed) return;
 		this.cardEl.setAttribute("data-embed-state", "loading");
-
 		const adapter = this.host.registry.getAdapterForExtension(this.extension);
 		if (!adapter) {
 			this.renderInlineStatus(t("embed.error"), "error");
 			return;
 		}
-
 		try {
 			const data = await this.host.app.vault.readBinary(this.file);
-			if (this.disposed) {
-				return;
-			}
-
-			const mountHost = this.bodyEl.ownerDocument.createElement("div");
-			mountHost.className = "ne-embed-content";
-
-			const renderContext = {
+			if (this.disposed) return;
+			const mountHost = makeEl(this.bodyEl.ownerDocument, "div", "ne-embed-content");
+			const ctx = {
 				containerEl: mountHost,
 				filePath: this.file.path,
 				fileName: this.file.name,
@@ -232,60 +173,37 @@ export class EmbedCardController {
 				initialTarget: this.target,
 				target: this.target,
 			};
-
-			const session = adapter.renderEmbed
-				? await adapter.renderEmbed(renderContext)
-				: await adapter.render(renderContext);
-
+			const session = adapter.renderEmbed ? await adapter.renderEmbed(ctx) : await adapter.render(ctx);
 			if (this.disposed) {
 				session.destroy();
 				return;
 			}
-
 			this.session = session;
 			this.bodyEl.replaceChildren(mountHost);
 			this.cardEl.setAttribute("data-embed-state", "rendered");
-
-			// Refine default Excel badge to the resolved sheet/range address when no subpath was specified.
 			if (!this.rawSubpath.trim() && this.family === "excel") {
-				const resolvedSubpath = session.getOutline()[0]?.subpath;
-				if (resolvedSubpath) {
-					this.subpathBadgeEl.textContent = resolvedSubpath;
-				}
+				const resolved = session.getOutline()[0]?.subpath;
+				if (resolved) this.subpathBadgeEl.textContent = resolved;
 			}
 		} catch (error) {
-			if (this.disposed) {
-				return;
-			}
-			if (error instanceof PasswordRequiredError) {
-				this.renderInlineStatus(t("embed.locked"), "locked");
-				return;
-			}
-			this.renderInlineStatus(t("embed.error"), "error");
+			if (this.disposed) return;
+			this.renderInlineStatus(
+				error instanceof PasswordRequiredError ? t("embed.locked") : t("embed.error"),
+				error instanceof PasswordRequiredError ? "locked" : "error"
+			);
 		}
 	}
 
 	private renderInlineStatus(message: string, state: "locked" | "error"): void {
 		this.cardEl.setAttribute("data-embed-state", state);
-		const statusEl = this.bodyEl.ownerDocument.createElement("div");
-		statusEl.className = `ne-embed-status ne-embed-status--${state}`;
-		statusEl.textContent = message;
-		this.bodyEl.replaceChildren(statusEl);
-	}
-
-	private disconnectObserver(): void {
-		if (this.observer) {
-			this.observer.disconnect();
-			this.observer = null;
-		}
+		this.bodyEl.replaceChildren(makeEl(this.bodyEl.ownerDocument, "div", `ne-embed-status ne-embed-status--${state}`, message));
 	}
 
 	destroy(): void {
-		if (this.disposed) {
-			return;
-		}
+		if (this.disposed) return;
 		this.disposed = true;
-		this.disconnectObserver();
+		this.observer?.disconnect();
+		this.observer = null;
 		if (this.session) {
 			try {
 				this.session.destroy();
