@@ -1,4 +1,5 @@
-import { zipSync } from "fflate";
+import { loadPptxDeck } from "../src/formats/ppt/pptx-loader";
+import { unzipSync, zipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	parseEmbedSubpath,
@@ -572,6 +573,27 @@ describe("PowerPoint Viewer Suite (.pptx / .pptm)", () => {
 		session.destroy();
 	});
 
+	it("reads slide and notes paragraphs with a locally rebound DrawingML prefix", async () => {
+		const entries = unzipSync(buildSyntheticPptx([{
+			title: "Agenda",
+			bodyShapesXml: buildSimpleBodyShapeXml("Slide body"),
+			speakerNotes: "Speaker note",
+		}]));
+		for (const path of ["ppt/slides/slide1.xml", "ppt/notesSlides/notesSlide1.xml"]) {
+			const xml = new TextDecoder().decode(entries[path]);
+			entries[path] = utf8Encoder.encode(xml
+				.replace(/<a:p>/g, '<p:p xmlns:p="http://schemas.openxmlformats.org/drawingml/2006/main">')
+				.replace(/<\/a:p>/g, "</p:p>"));
+		}
+		const deck = await loadPptxDeck(zipSync(entries), { extension: "pptx" });
+		try {
+			expect(deck.slides[0]?.bodyText).toContain("Slide body");
+			expect(deck.slides[0]?.speakerNotes).toBe("Speaker note");
+		} finally {
+			deck.disposeDeck();
+		}
+	});
+
 	it("extracts speaker notes, searches across slide body + speaker notes, and supports #slide=2 navigation & renderEmbed", async () => {
 		const deckBytes = buildSyntheticPptx([
 			{
@@ -1079,5 +1101,97 @@ describe("PowerPoint Viewer Suite (.pptx / .pptm)", () => {
 		expect(patchedCtrlPr.xml).toContain('sz="2800"');
 		expect(patchedCtrlPr.xml).toContain('val="C00000"');
 		expect(patchedCtrlPr.xml).not.toContain('i="1"');
+	});
+
+	it("resolves DrawingML paragraphs by XML namespace even when DrawingML is bound to prefix p", async () => {
+		const slideXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<pml:sld
+  xmlns:p="http://schemas.openxmlformats.org/drawingml/2006/main"
+  xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+  xmlns:pml="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <pml:cSld>
+    <pml:spTree>
+      <pml:nvGrpSpPr><pml:cNvPr id="1" name=""/><pml:cNvGrpSpPr/><pml:nvPr/></pml:nvGrpSpPr>
+      <pml:grpSpPr/>
+      <pml:sp>
+        <pml:nvSpPr><pml:cNvPr id="2" name="Title 1"/><pml:cNvSpPr/><pml:nvPr><pml:ph type="title"/></pml:nvPr></pml:nvSpPr>
+        <pml:spPr><p:xfrm><p:off x="0" y="0"/><p:ext cx="6000000" cy="800000"/></p:xfrm></pml:spPr>
+        <pml:txBody><p:bodyPr/><p:lstStyle/><p:p><p:r><p:t>Namespace Prefix Title</p:t></p:r></p:p></pml:txBody>
+      </pml:sp>
+      <pml:sp>
+        <pml:nvSpPr><pml:cNvPr id="3" name="Body 1"/><pml:cNvSpPr txBox="1"/><pml:nvPr/></pml:nvSpPr>
+        <pml:spPr><p:xfrm><p:off x="0" y="900000"/><p:ext cx="6000000" cy="1200000"/></p:xfrm></pml:spPr>
+        <pml:txBody><p:bodyPr/><p:lstStyle/><p:p><p:r><p:t>DrawingML body under prefix p.</p:t></p:r></p:p></pml:txBody>
+      </pml:sp>
+    </pml:spTree>
+  </pml:cSld>
+</pml:sld>`;
+
+		const notesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<pml:notes
+  xmlns:p="http://schemas.openxmlformats.org/drawingml/2006/main"
+  xmlns:pml="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <pml:cSld>
+    <pml:spTree>
+      <pml:nvGrpSpPr><pml:cNvPr id="1" name=""/><pml:cNvGrpSpPr/><pml:nvPr/></pml:nvGrpSpPr>
+      <pml:grpSpPr/>
+      <pml:sp>
+        <pml:nvSpPr><pml:cNvPr id="2" name="Notes"/><pml:cNvSpPr/><pml:nvPr><pml:ph type="body"/></pml:nvPr></pml:nvSpPr>
+        <pml:txBody><p:bodyPr/><p:lstStyle/><p:p><p:r><p:t>Speaker note under prefix p.</p:t></p:r></p:p></pml:txBody>
+      </pml:sp>
+      <pml:sp>
+        <pml:nvSpPr><pml:cNvPr id="3" name="SlideNum"/><pml:cNvSpPr/><pml:nvPr><pml:ph type="sldNum"/></pml:nvPr></pml:nvSpPr>
+        <pml:txBody><p:bodyPr/><p:lstStyle/><p:p><p:r><p:t>1</p:t></p:r></p:p></pml:txBody>
+      </pml:sp>
+    </pml:spTree>
+  </pml:cSld>
+</pml:notes>`;
+
+		const deckBytes = zipSync({
+			"[Content_Types].xml": utf8Encoder.encode(`<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
+  <Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
+  <Override PartName="/ppt/notesSlides/notesSlide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>
+</Types>`),
+			"_rels/.rels": utf8Encoder.encode(`<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>
+</Relationships>`),
+			"ppt/presentation.xml": utf8Encoder.encode(`<?xml version="1.0" encoding="UTF-8"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+  <p:sldSz cx="9144000" cy="6858000"/>
+</p:presentation>`),
+			"ppt/_rels/presentation.xml.rels": utf8Encoder.encode(`<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+</Relationships>`),
+			"ppt/slides/slide1.xml": utf8Encoder.encode(slideXml),
+			"ppt/slides/_rels/slide1.xml.rels": utf8Encoder.encode(`<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/>
+</Relationships>`),
+			"ppt/notesSlides/notesSlide1.xml": utf8Encoder.encode(notesXml),
+		});
+
+		const session = await pptFormatAdapter.render(makePptContext(hostEl, deckBytes));
+		expect(session).toBeInstanceOf(PptRenderSession);
+
+		const bodyHits = session.search("DrawingML body under prefix p");
+		expect(bodyHits.length).toBeGreaterThanOrEqual(1);
+
+		const noteHits = session.search("Speaker note under prefix p");
+		expect(noteHits.some((h) => h.locationLabel === "Slide 1 (notes)")).toBe(true);
+
+		const markdown = session.toMarkdown();
+		expect(markdown).toContain("Namespace Prefix Title");
+		expect(markdown).toContain("DrawingML body under prefix p.");
+		expect(markdown).toContain("Speaker note under prefix p.");
+		expect(markdown).not.toContain("> 1");
+
+		session.destroy();
 	});
 });

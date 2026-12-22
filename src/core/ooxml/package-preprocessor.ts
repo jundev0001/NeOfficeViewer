@@ -27,6 +27,7 @@ export interface PreprocessOoxmlOptions {
 	format?: OfficeFormatFamily | OfficeExtension; password?: string;
 	resolveMce?: boolean; mceOptions?: MceResolverOptions;
 	upgradeSvgBlips?: boolean; transcodeUnsupportedMedia?: boolean;
+	skipRepack?: boolean;
 }
 export interface TranscodedMediaEntry {
 	originalPath: string; newPath: string;
@@ -37,6 +38,7 @@ export interface PreprocessOoxmlResult {
 	data: Uint8Array; arrayBuffer: ArrayBuffer; sanitizationReport: SanitizationReport;
 	transcodedMedia: TranscodedMediaEntry[]; mceResolvedCount: number;
 	svgBlipsUpgradedCount: number; wasDecrypted: boolean;
+	entries?: Map<string, Uint8Array>; lowerToPath?: Map<string, string>;
 }
 
 const toExactBuf = (b: Uint8Array): ArrayBuffer =>
@@ -248,6 +250,14 @@ export async function preprocessOoxmlPackage(
 		})));
 	}
 
+	if (options?.skipRepack) {
+		return {
+			data: new Uint8Array(0), arrayBuffer: new ArrayBuffer(0), sanitizationReport: report,
+			transcodedMedia, mceResolvedCount, svgBlipsUpgradedCount, wasDecrypted,
+			entries: files, lowerToPath,
+		};
+	}
+
 	// Pass 7: Re-pack in-memory ZIP using STORE (level 0) to skip re-deflating already-compressed media.
 	const zippable: Zippable = {};
 	for (const [path, content] of files) zippable[path] = content;
@@ -255,5 +265,6 @@ export async function preprocessOoxmlPackage(
 	return {
 		data: outputZip, arrayBuffer: toExactBuf(outputZip), sanitizationReport: report,
 		transcodedMedia, mceResolvedCount, svgBlipsUpgradedCount, wasDecrypted,
+		entries: files, lowerToPath,
 	};
 }
