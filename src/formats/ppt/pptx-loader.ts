@@ -20,6 +20,10 @@ export const PPT_MATH_MARKER_SUFFIX = "\u27E7";
 
 const DRAWINGML_NS = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const DRAWINGML_NS_SET = new Set([DRAWINGML_NS, "http://purl.oclc.org/ooxml/drawingml/main"]);
+const PRESENTATIONML_NS_SET = new Set([
+	"http://schemas.openxmlformats.org/presentationml/2006/main",
+	"http://purl.oclc.org/ooxml/presentationml/main",
+]);
 const A14_NS = "http://schemas.microsoft.com/office/drawing/2010/main";
 const OMML_NS_SET = new Set([
 	"http://schemas.openxmlformats.org/officeDocument/2006/math",
@@ -731,13 +735,25 @@ export function patchUnsupportedPptxMathInSlideXml(
 	return { xml: res.xml, placeholders: res.placeholders, changed: res.changed };
 }
 
+function isDrawingMlParagraph(prefix: string, scope: Readonly<Record<string, string>>): boolean {
+	const nsUri = scope[prefix];
+	if (nsUri !== undefined) {
+		return DRAWINGML_NS_SET.has(nsUri) || (!PRESENTATIONML_NS_SET.has(nsUri) && nsUri === "");
+	}
+	return prefix !== "p";
+}
+
 function extractSlideTextAndTitle(slideXml: string): { title: string; bodyText: string; firstLine: string } {
 	const len = slideXml.length;
 	let pos = 0;
+	let depth = 0;
 	let title = "";
 	const paragraphs: string[] = [];
-	const spStack: Array<{ isTitle: boolean; text: string }> = [];
-	let pDepth = 0;
+	const spStack: Array<{ depth: number; isTitle: boolean; text: string }> = [];
+	const nsFrames: Array<{ depth: number; scope: Record<string, string> }> = [
+		{ depth: 0, scope: Object.create(null) as Record<string, string> },
+	];
+	let pElemDepth = 0;
 	let curP = "";
 	let tDepth = 0;
 
@@ -746,7 +762,7 @@ function extractSlideTextAndTitle(slideXml: string): { title: string; bodyText: 
 		if (lt < 0) break;
 		if (lt > pos && tDepth > 0) {
 			const txt = decodeXmlEntities(slideXml.slice(pos, lt));
-			if (pDepth > 0) curP += txt;
+			if (pElemDepth > 0) curP += txt;
 			if (!title && spStack.length > 0) spStack[spStack.length - 1]!.text += txt;
 		}
 		const c1 = slideXml.charCodeAt(lt + 1);
@@ -755,7 +771,7 @@ function extractSlideTextAndTitle(slideXml: string): { title: string; bodyText: 
 			if (end < 0) break;
 			if (tDepth > 0) {
 				const txt = slideXml.slice(lt + 9, end);
-				if (pDepth > 0) curP += txt;
+				if (pElemDepth > 0) curP += txt;
 				if (!title && spStack.length > 0) spStack[spStack.length - 1]!.text += txt;
 			}
 			pos = end + 3;
@@ -774,27 +790,28 @@ function extractSlideTextAndTitle(slideXml: string): { title: string; bodyText: 
 				if (ch === 58) colon = p;
 				p += 1;
 			}
-			const prefix = colon >= 0 ? slideXml.slice(lt + 2, colon) : "";
 			const local = colon >= 0 ? slideXml.slice(colon + 1, p) : slideXml.slice(lt + 2, p);
 			const gt = slideXml.indexOf(">", p);
 			if (gt < 0) break;
 
-			if (local === "t" && tDepth > 0) {
-				tDepth -= 1;
-			} else if (local === "p" && prefix !== "p" && pDepth > 0) {
-				pDepth -= 1;
-				if (pDepth === 0) {
-					const trimmed = curP.trim();
-					if (trimmed) paragraphs.push(trimmed);
-					curP = "";
-				}
-			} else if (local === "sp" && spStack.length > 0) {
+			if (local === "t" && tDepth > 0) tDepth -= 1;
+			if (pElemDepth > 0 && depth === pElemDepth) {
+				const trimmed = curP.trim();
+				if (trimmed) paragraphs.push(trimmed);
+				curP = "";
+				pElemDepth = 0;
+			}
+			if (spStack.length > 0 && spStack[spStack.length - 1]!.depth === depth) {
 				const sp = spStack.pop()!;
 				if (!title && sp.isTitle) {
 					const clean = sp.text.replace(/\s+/g, " ").trim();
 					if (clean) title = clean;
 				}
 			}
+			if (nsFrames.length > 1 && nsFrames[nsFrames.length - 1]!.depth === depth) {
+				nsFrames.pop();
+			}
+			depth = Math.max(0, depth - 1);
 			pos = gt + 1;
 			continue;
 		}
@@ -813,23 +830,37 @@ function extractSlideTextAndTitle(slideXml: string): { title: string; bodyText: 
 		const attrEnd = selfClosing ? gt - 1 : gt;
 		const prefix = colon >= 0 ? slideXml.slice(lt + 1, colon) : "";
 		const local = colon >= 0 ? slideXml.slice(colon + 1, p) : slideXml.slice(lt + 1, p);
+		const elemDepth = depth + 1;
 
-		if (local === "sp") {
-			if (!selfClosing) spStack.push({ isTitle: false, text: "" });
+		let curScope = nsFrames[nsFrames.length - 1]!.scope;
+		let hasNewXmlns = false;
+		if (hasXmlnsSubstr(slideXml, p, attrEnd)) {
+			const parsed = parseAttrsAndXmlns(slideXml, p, attrEnd, curScope, true);
+			if (parsed?.xmlnsDeclared) {
+				curScope = parsed.nsScope;
+				hasNewXmlns = true;
+			}
+		}
+
+		if (local === "sp" && !selfClosing) {
+			spStack.push({ depth: elemDepth, isTitle: false, text: "" });
 		} else if (local === "ph" && spStack.length > 0 && !title) {
 			const phType = getTagAttrLocal(slideXml, p, attrEnd, "type") ?? "";
 			if (/^(?:title|ctrtitle)$/i.test(phType)) spStack[spStack.length - 1]!.isTitle = true;
-		} else if (local === "p" && prefix !== "p") {
-			if (!selfClosing) {
-				if (pDepth === 0) curP = "";
-				pDepth += 1;
-			}
-		} else if (local === "t") {
-			if (!selfClosing) tDepth += 1;
-		} else if (local === "br" && pDepth > 0) {
+		} else if (local === "p" && isDrawingMlParagraph(prefix, curScope) && !selfClosing && pElemDepth === 0) {
+			pElemDepth = elemDepth;
+			curP = "";
+		} else if (local === "t" && !selfClosing) {
+			tDepth += 1;
+		} else if (local === "br" && pElemDepth > 0) {
 			curP += "\n";
-		} else if (local === "tab" && pDepth > 0) {
+		} else if (local === "tab" && pElemDepth > 0) {
 			curP += "\t";
+		}
+
+		if (!selfClosing) {
+			depth = elemDepth;
+			if (hasNewXmlns) nsFrames.push({ depth: elemDepth, scope: curScope });
 		}
 		pos = gt + 1;
 	}
@@ -844,6 +875,9 @@ function extractSpeakerNotesText(notesXml: string): string {
 	let depth = 0;
 	const paragraphs: string[] = [];
 	const spStack: Array<{ depth: number; skip: boolean; paragraphs: string[] }> = [];
+	const nsFrames: Array<{ depth: number; scope: Record<string, string> }> = [
+		{ depth: 0, scope: Object.create(null) as Record<string, string> },
+	];
 	let pElemDepth = 0;
 	let rElemDepth = 0;
 	let tDepth = 0;
@@ -896,6 +930,9 @@ function extractSpeakerNotesText(notesXml: string): string {
 					target.push(...sp.paragraphs);
 				}
 			}
+			if (nsFrames.length > 1 && nsFrames[nsFrames.length - 1]!.depth === depth) {
+				nsFrames.pop();
+			}
 			depth = Math.max(0, depth - 1);
 			pos = gt + 1;
 			continue;
@@ -917,12 +954,22 @@ function extractSpeakerNotesText(notesXml: string): string {
 		const local = colon >= 0 ? notesXml.slice(colon + 1, p) : notesXml.slice(lt + 1, p);
 		const elemDepth = depth + 1;
 
+		let curScope = nsFrames[nsFrames.length - 1]!.scope;
+		let hasNewXmlns = false;
+		if (hasXmlnsSubstr(notesXml, p, attrEnd)) {
+			const parsed = parseAttrsAndXmlns(notesXml, p, attrEnd, curScope, true);
+			if (parsed?.xmlnsDeclared) {
+				curScope = parsed.nsScope;
+				hasNewXmlns = true;
+			}
+		}
+
 		if (local === "sp" && !selfClosing) {
 			spStack.push({ depth: elemDepth, skip: false, paragraphs: [] });
 		} else if (local === "ph" && spStack.length > 0) {
 			const pt = (getTagAttrLocal(notesXml, p, attrEnd, "type") ?? "").toLowerCase();
 			if (pt === "sldnum" || pt === "hdr" || pt === "ftr") spStack[spStack.length - 1]!.skip = true;
-		} else if (local === "p" && prefix !== "p" && !selfClosing && pElemDepth === 0) {
+		} else if (local === "p" && isDrawingMlParagraph(prefix, curScope) && !selfClosing && pElemDepth === 0) {
 			pElemDepth = elemDepth;
 			line = "";
 		} else if (pElemDepth > 0 && elemDepth === pElemDepth + 1) {
@@ -933,7 +980,10 @@ function extractSpeakerNotesText(notesXml: string): string {
 			tDepth += 1;
 		}
 
-		if (!selfClosing) depth = elemDepth;
+		if (!selfClosing) {
+			depth = elemDepth;
+			if (hasNewXmlns) nsFrames.push({ depth: elemDepth, scope: curScope });
+		}
 		pos = gt + 1;
 	}
 	return paragraphs.join("\n").trim();
