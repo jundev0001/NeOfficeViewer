@@ -1,9 +1,5 @@
 import type { App, TFile } from "obsidian";
-import {
-	isOfficeExtension,
-	type IndexedDocumentRecord,
-	type OfficeExtension,
-} from "../contracts/types";
+import { isOfficeExtension, type IndexedDocumentRecord, type OfficeExtension } from "../contracts/types";
 import type { AdapterRegistry } from "../registry/adapter-registry";
 import { getEnabledExtensions, type NeOfficeViewerSettings } from "../settings";
 import type { NeOfficeCacheStore } from "../storage/indexeddb-cache";
@@ -14,14 +10,12 @@ export interface VaultIndexerHost {
 	readonly cache: NeOfficeCacheStore;
 	readonly settings: NeOfficeViewerSettings;
 }
-
 export interface VaultIndexProgress {
 	done: number;
 	total: number;
 	indexedCount: number;
 	currentPath?: string;
 }
-
 export interface VaultIndexSyncSummary {
 	totalFiles: number;
 	indexedCount: number;
@@ -29,36 +23,20 @@ export interface VaultIndexSyncSummary {
 	skippedFailedCount: number;
 	removedCount: number;
 }
-
 export interface VaultIndexSyncOptions {
 	onProgress?: (progress: VaultIndexProgress) => void;
 	forceReindex?: boolean;
 	yieldBetweenFiles?: boolean;
 }
 
-function fileSignature(mtime: number, size: number): string {
-	return `${mtime}::${size}`;
-}
+const fileSig = (mtime: number, size: number): string => `${mtime}::${size}`;
 
-function yieldToEventLoop(): Promise<void> {
-	return new Promise<void>((resolve) => {
-		window.setTimeout(resolve, 0);
-	});
-}
-
-/**
- * Incremental vault-wide Office & Hangul indexer backed purely by IndexedDB (`NeOfficeCacheStore`).
- * Never writes cache or index files into the user's Obsidian vault.
- */
 export class VaultOfficeIndexer {
-	private readonly host: VaultIndexerHost;
 	private readonly skippedSignatures = new Map<string, string>();
 	private activeSync: Promise<VaultIndexSyncSummary> | null = null;
 	private disposed = false;
 
-	constructor(host: VaultIndexerHost) {
-		this.host = host;
-	}
+	constructor(private readonly host: VaultIndexerHost) {}
 
 	isSyncing(): boolean {
 		return this.activeSync !== null;
@@ -66,191 +44,109 @@ export class VaultOfficeIndexer {
 
 	async syncVaultIndex(options: VaultIndexSyncOptions = {}): Promise<VaultIndexSyncSummary> {
 		if (this.disposed) {
-			return {
-				totalFiles: 0,
-				indexedCount: 0,
-				skippedCachedCount: 0,
-				skippedFailedCount: 0,
-				removedCount: 0,
-			};
+			return { totalFiles: 0, indexedCount: 0, skippedCachedCount: 0, skippedFailedCount: 0, removedCount: 0 };
 		}
-
-		if (this.activeSync && !options.forceReindex) {
-			return this.activeSync;
-		}
-		if (this.activeSync && options.forceReindex) {
-			await this.activeSync;
-		}
+		if (this.activeSync && !options.forceReindex) return this.activeSync;
+		if (this.activeSync) await this.activeSync;
 
 		const run = this.performSync(options).finally(() => {
-			if (this.activeSync === run) {
-				this.activeSync = null;
-			}
+			if (this.activeSync === run) this.activeSync = null;
 		});
 		this.activeSync = run;
 		return run;
 	}
 
 	private async performSync(options: VaultIndexSyncOptions): Promise<VaultIndexSyncSummary> {
-		const enabledExtensions = new Set(getEnabledExtensions(this.host.settings));
-		const allFiles = this.host.app.vault.getFiles();
+		const enabled = new Set(getEnabledExtensions(this.host.settings));
+		const supported: Array<{ file: TFile; extension: OfficeExtension }> = [];
+		const supportedPaths = new Set<string>();
 
-		const supportedFiles: Array<{ file: TFile; extension: OfficeExtension }> = [];
-		const currentSupportedPaths = new Set<string>();
-
-		for (const file of allFiles) {
+		for (const file of this.host.app.vault.getFiles()) {
 			const ext = file.extension.toLowerCase();
-			if (!isOfficeExtension(ext) || !enabledExtensions.has(ext)) {
+			if (!isOfficeExtension(ext) || !enabled.has(ext) || !this.host.registry.getAdapterForExtension(ext)?.extractIndexData) {
 				continue;
 			}
-			const adapter = this.host.registry.getAdapterForExtension(ext);
-			if (!adapter?.extractIndexData) {
-				continue;
-			}
-			supportedFiles.push({ file, extension: ext });
-			currentSupportedPaths.add(file.path);
+			supported.push({ file, extension: ext });
+			supportedPaths.add(file.path);
 		}
 
-		const existingRecords = await this.host.cache.listIndexRecords();
 		const existingByPath = new Map<string, IndexedDocumentRecord>();
 		let removedCount = 0;
-
-		for (const record of existingRecords) {
-			if (!currentSupportedPaths.has(record.path)) {
-				await this.host.cache.deleteIndexRecord(record.path);
-				this.skippedSignatures.delete(record.path);
+		for (const rec of await this.host.cache.listIndexRecords()) {
+			if (!supportedPaths.has(rec.path)) {
+				await this.host.cache.deleteIndexRecord(rec.path);
+				this.skippedSignatures.delete(rec.path);
 				removedCount += 1;
 			} else {
-				existingByPath.set(record.path, record);
+				existingByPath.set(rec.path, rec);
 			}
 		}
-
-		if (options.forceReindex) {
-			this.skippedSignatures.clear();
-		}
+		if (options.forceReindex) this.skippedSignatures.clear();
 
 		const pending: Array<{ file: TFile; extension: OfficeExtension }> = [];
 		let skippedCachedCount = 0;
-
-		for (const entry of supportedFiles) {
-			const { file } = entry;
-			const mtime = file.stat?.mtime ?? 0;
-			const size = file.stat?.size ?? 0;
-			const existing = existingByPath.get(file.path);
-
+		for (const entry of supported) {
+			const mtime = entry.file.stat?.mtime ?? 0;
+			const size = entry.file.stat?.size ?? 0;
+			const existing = existingByPath.get(entry.file.path);
 			if (
 				!options.forceReindex &&
-				existing &&
-				existing.mtime === mtime &&
-				existing.size === size
+				((existing && existing.mtime === mtime && existing.size === size) ||
+					this.skippedSignatures.get(entry.file.path) === fileSig(mtime, size))
 			) {
 				skippedCachedCount += 1;
 				continue;
 			}
-
-			if (
-				!options.forceReindex &&
-				this.skippedSignatures.get(file.path) === fileSignature(mtime, size)
-			) {
-				skippedCachedCount += 1;
-				continue;
-			}
-
 			pending.push(entry);
 		}
 
 		let indexedCount = 0;
 		let skippedFailedCount = 0;
-		const totalPending = pending.length;
 		const shouldYield = options.yieldBetweenFiles ?? true;
+		if (pending.length > 0) options.onProgress?.({ done: 0, total: pending.length, indexedCount: 0 });
 
-		if (totalPending > 0) {
-			options.onProgress?.({
-				done: 0,
-				total: totalPending,
-				indexedCount: 0,
-			});
-		}
-
-		for (let i = 0; i < totalPending; i += 1) {
-			if (this.disposed) {
-				break;
-			}
-			const entry = pending[i];
-			if (!entry) {
-				continue;
-			}
-			const { file, extension } = entry;
+		for (let i = 0; i < pending.length && !this.disposed; i += 1) {
+			const { file, extension } = pending[i]!;
 			const mtime = file.stat?.mtime ?? 0;
 			const size = file.stat?.size ?? 0;
 			const adapter = this.host.registry.getAdapterForExtension(extension);
-			const hadExistingRecord = existingByPath.has(file.path);
 
-			const removeStaleIndexRecord = async (): Promise<void> => {
-				if (!hadExistingRecord) {
-					return;
+			const markFailed = async (): Promise<void> => {
+				if (existingByPath.has(file.path)) {
+					await this.host.cache.deleteIndexRecord(file.path);
+					existingByPath.delete(file.path);
+					removedCount += 1;
 				}
-				await this.host.cache.deleteIndexRecord(file.path);
-				existingByPath.delete(file.path);
-				removedCount += 1;
+				this.skippedSignatures.set(file.path, fileSig(mtime, size));
+				skippedFailedCount += 1;
 			};
 
 			if (adapter?.extractIndexData) {
 				try {
 					const data = await this.host.app.vault.readBinary(file);
-					if (this.disposed) {
-						break;
-					}
-					const record = await adapter.extractIndexData(
-						data,
-						file.path,
-						extension,
-						mtime,
-						size
-					);
-					if (this.disposed) {
-						break;
-					}
+					if (this.disposed) break;
+					const record = await adapter.extractIndexData(data, file.path, extension, mtime, size);
+					if (this.disposed) break;
 					if (record) {
 						await this.host.cache.putIndexRecord(record);
 						this.skippedSignatures.delete(file.path);
 						indexedCount += 1;
 					} else {
-						await removeStaleIndexRecord();
-						this.skippedSignatures.set(file.path, fileSignature(mtime, size));
-						skippedFailedCount += 1;
+						await markFailed();
 					}
 				} catch {
-					if (this.disposed) {
-						break;
-					}
-					// Cleanly skip password-protected, corrupted, or unreadable files during indexing,
-					// and remove any stale search_index record from a previous readable version.
-					await removeStaleIndexRecord();
-					this.skippedSignatures.set(file.path, fileSignature(mtime, size));
-					skippedFailedCount += 1;
+					if (this.disposed) break;
+					await markFailed();
 				}
 			}
 
-			options.onProgress?.({
-				done: i + 1,
-				total: totalPending,
-				indexedCount,
-				currentPath: file.path,
-			});
-
-			if (shouldYield && i + 1 < totalPending) {
-				await yieldToEventLoop();
+			options.onProgress?.({ done: i + 1, total: pending.length, indexedCount, currentPath: file.path });
+			if (shouldYield && i + 1 < pending.length) {
+				await new Promise<void>((r) => window.setTimeout(r, 0));
 			}
 		}
 
-		return {
-			totalFiles: supportedFiles.length,
-			indexedCount,
-			skippedCachedCount,
-			skippedFailedCount,
-			removedCount,
-		};
+		return { totalFiles: supported.length, indexedCount, skippedCachedCount, skippedFailedCount, removedCount };
 	}
 
 	async handleFileDeleted(path: string): Promise<void> {
