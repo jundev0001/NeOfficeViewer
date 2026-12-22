@@ -3058,22 +3058,31 @@ export function tryRenderExtendedGdiEmf(
 						const rxL = Math.abs(r - l) / 2;
 						const ryL = Math.abs(b - top) / 2;
 						const [cx, cy] = applyMatrix(t, cxL, cyL);
-						const erx = rxL * Math.hypot(t.m11, t.m12);
-						const ery = ryL * Math.hypot(t.m21, t.m22);
-						if (inPath) {
+						const erx = Math.hypot(rxL * t.m11, ryL * t.m21);
+						const ery = Math.hypot(rxL * t.m12, ryL * t.m22);
+						if (inPath || t.m12 !== 0 || t.m21 !== 0) {
 							const k = 0.55228475;
-							const kx = erx * k;
-							const ky = ery * k;
-							recordPathPt(cx - erx, cy - ery);
-							recordPathPt(cx + erx, cy + ery);
-							pathCmds.push(
-								`M${fmtNum(cx + erx)} ${fmtNum(cy)}` +
-									`C${fmtNum(cx + erx)} ${fmtNum(cy + ky)} ${fmtNum(cx + kx)} ${fmtNum(cy + ery)} ${fmtNum(cx)} ${fmtNum(cy + ery)}` +
-									`C${fmtNum(cx - kx)} ${fmtNum(cy + ery)} ${fmtNum(cx - erx)} ${fmtNum(cy + ky)} ${fmtNum(cx - erx)} ${fmtNum(cy)}` +
-									`C${fmtNum(cx - erx)} ${fmtNum(cy - ky)} ${fmtNum(cx - kx)} ${fmtNum(cy - ery)} ${fmtNum(cx)} ${fmtNum(cy - ery)}` +
-									`C${fmtNum(cx + kx)} ${fmtNum(cy - ery)} ${fmtNum(cx + erx)} ${fmtNum(cy - ky)} ${fmtNum(cx + erx)} ${fmtNum(cy)}Z`
-							);
-							pathHasOpenSubpath = false;
+							const point = (x: number, y: number): string => {
+								const [sx, sy] = applyMatrix(t, cxL + x * rxL, cyL + y * ryL);
+								return `${fmtNum(sx)} ${fmtNum(sy)}`;
+							};
+							const d =
+								`M${point(1, 0)}` +
+								`C${point(1, k)} ${point(k, 1)} ${point(0, 1)}` +
+								`C${point(-k, 1)} ${point(-1, k)} ${point(-1, 0)}` +
+								`C${point(-1, -k)} ${point(-k, -1)} ${point(0, -1)}` +
+								`C${point(k, -1)} ${point(1, -k)} ${point(1, 0)}Z`;
+							if (inPath) {
+								recordPathPt(cx - erx, cy - ery);
+								recordPathPt(cx + erx, cy + ery);
+								pathCmds.push(d);
+								pathHasOpenSubpath = false;
+							} else {
+								const paint = buildShapePaintAttrs(t, true, true, false);
+								if (paint && rxL > 0 && ryL > 0) {
+									emitDrawable(`<path d="${d}"${paint}/>`);
+								}
+							}
 						} else {
 							const paint = buildShapePaintAttrs(t, true, true, false);
 							if (paint && erx > 0 && ery > 0) {
