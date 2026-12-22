@@ -302,12 +302,13 @@ const A_PPR_RE = new RegExp(`(<a:(pPr|defPPr|lvl[1-9]pPr)(?:\\s${ATTRS_SAFE})?>)
 const A_BUFONT_RE = new RegExp(`<a:buFont\\b(${ATTRS_SAFE})(?:\\/>|>\\s*<\\/a:buFont>)`);
 const A_BUCHAR_RE = new RegExp(`(<a:buChar\\b)(${ATTRS_SAFE})(\\/>|>\\s*<\\/a:buChar>)`);
 
-const W_RUN_RE = new RegExp(`<w:r(?:\\s${ATTRS_SAFE})?>([\\s\\S]*?)<\\/w:r>`, "g");
+const W_RUN_TAG_RE = new RegExp(String.raw`<w:r(?:\s${ATTRS_SAFE})?>|</w:r>`, "g");
 const W_RPR_RE = new RegExp(`(<w:rPr(?:\\s${ATTRS_SAFE})?>)([\\s\\S]*?)(<\\/w:rPr>)`);
 const W_RFONTS_RE = new RegExp(`<w:rFonts\\b(${ATTRS_SAFE})(?:\\/>|>\\s*<\\/w:rFonts>)`);
 const W_T_RE = new RegExp(`(<w:t(?:\\s${ATTRS_SAFE})?>)([\\s\\S]*?)(<\\/w:t>)`, "g");
 const W_SYM_RE = new RegExp(`<w:sym\\b(${ATTRS_SAFE})(?:\\/>|>\\s*<\\/w:sym>)`, "g");
 
+const W_CONTENT_RE = new RegExp(W_T_RE.source + "|" + W_SYM_RE.source, "g");
 const W_LVL_RE = new RegExp(`(<w:lvl(?:\\s${ATTRS_SAFE})?>)([\\s\\S]*?)(<\\/w:lvl>)`, "g");
 const W_LVLTEXT_RE = new RegExp(`(<w:lvlText\\b)(${ATTRS_SAFE})(\\/>|>\\s*<\\/w:lvlText>)`);
 
@@ -359,6 +360,60 @@ function resolveWordRFontsTarget(rPrInner: string): { fontId: LegacySymbolFontId
 	return null;
 }
 
+type FontSelector = (cp: number) => LegacySymbolFontId | null;
+
+function mapRunText(run: string, textRe: RegExp, select: FontSelector, cleaned: string, word: boolean): string {
+	const props = (word ? W_RPR_RE : A_RPR_RE).exec(run);
+	if (!props) return run;
+	const prefix = run.slice(0, props.index);
+	const close = word ? "</w:r>" : "</a:r>";
+	let changed = false;
+	let firstLegacy: boolean | undefined;
+	let legacy = false;
+
+	// Split only when an unsupported glyph needs its original font properties.
+	function switchFont(keep: boolean): string {
+		if (firstLegacy === undefined) firstLegacy = keep;
+		else if (legacy !== keep) {
+			legacy = keep;
+			return close + prefix + (keep ? props![0] : cleaned);
+		}
+		legacy = keep;
+		return "";
+	}
+
+	const body = run.slice(props.index + props[0].length).replace(textRe, (full, open: string, raw: string, end: string, sym: string | undefined) => {
+		if (word && sym !== undefined) {
+			const result = replaceWordSymTag(full, sym);
+			if (!result.converted) return full;
+			changed = true;
+			return switchFont(false) + result.replacement;
+		}
+		if (!raw) return full;
+		let output = "";
+		let part = "";
+		function flush(): void {
+			if (!part) return;
+			const preserve = word && WHITESPACE_EDGE_RE.test(part) && !open.includes("xml:space=");
+			output += (preserve ? open.slice(0, -1) + ' xml:space="preserve">' : open) + escapeXmlText(part) + end;
+			part = "";
+		}
+		for (const char of decodeXmlEntities(raw)) {
+			const cp = char.codePointAt(0)!;
+			const font = select(cp);
+			const mapped = font && mapCodePoint(cp, font, false);
+			const keep = !!font && mapped === null && ((cp >= 0x20 && cp <= 0xff) || (cp >= 0xf000 && cp <= 0xf0ff));
+			if (legacy !== keep) flush();
+			output += switchFont(keep);
+			if (mapped !== null && mapped !== char) changed = true;
+			part += mapped ?? char;
+		}
+		flush();
+		return output;
+	});
+	return changed ? prefix + (firstLegacy ? props[0] : cleaned) + body : run;
+}
+
 function normalizeDrawingMlRuns(xml: string): NormalizeSymbolFontsResult {
 	let convertedCount = 0;
 	const out = xml.replace(A_RUN_RE, (run) => {
@@ -403,35 +458,13 @@ function normalizeDrawingMlRuns(xml: string): NormalizeSymbolFontsResult {
 		}
 		if (!targetFont) return run;
 
-		let runChangedChars = 0;
-		const withConvertedText = run.replace(A_T_RE, (tFull, tOpen: string, tInner: string, tClose: string) => {
-			if (!tInner) return tFull;
-			const decoded = decodeXmlEntities(tInner);
-			// If both <a:latin> and <a:sym> are distinct legacy symbol fonts, prefer <a:sym> for PUA and <a:latin> for 0x20..0xFF.
-			let mapped: string;
-			let changed: number;
-			if (!puaOnly && symId && latinId && symId !== latinId) {
-				const puaStep = mapTextInternal(decoded, symId, true);
-				const restStep = mapTextInternal(puaStep.text, latinId, false);
-				mapped = restStep.text;
-				changed = puaStep.changedChars + restStep.changedChars;
-			} else {
-				const res = mapTextInternal(decoded, targetFont, puaOnly);
-				mapped = res.text;
-				changed = res.changedChars;
-			}
-			if (changed === 0) return tFull;
-			runChangedChars += changed;
-			return `${tOpen}${escapeXmlText(mapped)}${tClose}`;
-		});
-
-		if (runChangedChars === 0) return run;
-
 		const cleanedRPrInner = rPrInner.replace(A_FONT_EL_RE, (elFull, _tag: string, attrs: string) =>
 			resolveSymbolFontId(getXmlAttr(attrs, "typeface")) ? "" : elFull
 		);
-		const updatedRun = withConvertedText.replace(rPrMatch[0], () => `${rPrOpen}${cleanedRPrInner}${rPrClose}`);
-		convertedCount++;
+		const updatedRun = mapRunText(run, A_T_RE, cp =>
+			cp >= 0xf000 ? targetFont : puaOnly ? null : latinId ?? targetFont,
+			rPrOpen + cleanedRPrInner + rPrClose, false);
+		if (updatedRun !== run) convertedCount++;
 		return updatedRun;
 	});
 	return { xml: out, convertedCount };
@@ -469,45 +502,50 @@ function normalizeWordMl(xml: string): NormalizeSymbolFontsResult {
 	let convertedCount = 0;
 
 	// 1. Handle <w:r> runs: map <w:t> via legacy <w:rFonts> FIRST, then convert <w:sym>, then clean <w:rFonts>.
-	let out = xml.replace(W_RUN_RE, (run) => {
-		if (!FAST_PATH_RE.test(run)) return run;
-		const rPrMatch = W_RPR_RE.exec(run);
-		const rPrInner = rPrMatch ? (rPrMatch[2] ?? "") : "";
-		const rFontsTarget = rPrInner ? resolveWordRFontsTarget(rPrInner) : null;
-
-		let runConverted = false;
-		let updated = run;
-
-		if (rFontsTarget) {
-			updated = updated.replace(W_T_RE, (tFull, tOpen: string, tInner: string, tClose: string) => {
-				if (!tInner) return tFull;
-				const decoded = decodeXmlEntities(tInner);
-				const { text: mapped, changedChars } = mapTextInternal(decoded, rFontsTarget.fontId, rFontsTarget.puaOnly);
-				if (changedChars === 0) return tFull;
-				runConverted = true;
-				const needsSpace = WHITESPACE_EDGE_RE.test(mapped) && !tOpen.includes("xml:space=");
-				const finalOpen = needsSpace ? `${tOpen.slice(0, -1)} xml:space="preserve">` : tOpen;
-				return `${finalOpen}${escapeXmlText(mapped)}${tClose}`;
-			});
+	const frame = () => ({ parts: [] as string[], children: [] as string[] });
+	const stack = [frame()];
+	let offset = 0;
+	for (const match of xml.matchAll(W_RUN_TAG_RE)) {
+		const parent = stack[stack.length - 1]!;
+		parent.parts.push(xml.slice(offset, match.index));
+		offset = match.index + match[0].length;
+		if (match[0] !== "</w:r>") {
+			const next = frame();
+			next.parts.push(match[0]);
+			stack.push(next);
+			continue;
 		}
-
-		if (updated.includes("<w:sym")) {
-			updated = updated.replace(W_SYM_RE, (symFull, symAttrs: string) => {
-				const res = replaceWordSymTag(symFull, symAttrs);
-				if (res.converted) runConverted = true;
-				return res.replacement;
-			});
+		if (stack.length === 1) return { xml, convertedCount: 0 };
+		const { parts, children } = stack.pop()!;
+		let run = parts.join("") + match[0];
+		if (FAST_PATH_RE.test(run)) {
+			const props = W_RPR_RE.exec(run);
+			const inner = props?.[2] ?? "";
+			const attrs = W_RFONTS_RE.exec(inner)?.[1] ?? "";
+			const ascii = getXmlAttr(attrs, "w:ascii");
+			const high = getXmlAttr(attrs, "w:hAnsi");
+			const fallback = resolveWordRFontsTarget(inner)?.fontId ?? null;
+			const lowFont = ascii ? resolveSymbolFontId(ascii) : fallback;
+			const highFont = high ? resolveSymbolFontId(high) : fallback;
+			const updated = props && fallback
+				? mapRunText(run, W_CONTENT_RE, cp => cp < 0x80 ? lowFont : cp >= 0xf000 ? highFont ?? lowFont : highFont,
+					(props[1] ?? "") + stripLegacyWordRFonts(inner) + (props[3] ?? ""), true)
+				: run.replace(W_SYM_RE, (tag, symAttrs: string) => replaceWordSymTag(tag, symAttrs).replacement);
+			if (updated !== run) convertedCount++;
+			run = updated;
 		}
-
-		if (!runConverted) return run;
-
-		if (rPrMatch && rFontsTarget) {
-			const cleanedRPr = `${rPrMatch[1] ?? ""}${stripLegacyWordRFonts(rPrInner)}${rPrMatch[3] ?? ""}`;
-			updated = updated.replace(rPrMatch[0], () => cleanedRPr);
+		let child = 0;
+		const owner = stack[stack.length - 1]!;
+		const result = run.replace(/\0/g, () => children[child++]!);
+		if (stack.length === 1) owner.parts.push(result);
+		else {
+			// NUL cannot occur in XML. Hide nested runs from the parent's font conversion.
+			owner.parts.push("\0");
+			owner.children.push(result);
 		}
-		convertedCount++;
-		return updated;
-	});
+	}
+	if (stack.length !== 1) return { xml, convertedCount: 0 };
+	let out = stack[0]!.parts.join("") + xml.slice(offset);
 
 	// 2. Fallback for any <w:sym> not enclosed inside a matched <w:r>.
 	if (out.includes("<w:sym") && FAST_PATH_RE.test(out)) {

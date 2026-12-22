@@ -2063,6 +2063,59 @@ describe("Legacy Symbol Font to Unicode Normalizer", () => {
 		expect(parsed.getElementsByTagName("parsererror")).toHaveLength(0);
 	});
 
+	it("selects DrawingML fonts using the original code point exactly once", () => {
+		const xml = '<a:r><a:rPr><a:latin typeface="Wingdings"/><a:sym typeface="Symbol"/></a:rPr><a:t>&#xF0B0;Ø</a:t></a:r>';
+		expect(normalizeSymbolFontsInXml(xml)).toEqual({
+			xml: '<a:r><a:rPr></a:rPr><a:t>°➤</a:t></a:r>', convertedCount: 1,
+		});
+	});
+
+	it("retains original properties only on unsupported legacy glyphs", () => {
+		const props = '<a:rPr b="1"><a:sym typeface="Webdings"/></a:rPr>';
+		const xml = `<a:r>${props}<a:t>\uF061\uF050\uF061</a:t></a:r>`;
+		const converted = '<a:r><a:rPr b="1"></a:rPr><a:t>✓</a:t></a:r>';
+		const result = normalizeSymbolFontsInXml(xml);
+		expect(result).toEqual({
+			xml: `${converted}<a:r>${props}<a:t>\uF050</a:t></a:r>${converted}`, convertedCount: 1,
+		});
+		expect(normalizeSymbolFontsInXml(result.xml)).toEqual({ xml: result.xml, convertedCount: 0 });
+
+		const wordProps = '<w:rPr><w:rFonts w:ascii="Webdings"/><w:b/></w:rPr>';
+		const word = `<w:r>${wordProps}<w:t>\uF061\uF050</w:t></w:r>`;
+		expect(normalizeSymbolFontsInXml(word)).toEqual({
+			xml: `<w:r><w:rPr><w:b/></w:rPr><w:t>✓</w:t></w:r><w:r>${wordProps}<w:t>\uF050</w:t></w:r>`,
+			convertedCount: 1,
+		});
+	});
+
+	it("resolves Word ASCII, high-ANSI and private-use characters independently", () => {
+		const run = (ascii: string, high: string, text: string) =>
+			`<w:r><w:rPr><w:rFonts w:ascii="${ascii}" w:hAnsi="${high}"/></w:rPr><w:t>${text}</w:t></w:r>`;
+		const first = normalizeSymbolFontsInXml(run("Symbol", "Arial", "a\uF061Ø"));
+		expect(first.xml).toContain('<w:rFonts w:hAnsi="Arial"/>');
+		expect(first.xml).toContain('<w:t>ααØ</w:t>');
+		const second = normalizeSymbolFontsInXml(run("Arial", "Wingdings", "aØ\uF0FC"));
+		expect(second.xml).toContain('<w:rFonts w:ascii="Arial"/>');
+		expect(second.xml).toContain('<w:t>a➤✓</w:t>');
+		expect(normalizeSymbolFontsInXml(run("Symbol", "Wingdings", "aØ")).xml).toContain('<w:t>α➤</w:t>');
+	});
+
+	it("keeps nested Word text-box runs independent of the enclosing run", () => {
+		const outer = '<w:r><w:rPr><w:rFonts w:ascii="Symbol"/></w:rPr>';
+		const inner = '<w:r><w:rPr><w:rFonts w:ascii="Arial"/></w:rPr><w:t>cat</w:t></w:r>';
+		const drawing = `<w:drawing><w:txbxContent><w:p>${inner}</w:p></w:txbxContent></w:drawing>`;
+		const untouched = `${outer}${drawing}</w:r>`;
+		expect(normalizeSymbolFontsInXml(untouched)).toEqual({ xml: untouched, convertedCount: 0 });
+		const mixed = `${outer}<w:t>a</w:t>${drawing}<w:t>b</w:t></w:r>`;
+		expect(normalizeSymbolFontsInXml(mixed)).toEqual({
+			xml: `<w:r><w:rPr></w:rPr><w:t>α</w:t>${drawing}<w:t>β</w:t></w:r>`, convertedCount: 1,
+		});
+		const nested = `<w:r><w:drawing>${outer}<w:t>a</w:t></w:r></w:drawing></w:r>`;
+		expect(normalizeSymbolFontsInXml(nested)).toEqual({
+			xml: '<w:r><w:drawing><w:r><w:rPr></w:rPr><w:t>α</w:t></w:r></w:drawing></w:r>', convertedCount: 1,
+		});
+	});
+
 	it("returns early on the fast path when no legacy symbol font names are present", () => {
 		const plainXml = `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><a:r xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:t>Plain slide</a:t></a:r></p:sld>`;
 		const res = normalizeSymbolFontsInXml(plainXml);
