@@ -1844,6 +1844,23 @@ describe("Security & Path Safety Invariants", () => {
 			{ numRuns: 200 }
 		);
 	});
+	it("15j. sanitizeRelationshipsXml falls back to DOM for arbitrary XML namespace prefixes (hyphens/dots)", async () => {
+		const prefixArb = fc.stringMatching(/^[A-Za-z_][A-Za-z0-9_.-]{0,12}$/);
+		await fc.assert(
+			fc.property(prefixArb, (prefix) => {
+				const xml = `<${prefix}:Relationships xmlns:${prefix}="http://schemas.openxmlformats.org/package/2006/relationships"><${prefix}:Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.emf"/><${prefix}:Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="https://example.com/pixel.png" TargetMode="External"/></${prefix}:Relationships>`;
+				const res = sanitizeRelationshipsXml(xml, "word/_rels/document.xml.rels", {
+					renamedPartsLower: new Map([["word/media/image1.emf", "word/media/image1.svg"]]),
+				});
+				expect(res.changed).toBe(true);
+				expect(res.xml).toContain('Target="media/image1.svg"');
+				expect(res.svgRelIds.has("rId1")).toBe(true);
+				expect(res.externalTrackingBlocked).toBe(1);
+				expect(res.xml).not.toContain('Id="rId2"');
+			}),
+			{ numRuns: 100 }
+		);
+	});
 	it("15i. sanitizeRelationshipsXml blocks XML-entity-obfuscated VBA, ActiveX, and external tracking relationships", async () => {
 		const idArb = fc.stringMatching(/^rId[0-9]{1,3}$/);
 		await fc.assert(

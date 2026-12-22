@@ -23,7 +23,7 @@ const SAFE_STYLE_ATTR_RE = /^[A-Za-z0-9#%,.\s:;+-]+$/;
 const SAFE_STYLE_TAG_RE = /^[A-Za-z0-9#%,.\s:;{}*_+>~.-]+$/;
 const UNSAFE_CSS_KW_RE = /javascript|vbscript|behavior|binding|import|expression/i;
 const BARE_AMP_RE = /&(?!(?:amp|lt|gt|quot|apos);)/;
-const REL_TAG_RE = /<(?:\w+:)?Relationship\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?>/g;
+const REL_TAG_RE = /<Relationship\b((?:"[^"]*"|'[^']*'|[^>"'])*)\/?>/g;
 const ATTR_PAIR_RE = /([A-Za-z_][\w.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 
 const ALLOWED_HYPERLINK_TYPES = new Set([
@@ -430,7 +430,7 @@ export function sanitizeRelationshipsXml(
 		externalTrackingBlocked: 0, removedVbaTargets: [], removedActiveXTargets: [], svgRelIds: new Set<string>(),
 	};
 
-	if (!relsXml.includes("<!--") && !relsXml.includes("<![CDATA[") && !relsXml.includes("&")) {
+	if (!relsXml.includes("<!--") && !relsXml.includes("<![CDATA[") && !relsXml.includes("&") && !relsXml.includes(":Relationship")) {
 		let needsDom = false;
 		const fastSvgIds = new Set<string>();
 		REL_TAG_RE.lastIndex = 0;
