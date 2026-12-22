@@ -1,0 +1,114 @@
+name: Codex Review Gate
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - ready_for_review
+  issue_comment:
+    types:
+      - created
+      - edited
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+  statuses: write
+
+jobs:
+  gate:
+    name: Update Codex Review Gate status
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'pull_request' ||
+      (
+        github.event.issue.pull_request != null &&
+        github.event.comment.user.login == 'chatgpt-codex-connector[bot]' &&
+        contains(github.event.comment.body, 'codex-review-state:v1')
+      )
+    concurrency:
+      group: codex-review-gate-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: true
+    steps:
+      - name: Evaluate Codex review state and post commit status
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const prNumber = context.payload.pull_request?.number ?? context.payload.issue?.number;
+            if (!prNumber) {
+              core.info("No pull request number found; skipping.");
+              return;
+            }
+
+            const { data: pr } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: prNumber,
+            });
+            const headSha = pr.head.sha;
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number: prNumber,
+              per_page: 100,
+            });
+
+            const statePattern = /<!--\s*codex-review-state:v1\s+(\{[\s\S]*?\})\s*-->/;
+            let latestState = null;
+            let latestUpdatedMs = -Infinity;
+
+            for (const comment of comments) {
+              if (comment.user?.login !== "chatgpt-codex-connector[bot]") {
+                continue;
+              }
+              const body = comment.body ?? "";
+              const match = statePattern.exec(body);
+              if (!match) {
+                continue;
+              }
+              try {
+                const parsed = JSON.parse(match[1]);
+                const review = parsed && typeof parsed === "object" ? parsed.code_review : null;
+                if (!review || review.commit_sha !== headSha) {
+                  continue;
+                }
+                const updatedMs = Date.parse(comment.updated_at || comment.created_at || "") || 0;
+                if (updatedMs >= latestUpdatedMs) {
+                  latestUpdatedMs = updatedMs;
+                  latestState = review;
+                }
+              } catch (err) {
+                core.warning(`Failed to parse codex-review-state JSON: ${err.message}`);
+              }
+            }
+
+            let state = "pending";
+            let description = "Waiting for Codex review on current commit.";
+
+            if (latestState && latestState.status === "completed") {
+              if (latestState.has_unresolved_findings === false) {
+                state = "success";
+                description = "Codex review completed with no unresolved findings.";
+              } else {
+                state = "failure";
+                description = "Codex review reported unresolved findings.";
+              }
+            }
+
+            await github.rest.repos.createCommitStatus({
+              owner,
+              repo,
+              sha: headSha,
+              state,
+              context: "Codex Review Gate",
+              description,
+            });
+
+            core.info(`Posted status "${state}" for PR #${prNumber} (${headSha}): ${description}`);
