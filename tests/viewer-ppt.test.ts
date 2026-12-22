@@ -1,4 +1,5 @@
-import { zipSync } from "fflate";
+import { loadPptxDeck } from "../src/formats/ppt/pptx-loader";
+import { unzipSync, zipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	parseEmbedSubpath,
@@ -570,6 +571,27 @@ describe("PowerPoint Viewer Suite (.pptx / .pptm)", () => {
 		expect(hydratedMathInSlide?.getAttribute("data-latex")).toContain("\\hat{x}");
 
 		session.destroy();
+	});
+
+	it("reads slide and notes paragraphs with a locally rebound DrawingML prefix", async () => {
+		const entries = unzipSync(buildSyntheticPptx([{
+			title: "Agenda",
+			bodyShapesXml: buildSimpleBodyShapeXml("Slide body"),
+			speakerNotes: "Speaker note",
+		}]));
+		for (const path of ["ppt/slides/slide1.xml", "ppt/notesSlides/notesSlide1.xml"]) {
+			const xml = new TextDecoder().decode(entries[path]);
+			entries[path] = utf8Encoder.encode(xml
+				.replace(/<a:p>/g, '<p:p xmlns:p="http://schemas.openxmlformats.org/drawingml/2006/main">')
+				.replace(/<\/a:p>/g, "</p:p>"));
+		}
+		const deck = await loadPptxDeck(zipSync(entries), { extension: "pptx" });
+		try {
+			expect(deck.slides[0]?.bodyText).toContain("Slide body");
+			expect(deck.slides[0]?.speakerNotes).toBe("Speaker note");
+		} finally {
+			deck.disposeDeck();
+		}
 	});
 
 	it("extracts speaker notes, searches across slide body + speaker notes, and supports #slide=2 navigation & renderEmbed", async () => {

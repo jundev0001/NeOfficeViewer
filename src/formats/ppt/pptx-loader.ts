@@ -731,10 +731,19 @@ export function patchUnsupportedPptxMathInSlideXml(
 	return { xml: res.xml, placeholders: res.placeholders, changed: res.changed };
 }
 
+function pushTextScope(scopes: Record<string, string>[], xml: string, start: number, end: number): Record<string, string> {
+	const parent = scopes[scopes.length - 1]!;
+	const parsed = hasXmlnsSubstr(xml, start, end) ? parseAttrsAndXmlns(xml, start, end, parent, true) : null;
+	const scope = parsed?.nsScope ?? parent;
+	scopes.push(scope);
+	return scope;
+}
+
 function extractSlideTextAndTitle(slideXml: string): { title: string; bodyText: string; firstLine: string } {
 	const len = slideXml.length;
 	let pos = 0;
 	let title = "";
+	const scopes: Record<string, string>[] = [Object.create(null) as Record<string, string>];
 	const paragraphs: string[] = [];
 	const spStack: Array<{ isTitle: boolean; text: string }> = [];
 	let pDepth = 0;
@@ -779,9 +788,10 @@ function extractSlideTextAndTitle(slideXml: string): { title: string; bodyText: 
 			const gt = slideXml.indexOf(">", p);
 			if (gt < 0) break;
 
+			const scope = scopes.pop();
 			if (local === "t" && tDepth > 0) {
 				tDepth -= 1;
-			} else if (local === "p" && prefix !== "p" && pDepth > 0) {
+			} else if (local === "p" && DRAWINGML_NS_SET.has(scope?.[prefix] ?? "") && pDepth > 0) {
 				pDepth -= 1;
 				if (pDepth === 0) {
 					const trimmed = curP.trim();
@@ -814,12 +824,13 @@ function extractSlideTextAndTitle(slideXml: string): { title: string; bodyText: 
 		const prefix = colon >= 0 ? slideXml.slice(lt + 1, colon) : "";
 		const local = colon >= 0 ? slideXml.slice(colon + 1, p) : slideXml.slice(lt + 1, p);
 
+		const scope = selfClosing ? undefined : pushTextScope(scopes, slideXml, p, attrEnd);
 		if (local === "sp") {
 			if (!selfClosing) spStack.push({ isTitle: false, text: "" });
 		} else if (local === "ph" && spStack.length > 0 && !title) {
 			const phType = getTagAttrLocal(slideXml, p, attrEnd, "type") ?? "";
 			if (/^(?:title|ctrtitle)$/i.test(phType)) spStack[spStack.length - 1]!.isTitle = true;
-		} else if (local === "p" && prefix !== "p") {
+		} else if (local === "p" && DRAWINGML_NS_SET.has(scope?.[prefix] ?? "")) {
 			if (!selfClosing) {
 				if (pDepth === 0) curP = "";
 				pDepth += 1;
@@ -840,6 +851,7 @@ function extractSlideTextAndTitle(slideXml: string): { title: string; bodyText: 
 function extractSpeakerNotesText(notesXml: string): string {
 	if (!/<[a-z0-9_]*:?t\b/i.test(notesXml)) return "";
 	const len = notesXml.length;
+	const scopes: Record<string, string>[] = [Object.create(null) as Record<string, string>];
 	let pos = 0;
 	let depth = 0;
 	const paragraphs: string[] = [];
@@ -878,6 +890,7 @@ function extractSpeakerNotesText(notesXml: string): string {
 			const gt = notesXml.indexOf(">", p);
 			if (gt < 0) break;
 
+			scopes.pop();
 			if (local === "t" && tDepth > 0) tDepth -= 1;
 			if (rElemDepth > 0 && depth === rElemDepth) rElemDepth = 0;
 			if (pElemDepth > 0 && depth === pElemDepth) {
@@ -917,12 +930,13 @@ function extractSpeakerNotesText(notesXml: string): string {
 		const local = colon >= 0 ? notesXml.slice(colon + 1, p) : notesXml.slice(lt + 1, p);
 		const elemDepth = depth + 1;
 
+		const scope = selfClosing ? undefined : pushTextScope(scopes, notesXml, p, attrEnd);
 		if (local === "sp" && !selfClosing) {
 			spStack.push({ depth: elemDepth, skip: false, paragraphs: [] });
 		} else if (local === "ph" && spStack.length > 0) {
 			const pt = (getTagAttrLocal(notesXml, p, attrEnd, "type") ?? "").toLowerCase();
 			if (pt === "sldnum" || pt === "hdr" || pt === "ftr") spStack[spStack.length - 1]!.skip = true;
-		} else if (local === "p" && prefix !== "p" && !selfClosing && pElemDepth === 0) {
+		} else if (local === "p" && !selfClosing && pElemDepth === 0 && DRAWINGML_NS_SET.has(scope?.[prefix] ?? "")) {
 			pElemDepth = elemDepth;
 			line = "";
 		} else if (pElemDepth > 0 && elemDepth === pElemDepth + 1) {
