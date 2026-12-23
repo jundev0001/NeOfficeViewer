@@ -26,3 +26,8 @@ export {
 	isLegacySymbolFont, mapSymbolFontText, normalizeSymbolFontsInXml,
 	type LegacySymbolFontId, type MapSymbolFontOptions, type NormalizeSymbolFontsResult,
 } from "./symbol-font-unicode";
+export {
+	deobfuscateOdttfFontBytes, extractWordEmbeddedFontFaces, hasValidSfntMagic,
+	WORD_EMBEDDED_FONT_LIMITS,
+	type EmbeddedFontExtractionLimits, type EmbeddedOoxmlFontFace,
+} from "./embedded-fonts";

@@ -27,6 +27,8 @@ export interface NeOfficeViewerSettings {
 	defaultWordLayout: WordLayoutMode;
 	enableMathClickCopy: boolean;
 	enableBackgroundSearchIndex: boolean;
+	pptShowThumbnails: boolean;
+	pptShowEquationsBar: boolean;
 	companionNoteFolder: string;
 }
 
@@ -41,6 +43,8 @@ export const DEFAULT_SETTINGS: Readonly<NeOfficeViewerSettings> = {
 	defaultWordLayout: "page",
 	enableMathClickCopy: true,
 	enableBackgroundSearchIndex: true,
+	pptShowThumbnails: true,
+	pptShowEquationsBar: true,
 	companionNoteFolder: "",
 };
 

@@ -1,7 +1,9 @@
+import * as pptxLoader from "../src/formats/ppt/pptx-loader";
 import {
 	deobfuscateOdttfFont,
 	loadPptxDeck,
 	PPTX_EMBEDDED_FONT_LIMITS,
+	type LoadedPptDeck,
 } from "../src/formats/ppt/pptx-loader";
 import { unzipSync, zipSync } from "fflate";
 import UTIF from "utif2";
@@ -16,6 +18,7 @@ import {
 	pptFormatAdapter,
 	PptRenderSession,
 } from "../src/formats/ppt";
+import { clearAllSharedDocumentCaches } from "../src/utils/document-cache";
 
 const utf8Encoder = new TextEncoder();
 
@@ -494,6 +497,7 @@ describe("PowerPoint Viewer Suite (.pptx / .pptm)", () => {
 	});
 
 	afterEach(() => {
+		clearAllSharedDocumentCaches();
 		hostEl.remove();
 		vi.restoreAllMocks();
 	});
@@ -544,9 +548,10 @@ describe("PowerPoint Viewer Suite (.pptx / .pptm)", () => {
 		expect(slide1Text).toContain("E=m");
 		expect(slide1Text).toContain("a+b");
 
-		// Slide 2 thumbnail in the rail must also hydrate fallback math markers (no raw marker text)
+		// Slide 2 thumbnail shell mounts immediately and hydrates fallback math markers on flush (no raw marker text)
 		const thumb2El = hostEl.querySelector<HTMLElement>('.ne-ppt-thumb-item[data-slide-index="1"]');
 		expect(thumb2El).not.toBeNull();
+		(session as PptRenderSession).flushPendingThumbnails();
 		expect(thumb2El?.textContent ?? "").not.toContain("NEOFFICE_PPT_MATH");
 		expect(thumb2El?.querySelector(".ne-math-widget")).not.toBeNull();
 
@@ -1620,5 +1625,386 @@ describe("PowerPoint Viewer Suite (.pptx / .pptm)", () => {
 		} finally {
 			session.destroy();
 		}
+	});
+
+	it("deduplicates shared PPTX deck loads across simultaneous embeds and keeps the deck alive until all leases release", async () => {
+		const deckBytes = buildSyntheticPptx([
+			{ title: "Shared Slide One", bodyShapesXml: buildSimpleBodyShapeXml("First slide shared body") },
+			{ title: "Shared Slide Two", bodyShapesXml: buildSimpleBodyShapeXml("Second slide shared body") },
+			{ title: "Shared Slide Three", bodyShapesXml: buildSimpleBodyShapeXml("Third slide shared body") },
+		]);
+
+		const disposeSpies: Array<ReturnType<typeof vi.fn>> = [];
+		const origLoadPptxDeck = pptxLoader.loadPptxDeck;
+		const loadSpy = vi.spyOn(pptxLoader, "loadPptxDeck").mockImplementation(async (input, options) => {
+			const deck = await origLoadPptxDeck(input, options);
+			const origDispose = deck.disposeDeck;
+			const spy = vi.fn(() => origDispose());
+			deck.disposeDeck = spy;
+			disposeSpies.push(spy);
+			return deck;
+		});
+
+		const host1 = document.createElement("div");
+		const host2 = document.createElement("div");
+		const hostRange = document.createElement("div");
+		document.body.append(host1, host2, hostRange);
+
+		try {
+			const [embed1, embed2] = await Promise.all([
+				pptFormatAdapter.renderEmbed({
+					...makePptContext(host1, deckBytes, { filePath: "slides/shared-cache.pptx" }),
+					target: parseEmbedSubpath("#slide=1", "ppt"),
+				}),
+				pptFormatAdapter.renderEmbed({
+					...makePptContext(host2, deckBytes, { filePath: "slides/shared-cache.pptx" }),
+					target: parseEmbedSubpath("#slide=2", "ppt"),
+				}),
+			]);
+
+			expect(loadSpy).toHaveBeenCalledTimes(1);
+			expect(disposeSpies.length).toBe(1);
+			expect(host1.textContent).toContain("First slide shared body");
+			expect(host2.textContent).toContain("Second slide shared body");
+
+			// Destroying embed 1 MUST NOT dispose the shared deck while embed 2 is active
+			embed1.destroy();
+			expect(disposeSpies[0]).not.toHaveBeenCalled();
+
+			// Embed 2 and a newly acquired range embed still share the same deck and navigate cleanly
+			expect(embed2.navigateTo({ kind: "slide", slide: 2 })).toBe(true);
+			expect(host2.textContent).toContain("Second slide shared body");
+
+			const rangeEmbed = await pptFormatAdapter.renderEmbed({
+				...makePptContext(hostRange, deckBytes, { filePath: "slides/shared-cache.pptx" }),
+				target: parseEmbedSubpath("#slide=1-3", "ppt"),
+			});
+			expect(loadSpy).toHaveBeenCalledTimes(1);
+			expect(rangeEmbed.navigateTo({ kind: "slide", slide: 3 })).toBe(true);
+			expect(hostRange.textContent).toContain("Third slide shared body");
+
+			// Destroying remaining refs leaves deck idle until cache clear/eviction disposes it once
+			embed2.destroy();
+			rangeEmbed.destroy();
+			expect(disposeSpies[0]).not.toHaveBeenCalled();
+
+			clearAllSharedDocumentCaches();
+			expect(disposeSpies[0]).toHaveBeenCalledTimes(1);
+
+			// Password-provided loads bypass the cache and dispose immediately on destroy()
+			const hostPwd = document.createElement("div");
+			document.body.appendChild(hostPwd);
+			try {
+				const pwdSession = await pptFormatAdapter.renderEmbed({
+					...makePptContext(hostPwd, deckBytes, {
+						filePath: "slides/shared-cache.pptx",
+						password: "secret",
+					}),
+					target: parseEmbedSubpath("#slide=1", "ppt"),
+				});
+				expect(loadSpy).toHaveBeenCalledTimes(2);
+				expect(disposeSpies.length).toBe(2);
+				pwdSession.destroy();
+				expect(disposeSpies[1]).toHaveBeenCalledTimes(1);
+			} finally {
+				hostPwd.remove();
+			}
+		} finally {
+			host1.remove();
+			host2.remove();
+			hostRange.remove();
+		}
+	});
+
+	it("defers off-active thumbnail hydration and lazy TIFF transcoding until rAF drain/flush and cancels pending rAF on destroy", async () => {
+		const rgba = new Uint8Array([
+			255, 0, 0, 255, 0, 255, 0, 255,
+			0, 0, 255, 255, 255, 255, 0, 255,
+		]);
+		const tiffBytes = new Uint8Array(UTIF.encodeImage(rgba, 2, 2));
+		const picXml = `
+      <p:pic>
+        <p:nvPicPr>
+          <p:cNvPr id="20" name="Slide 2 TIFF"/>
+          <p:cNvPicPr/>
+          <p:nvPr/>
+        </p:nvPicPr>
+        <p:blipFill>
+          <a:blip r:embed="rIdImg2"/>
+          <a:stretch><a:fillRect/></a:stretch>
+        </p:blipFill>
+        <p:spPr>
+          <a:xfrm><a:off x="457200" y="1600200"/><a:ext cx="2286000" cy="1524000"/></a:xfrm>
+          <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+        </p:spPr>
+      </p:pic>`;
+
+		const entries = unzipSync(
+			buildSyntheticPptx([
+				{ title: "Intro Slide", bodyShapesXml: buildSimpleBodyShapeXml("Slide one plain text") },
+				{ title: "TIFF Slide", bodyShapesXml: picXml },
+				{ title: "Summary Slide", bodyShapesXml: buildSimpleBodyShapeXml("Slide three plain text") },
+			])
+		);
+		entries["ppt/media/image2.tif"] = tiffBytes;
+		entries["ppt/slides/_rels/slide2.xml.rels"] = utf8Encoder.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdLayout" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+  <Relationship Id="rIdImg2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image2.tif"/>
+</Relationships>`);
+		const deckBytes = zipSync(entries);
+
+		const createdBlobs: Blob[] = [];
+		const origCreateObjectURLDesc = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+		const origRevokeObjectURLDesc = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
+		let blobSeq = 0;
+		Object.defineProperty(URL, "createObjectURL", {
+			value: vi.fn((obj: Blob | MediaSource) => {
+				if (obj instanceof Blob) createdBlobs.push(obj);
+				blobSeq += 1;
+				return `blob:deferred-${blobSeq}`;
+			}),
+			configurable: true,
+			writable: true,
+		});
+		Object.defineProperty(URL, "revokeObjectURL", {
+			value: vi.fn(),
+			configurable: true,
+			writable: true,
+		});
+
+		const rafCallbacks = new Map<number, FrameRequestCallback>();
+		let rafSeq = 0;
+		const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb: FrameRequestCallback) => {
+			rafSeq += 1;
+			rafCallbacks.set(rafSeq, cb);
+			return rafSeq;
+		});
+		const cancelRafSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id: number) => {
+			rafCallbacks.delete(id);
+		});
+
+		const capturedDecks: LoadedPptDeck[] = [];
+		const origLoadPptxDeck = pptxLoader.loadPptxDeck;
+		vi.spyOn(pptxLoader, "loadPptxDeck").mockImplementation(async (input, options) => {
+			const deck = await origLoadPptxDeck(input, options);
+			capturedDecks.push(deck);
+			return deck;
+		});
+
+		try {
+			const session = (await pptFormatAdapter.render(
+				makePptContext(hostEl, deckBytes, { filePath: "slides/deferred-tiff.pptx" })
+			)) as PptRenderSession;
+
+			// Allow microtasks from Slide 1 render to settle
+			await new Promise((resolve) => setTimeout(resolve, 0));
+
+			// All 3 thumbnail shells mount immediately, active Slide 1 thumbnail hydrates immediately,
+			// but off-active Slide 2 & Slide 3 thumbnails remain unhydrated and Slide 2's TIFF is NOT transcoded!
+			expect(hostEl.querySelectorAll(".ne-ppt-thumb-item").length).toBe(3);
+			expect(hostEl.querySelector('.ne-ppt-thumb-item[data-slide-index="0"] .ne-ppt-thumb-canvas')).not.toBeNull();
+			expect(hostEl.querySelector('.ne-ppt-thumb-item[data-slide-index="1"] .ne-ppt-thumb-canvas')).toBeNull();
+			expect(hostEl.querySelector('.ne-ppt-thumb-item[data-slide-index="2"] .ne-ppt-thumb-canvas')).toBeNull();
+			expect(capturedDecks[0]?.mediaResolver?.loadedCount).toBe(0);
+			expect(createdBlobs.length).toBe(0);
+			expect(rafSpy).toHaveBeenCalled();
+
+			// Flushing pending thumbnails hydrates Slide 2 & Slide 3 and triggers Slide 2's lazy TIFF transcode
+			session.flushPendingThumbnails();
+			await new Promise((resolve) => setTimeout(resolve, 0));
+
+			expect(hostEl.querySelector('.ne-ppt-thumb-item[data-slide-index="1"] .ne-ppt-thumb-canvas')).not.toBeNull();
+			expect(hostEl.querySelector('.ne-ppt-thumb-item[data-slide-index="2"] .ne-ppt-thumb-canvas')).not.toBeNull();
+			expect(capturedDecks[0]?.mediaResolver?.loadedCount).toBe(1);
+			expect(createdBlobs.length).toBe(1);
+			expect(createdBlobs[0]?.type).toBe("image/png");
+			session.destroy();
+
+			// rAF drain also hydrates off-active thumbnails asynchronously when scheduled frames run
+			const hostRaf = document.createElement("div");
+			document.body.appendChild(hostRaf);
+			try {
+				rafCallbacks.clear();
+				const sessionRaf = (await pptFormatAdapter.render(
+					makePptContext(hostRaf, deckBytes, { filePath: "slides/deferred-tiff-raf.pptx" })
+				)) as PptRenderSession;
+
+				expect(capturedDecks[1]?.mediaResolver?.loadedCount).toBe(0);
+				expect(hostRaf.querySelector('.ne-ppt-thumb-item[data-slide-index="1"] .ne-ppt-thumb-canvas')).toBeNull();
+				for (const [id, cb] of Array.from(rafCallbacks.entries())) {
+					rafCallbacks.delete(id);
+					cb(16);
+				}
+				await new Promise((resolve) => setTimeout(resolve, 0));
+				expect(hostRaf.querySelector('.ne-ppt-thumb-item[data-slide-index="1"] .ne-ppt-thumb-canvas')).not.toBeNull();
+				expect(hostRaf.querySelector('.ne-ppt-thumb-item[data-slide-index="2"] .ne-ppt-thumb-canvas')).not.toBeNull();
+				expect(capturedDecks[1]?.mediaResolver?.loadedCount).toBe(1);
+				sessionRaf.destroy();
+			} finally {
+				hostRaf.remove();
+			}
+
+			// Destroying a session before pending rAF drains cancels the animation frame cleanly
+			const host2 = document.createElement("div");
+			document.body.appendChild(host2);
+			try {
+				rafCallbacks.clear();
+				cancelRafSpy.mockClear();
+				const session2 = (await pptFormatAdapter.render(
+					makePptContext(host2, deckBytes, { filePath: "slides/deferred-tiff-cancel.pptx" })
+				)) as PptRenderSession;
+
+				const pendingBeforeDestroy = rafCallbacks.size;
+				const thumb2Shell = host2.querySelector('.ne-ppt-thumb-item[data-slide-index="1"]');
+				expect(pendingBeforeDestroy).toBeGreaterThan(0);
+				expect(thumb2Shell).not.toBeNull();
+				expect(thumb2Shell?.querySelector(".ne-ppt-thumb-canvas")).toBeNull();
+				expect(capturedDecks[2]?.mediaResolver?.loadedCount).toBe(0);
+
+				session2.destroy();
+				expect(cancelRafSpy).toHaveBeenCalledTimes(1);
+				expect(rafCallbacks.size).toBe(pendingBeforeDestroy - 1);
+				for (const [id, cb] of Array.from(rafCallbacks.entries())) {
+					rafCallbacks.delete(id);
+					cb(16);
+				}
+				await new Promise((resolve) => setTimeout(resolve, 0));
+				expect(thumb2Shell?.querySelector(".ne-ppt-thumb-canvas")).toBeNull();
+				expect(capturedDecks[2]?.mediaResolver?.loadedCount).toBe(0);
+			} finally {
+				host2.remove();
+			}
+		} finally {
+			if (origCreateObjectURLDesc) {
+				Object.defineProperty(URL, "createObjectURL", origCreateObjectURLDesc);
+			} else {
+				Reflect.deleteProperty(URL, "createObjectURL");
+			}
+			if (origRevokeObjectURLDesc) {
+				Object.defineProperty(URL, "revokeObjectURL", origRevokeObjectURLDesc);
+			} else {
+				Reflect.deleteProperty(URL, "revokeObjectURL");
+			}
+		}
+	});
+
+	it("zooms via Ctrl+Wheel and Meta+Wheel, ignores plain wheel scroll, clamps bounds, and cleans up on destroy", async () => {
+		const deckBytes = buildSyntheticPptx([
+			{ title: "Zoom Slide", bodyShapesXml: buildSimpleBodyShapeXml("Zoomable slide body") },
+		]);
+		vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1200);
+		vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(900);
+
+		const session = (await pptFormatAdapter.render(
+			makePptContext(hostEl, deckBytes, { filePath: "slides/zoom.pptx" })
+		)) as PptRenderSession;
+
+		const viewport = hostEl.querySelector<HTMLElement>(".ne-ppt-slide-viewport")!;
+		const frame = hostEl.querySelector<HTMLElement>(".ne-ppt-slide-frame")!;
+		expect(Number(frame.style.getPropertyValue("--ne-ppt-effective-scale"))).toBeCloseTo(1, 4);
+
+		// Normal wheel scroll without Ctrl/Meta is ignored
+		const plainWheel = new WheelEvent("wheel", { deltaY: -120, cancelable: true, bubbles: true });
+		viewport.dispatchEvent(plainWheel);
+		expect(plainWheel.defaultPrevented).toBe(false);
+		expect(Number(frame.style.getPropertyValue("--ne-ppt-effective-scale"))).toBeCloseTo(1, 4);
+
+		// Ctrl+Wheel up zooms in by +0.1
+		const ctrlZoomIn = new WheelEvent("wheel", { deltaY: -120, ctrlKey: true, cancelable: true, bubbles: true });
+		viewport.dispatchEvent(ctrlZoomIn);
+		expect(ctrlZoomIn.defaultPrevented).toBe(true);
+		expect(Number(frame.style.getPropertyValue("--ne-ppt-effective-scale"))).toBeCloseTo(1.1, 4);
+
+		// Meta+Wheel down zooms out by -0.1
+		const metaZoomOut = new WheelEvent("wheel", { deltaY: 120, metaKey: true, cancelable: true, bubbles: true });
+		viewport.dispatchEvent(metaZoomOut);
+		expect(metaZoomOut.defaultPrevented).toBe(true);
+		expect(Number(frame.style.getPropertyValue("--ne-ppt-effective-scale"))).toBeCloseTo(1, 4);
+
+		// Clamps cleanly to [0.5, 3.0]
+		for (let i = 0; i < 10; i += 1) {
+			viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, ctrlKey: true, cancelable: true }));
+		}
+		expect(Number(frame.style.getPropertyValue("--ne-ppt-effective-scale"))).toBeCloseTo(0.5, 4);
+
+		for (let i = 0; i < 30; i += 1) {
+			viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, ctrlKey: true, cancelable: true }));
+		}
+		expect(Number(frame.style.getPropertyValue("--ne-ppt-effective-scale"))).toBeCloseTo(3, 4);
+
+		// After destroy(), wheel listener is removed cleanly
+		session.destroy();
+		const afterDestroyWheel = new WheelEvent("wheel", { deltaY: -120, ctrlKey: true, cancelable: true });
+		viewport.dispatchEvent(afterDestroyWheel);
+		expect(afterDestroyWheel.defaultPrevented).toBe(false);
+	});
+
+	it("honors initialPptRailVisible/initialPptEquationsBarVisible and fires toggle persistence callbacks", async () => {
+		const deckBytes = buildSyntheticPptx([
+			{ title: "Math Slide", bodyShapesXml: buildIssue76EquationShapeXml() },
+			{ title: "Second Slide", bodyShapesXml: buildSimpleBodyShapeXml("Second slide body") },
+		]);
+
+		const onPptRailToggle = vi.fn();
+		const onPptEquationsBarToggle = vi.fn();
+
+		const session = (await pptFormatAdapter.render(
+			makePptContext(hostEl, deckBytes, {
+				filePath: "slides/ui-prefs.pptx",
+				initialPptRailVisible: false,
+				initialPptEquationsBarVisible: false,
+				onPptRailToggle,
+				onPptEquationsBarToggle,
+			})
+		)) as PptRenderSession;
+
+		const railEl = hostEl.querySelector<HTMLElement>(".ne-ppt-rail")!;
+		const railToggleBtn = hostEl.querySelector<HTMLButtonElement>(".ne-ppt-rail-toggle-btn")!;
+		const eqBarEl = hostEl.querySelector<HTMLElement>(".ne-ppt-equations-bar")!;
+		const eqToggleBtn = hostEl.querySelector<HTMLButtonElement>(".ne-ppt-equations-toggle-btn")!;
+
+		// Initial hidden state is applied without rendering thumbnails or firing toggle callbacks
+		expect(session.isThumbnailsRailVisible()).toBe(false);
+		expect(session.isEquationsBarVisible()).toBe(false);
+		expect(railEl.classList.contains("ne-ppt-hidden")).toBe(true);
+		expect(railToggleBtn.getAttribute("aria-pressed")).toBe("false");
+		expect(railToggleBtn.classList.contains("is-active")).toBe(false);
+		expect(hostEl.querySelectorAll(".ne-ppt-thumb-item").length).toBe(0);
+
+		expect(eqBarEl.classList.contains("ne-ppt-hidden")).toBe(true);
+		expect(eqToggleBtn.getAttribute("aria-pressed")).toBe("false");
+		expect(eqToggleBtn.classList.contains("is-active")).toBe(false);
+		expect(onPptRailToggle).not.toHaveBeenCalled();
+		expect(onPptEquationsBarToggle).not.toHaveBeenCalled();
+
+		// Toggling rail on mounts thumbnails and notifies callback
+		railToggleBtn.click();
+		expect(session.isThumbnailsRailVisible()).toBe(true);
+		expect(railEl.classList.contains("ne-ppt-hidden")).toBe(false);
+		expect(railToggleBtn.getAttribute("aria-pressed")).toBe("true");
+		expect(hostEl.querySelectorAll(".ne-ppt-thumb-item").length).toBe(2);
+		expect(onPptRailToggle).toHaveBeenCalledWith(true);
+
+		// Toggling rail off hides it and notifies callback
+		railToggleBtn.click();
+		expect(session.isThumbnailsRailVisible()).toBe(false);
+		expect(railEl.classList.contains("ne-ppt-hidden")).toBe(true);
+		expect(onPptRailToggle).toHaveBeenLastCalledWith(false);
+
+		// Toggling equations bar on displays Slide 1's equations and notifies callback
+		eqToggleBtn.click();
+		expect(session.isEquationsBarVisible()).toBe(true);
+		expect(eqBarEl.classList.contains("ne-ppt-hidden")).toBe(false);
+		expect(eqToggleBtn.getAttribute("aria-pressed")).toBe("true");
+		expect(hostEl.querySelectorAll(".ne-ppt-equation-chip").length).toBe(2);
+		expect(onPptEquationsBarToggle).toHaveBeenCalledWith(true);
+
+		eqToggleBtn.click();
+		expect(session.isEquationsBarVisible()).toBe(false);
+		expect(eqBarEl.classList.contains("ne-ppt-hidden")).toBe(true);
+		expect(onPptEquationsBarToggle).toHaveBeenLastCalledWith(false);
+
+		session.destroy();
 	});
 });

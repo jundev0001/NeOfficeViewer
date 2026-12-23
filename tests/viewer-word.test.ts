@@ -7,10 +7,20 @@ import {
 	type SanitizationReport,
 } from "../src/contracts/types";
 import {
+	deobfuscateOdttfFontBytes,
+	hasValidSfntMagic,
+} from "../src/core/ooxml";
+import {
 	prepareDocxPackage,
 	wordFormatAdapter,
 	WordRenderSession,
 } from "../src/formats/word";
+import {
+	clearAllSharedDocumentCaches,
+	invalidateSharedDocumentCachesByPath,
+	SharedDocumentCache,
+	type CachedDocumentLease,
+} from "../src/utils/document-cache";
 
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder("utf-8");
@@ -332,6 +342,7 @@ describe("Word Viewer Suite (.docx / .docm)", () => {
 
 	afterEach(() => {
 		hostEl.remove();
+		clearAllSharedDocumentCaches();
 		vi.restoreAllMocks();
 	});
 
@@ -676,5 +687,459 @@ describe("Word Viewer Suite (.docx / .docm)", () => {
 
 		embedSession.destroy();
 		embedHost.remove();
+	});
+
+	it("de-obfuscates Word .odttf/.ttf fonts, rejects corrupt payloads, and registers/cleans up FontFace entries", async () => {
+		const makeSyntheticFont = (magic: readonly [number, number, number, number], size = 64): Uint8Array => {
+			const buf = new Uint8Array(size);
+			buf[0] = magic[0];
+			buf[1] = magic[1];
+			buf[2] = magic[2];
+			buf[3] = magic[3];
+			for (let i = 4; i < size; i += 1) buf[i] = (i * 17 + 3) & 0xff;
+			return buf;
+		};
+		const obfuscateOdttf = (clear: Uint8Array, guidHex32: string, reversed = true): Uint8Array => {
+			const key = new Uint8Array(16);
+			for (let i = 0; i < 16; i += 1) key[i] = Number.parseInt(guidHex32.slice(i * 2, i * 2 + 2), 16);
+			const out = clear.slice();
+			for (let i = 0; i < 32; i += 1) {
+				out[i] = (clear[i] ?? 0) ^ (key[reversed ? 15 - (i & 15) : (i & 15)] ?? 0);
+			}
+			return out;
+		};
+
+		// Direct unit checks for SFNT/WOFF magic and GUID XOR de-obfuscation
+		const ttfClear = makeSyntheticFont([0x00, 0x01, 0x00, 0x00]);
+		const otfClear = makeSyntheticFont([0x4f, 0x54, 0x54, 0x4f]); // OTTO
+		const appleClear = makeSyntheticFont([0x74, 0x72, 0x75, 0x65]); // true
+		const ttcClear = makeSyntheticFont([0x74, 0x74, 0x63, 0x66]); // ttcf
+		const woffClear = makeSyntheticFont([0x77, 0x4f, 0x46, 0x46]); // wOFF
+		const woff2Clear = makeSyntheticFont([0x77, 0x4f, 0x46, 0x32]); // wOF2
+		for (const valid of [ttfClear, otfClear, appleClear, ttcClear, woffClear, woff2Clear]) {
+			expect(hasValidSfntMagic(valid)).toBe(true);
+		}
+		expect(hasValidSfntMagic(utf8Encoder.encode("CORRUPT_FONT_DATA_1234"))).toBe(false);
+		expect(hasValidSfntMagic(new Uint8Array([0x00, 0x01, 0x00, 0x00]))).toBe(false);
+
+		const guid1Hex = "0123456789ABCDEF1032547698BADCFE";
+		const guid1Braced = "{01234567-89AB-CDEF-1032-547698BADCFE}";
+		const guid2Hex = "FEDCBA9876543210FEDCBA9876543210";
+		const guid2Dashed = "FEDCBA98-7654-3210-FEDC-BA9876543210";
+
+		const odttfReversed = obfuscateOdttf(ttfClear, guid1Hex, true);
+		const odttfForward = obfuscateOdttf(otfClear, guid2Hex, false);
+		expect(Array.from(deobfuscateOdttfFontBytes(odttfReversed, guid1Braced) ?? [])).toEqual(Array.from(ttfClear));
+		expect(Array.from(deobfuscateOdttfFontBytes(odttfForward, `word/fonts/${guid2Hex}.odttf`) ?? [])).toEqual(Array.from(otfClear));
+		expect(deobfuscateOdttfFontBytes(odttfReversed.subarray(0, 16), guid1Braced)).toBeNull();
+		expect(deobfuscateOdttfFontBytes(odttfReversed, "word/fonts/no-guid-here.odttf")).toBeNull();
+		expect(deobfuscateOdttfFontBytes(utf8Encoder.encode("0123456789abcdef0123456789abcdef0123456789"), guid1Braced)).toBeNull();
+
+		const plainItalicTtf = makeSyntheticFont([0x00, 0x01, 0x00, 0x00], 48);
+		const corruptBytes = utf8Encoder.encode("NOT_A_VALID_FONT_PAYLOAD_0123456789ABCDEF");
+
+		const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="odttf" ContentType="application/vnd.openxmlformats-officedocument.obfuscatedFont"/>
+  <Default Extension="ttf" ContentType="font/ttf"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/fontTable.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml"/>
+</Types>`;
+		const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>`;
+		const docRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdFonts" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable" Target="fontTable.xml"/>
+</Relationships>`;
+		const fontTableXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <w:font w:name="Custom Sans">
+    <w:embedRegular r:id="rIdReg" w:fontKey="${guid1Braced}"/>
+    <w:embedBold r:id="rIdBold"/>
+  </w:font>
+  <w:font w:name="Plain Serif">
+    <w:embedItalic r:id="rIdPlainItalic"/>
+  </w:font>
+  <w:font w:name="Broken Font">
+    <w:embedRegular r:id="rIdCorruptOdttf" w:fontKey="{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}"/>
+    <w:embedBold r:id="rIdCorruptTtf"/>
+  </w:font>
+</w:fonts>`;
+		const fontTableRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdReg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/font" Target="fonts/font1.odttf"/>
+  <Relationship Id="rIdBold" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/font" Target="fonts/%7B${guid2Dashed}%7D.odttf"/>
+  <Relationship Id="rIdPlainItalic" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/font" Target="fonts/plain-italic.ttf"/>
+  <Relationship Id="rIdCorruptOdttf" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/font" Target="fonts/corrupt.odttf"/>
+  <Relationship Id="rIdCorruptTtf" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/font" Target="fonts/corrupt.ttf"/>
+</Relationships>`;
+		const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>Embedded font rendering sample.</w:t></w:r></w:p>
+    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>
+  </w:body>
+</w:document>`;
+
+		const fontDocx = zipSync(
+			{
+				"[Content_Types].xml": utf8Encoder.encode(contentTypesXml),
+				"_rels/.rels": utf8Encoder.encode(rootRelsXml),
+				"word/_rels/document.xml.rels": utf8Encoder.encode(docRelsXml),
+				"word/fontTable.xml": utf8Encoder.encode(fontTableXml),
+				"word/_rels/fontTable.xml.rels": utf8Encoder.encode(fontTableRelsXml),
+				"word/document.xml": utf8Encoder.encode(documentXml),
+				"word/fonts/font1.odttf": odttfReversed,
+				[`word/fonts/{${guid2Dashed}}.odttf`]: odttfForward,
+				"word/fonts/plain-italic.ttf": plainItalicTtf,
+				"word/fonts/corrupt.odttf": corruptBytes,
+				"word/fonts/corrupt.ttf": corruptBytes,
+			},
+			{ level: 1 }
+		);
+
+		const prepared = await prepareDocxPackage(fontDocx, { extension: "docx", fileName: "fonts.docx" });
+		expect(prepared.embeddedFontFaces).toHaveLength(3);
+		expect(prepared.embeddedFontFaces.map((f) => ({ family: f.family, weight: f.weight, style: f.style }))).toEqual([
+			{ family: "Custom Sans", weight: "400", style: "normal" },
+			{ family: "Custom Sans", weight: "700", style: "normal" },
+			{ family: "Plain Serif", weight: "400", style: "italic" },
+		]);
+		expect(Array.from(prepared.embeddedFontFaces[0]?.data ?? [])).toEqual(Array.from(ttfClear));
+		expect(Array.from(prepared.embeddedFontFaces[1]?.data ?? [])).toEqual(Array.from(otfClear));
+		expect(Array.from(prepared.embeddedFontFaces[2]?.data ?? [])).toEqual(Array.from(plainItalicTtf));
+
+		// Verify WordRenderSession registers FontFace instances in document.fonts and removes them on destroy()
+		const origFontFaceDesc = Object.getOwnPropertyDescriptor(globalThis, "FontFace");
+		const origDocumentFontsDesc = Object.getOwnPropertyDescriptor(document, "fonts");
+		const createdFaces: Array<{
+			family: string;
+			source: unknown;
+			descriptors?: FontFaceDescriptors;
+			load: ReturnType<typeof vi.fn>;
+		}> = [];
+		const addedFonts = new Set<unknown>();
+		const mockFontSet = {
+			add: vi.fn((ff: unknown) => {
+				addedFonts.add(ff);
+				return mockFontSet;
+			}),
+			delete: vi.fn((ff: unknown) => addedFonts.delete(ff)),
+		};
+
+		class MockFontFace {
+			readonly family: string;
+			readonly source: unknown;
+			readonly descriptors?: FontFaceDescriptors;
+			readonly load: ReturnType<typeof vi.fn>;
+
+			constructor(family: string, source: unknown, descriptors?: FontFaceDescriptors) {
+				this.family = family;
+				this.source = source;
+				this.descriptors = descriptors;
+				this.load = vi.fn().mockResolvedValue(this);
+				createdFaces.push(this);
+			}
+		}
+
+		Object.defineProperty(globalThis, "FontFace", {
+			configurable: true,
+			writable: true,
+			value: MockFontFace,
+		});
+		Object.defineProperty(document, "fonts", {
+			configurable: true,
+			value: mockFontSet,
+		});
+
+		try {
+			const session = await wordFormatAdapter.render(
+				makeWordContext(hostEl, fontDocx, { filePath: "docs/fonts.docx", fileName: "fonts.docx" })
+			);
+			expect(createdFaces).toHaveLength(3);
+			expect(mockFontSet.add).toHaveBeenCalledTimes(3);
+			expect(addedFonts.size).toBe(3);
+			expect(createdFaces.map((f) => ({ family: f.family, descriptors: f.descriptors }))).toEqual([
+				{ family: "Custom Sans", descriptors: { weight: "400", style: "normal" } },
+				{ family: "Custom Sans", descriptors: { weight: "700", style: "normal" } },
+				{ family: "Plain Serif", descriptors: { weight: "400", style: "italic" } },
+			]);
+			for (const ff of createdFaces) {
+				expect(ff.load).toHaveBeenCalledTimes(1);
+			}
+
+			session.destroy();
+			expect(mockFontSet.delete).toHaveBeenCalledTimes(3);
+			expect(addedFonts.size).toBe(0);
+		} finally {
+			if (origFontFaceDesc) Object.defineProperty(globalThis, "FontFace", origFontFaceDesc);
+			else delete (globalThis as unknown as Record<string, unknown>)["FontFace"];
+			if (origDocumentFontsDesc) Object.defineProperty(document, "fonts", origDocumentFontsDesc);
+			else delete (document as unknown as Record<string, unknown>)["fonts"];
+		}
+	});
+
+	it("excludes tracked-change deletions (<w:del>, <w:moveFrom>) from Markdown, headings, and search sections while preserving <w:ins>", async () => {
+		const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+</Types>`;
+		const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>`;
+		const docRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`;
+		const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:styleId="Heading1">
+    <w:name w:val="heading 1"/>
+    <w:pPr><w:outlineLvl w:val="0"/></w:pPr>
+  </w:style>
+</w:styles>`;
+		const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p>
+      <w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+      <w:del w:id="1" w:author="Reviewer"><w:r><w:delText>OBSOLETE HEADING </w:delText></w:r></w:del>
+      <w:ins w:id="2" w:author="Reviewer"><w:r><w:t>Approved Heading</w:t></w:r></w:ins>
+    </w:p>
+    <w:p>
+      <w:r><w:t xml:space="preserve">Status: </w:t></w:r>
+      <w:del w:id="3" w:author="Reviewer"><w:r><w:delText>OLD DELETED</w:delText></w:r></w:del>
+      <w:moveFrom w:id="4" w:author="Reviewer"><w:r><w:t>MOVED AWAY TEXT</w:t></w:r></w:moveFrom>
+      <w:ins w:id="5" w:author="Reviewer"><w:r><w:t>ACTIVE INSERTED</w:t></w:r></w:ins>
+      <w:moveTo w:id="6" w:author="Reviewer"><w:r><w:t xml:space="preserve"> RELOCATED HERE</w:t></w:r></w:moveTo>
+    </w:p>
+    <w:tbl>
+      <w:tr>
+        <w:tc>
+          <w:p>
+            <w:del w:id="7" w:author="Reviewer"><w:r><w:delText>DELETED CELL</w:delText></w:r></w:del>
+            <w:ins w:id="8" w:author="Reviewer"><w:r><w:t>LIVE CELL</w:t></w:r></w:ins>
+          </w:p>
+        </w:tc>
+      </w:tr>
+    </w:tbl>
+    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>
+  </w:body>
+</w:document>`;
+
+		const trackedDocx = zipSync(
+			{
+				"[Content_Types].xml": utf8Encoder.encode(contentTypesXml),
+				"_rels/.rels": utf8Encoder.encode(rootRelsXml),
+				"word/_rels/document.xml.rels": utf8Encoder.encode(docRelsXml),
+				"word/styles.xml": utf8Encoder.encode(stylesXml),
+				"word/document.xml": utf8Encoder.encode(documentXml),
+			},
+			{ level: 1 }
+		);
+
+		const prepared = await prepareDocxPackage(trackedDocx, { extension: "docx", fileName: "tracked.docx" });
+		expect(prepared.headings.map((h) => h.title)).toEqual(["Approved Heading"]);
+		expect(prepared.outline.map((o) => o.title)).toEqual(["Approved Heading"]);
+
+		expect(prepared.markdown).toContain("# Approved Heading");
+		expect(prepared.markdown).toContain("ACTIVE INSERTED");
+		expect(prepared.markdown).toContain("RELOCATED HERE");
+		expect(prepared.markdown).toContain("LIVE CELL");
+		expect(prepared.markdown).not.toContain("OBSOLETE HEADING");
+		expect(prepared.markdown).not.toContain("OLD DELETED");
+		expect(prepared.markdown).not.toContain("MOVED AWAY TEXT");
+		expect(prepared.markdown).not.toContain("DELETED CELL");
+
+		const allSectionText = prepared.sections.map((s) => `${s.locationLabel}\n${s.text}`).join("\n");
+		expect(allSectionText).toContain("Approved Heading");
+		expect(allSectionText).toContain("ACTIVE INSERTED");
+		expect(allSectionText).toContain("RELOCATED HERE");
+		expect(allSectionText).toContain("LIVE CELL");
+		expect(allSectionText).not.toContain("OBSOLETE HEADING");
+		expect(allSectionText).not.toContain("OLD DELETED");
+		expect(allSectionText).not.toContain("MOVED AWAY TEXT");
+		expect(allSectionText).not.toContain("DELETED CELL");
+
+		const indexed = await wordFormatAdapter.extractIndexData(
+			toArrayBuffer(trackedDocx),
+			"docs/tracked.docx",
+			"docx",
+			2000,
+			trackedDocx.byteLength
+		);
+		expect(indexed?.title).toBe("Approved Heading");
+		const indexedText = (indexed?.sections ?? []).map((s) => s.text).join("\n");
+		expect(indexedText).toContain("ACTIVE INSERTED");
+		expect(indexedText).not.toContain("OLD DELETED");
+		expect(indexedText).not.toContain("MOVED AWAY TEXT");
+	});
+
+	it("reuses cached PreparedDocxPackage across multiple embeds (#Intro and #Results) and releases leases on destroy()", async () => {
+		const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+</Types>`;
+		const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>`;
+		const docRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`;
+		const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:styleId="Heading1">
+    <w:name w:val="heading 1"/>
+    <w:pPr><w:outlineLvl w:val="0"/></w:pPr>
+  </w:style>
+</w:styles>`;
+		const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p>
+      <w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+      <w:r><w:t>Intro</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:r><w:t>Introductory overview section body.</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+      <w:r><w:t>Results</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:r><w:t>Measured benchmark results section body.</w:t></w:r>
+    </w:p>
+    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>
+  </w:body>
+</w:document>`;
+
+		const multiSectionDocx = zipSync(
+			{
+				"[Content_Types].xml": utf8Encoder.encode(contentTypesXml),
+				"_rels/.rels": utf8Encoder.encode(rootRelsXml),
+				"word/_rels/document.xml.rels": utf8Encoder.encode(docRelsXml),
+				"word/styles.xml": utf8Encoder.encode(stylesXml),
+				"word/document.xml": utf8Encoder.encode(documentXml),
+			},
+			{ level: 1 }
+		);
+
+		clearAllSharedDocumentCaches();
+		let loaderRuns = 0;
+		const observedLeases: Array<{
+			value: unknown;
+			cacheHit: boolean;
+			releaseCalls: number;
+		}> = [];
+
+		type AcquireFn = (
+			this: SharedDocumentCache<unknown>,
+			key: string,
+			filePath: string,
+			loader: () => Promise<unknown>,
+			cacheable?: boolean
+		) => Promise<CachedDocumentLease<unknown>>;
+		const origAcquire = Object.getOwnPropertyDescriptor(SharedDocumentCache.prototype, "acquire")?.value as AcquireFn;
+		vi.spyOn(SharedDocumentCache.prototype, "acquire").mockImplementation(async function (
+			this: SharedDocumentCache<unknown>,
+			key: string,
+			filePath: string,
+			loader: () => Promise<unknown>,
+			cacheable?: boolean
+		): Promise<CachedDocumentLease<unknown>> {
+			const lease = await origAcquire.call(
+				this,
+				key,
+				filePath,
+				() => {
+					loaderRuns += 1;
+					return loader();
+				},
+				cacheable
+			);
+			const rec = { value: lease.value, cacheHit: lease.cacheHit, releaseCalls: 0 };
+			observedLeases.push(rec);
+			const origRelease = lease.release;
+			return {
+				value: lease.value,
+				cacheHit: lease.cacheHit,
+				release: () => {
+					rec.releaseCalls += 1;
+					origRelease();
+				},
+			};
+		});
+
+		const introHost = document.createElement("div");
+		const resultsHost = document.createElement("div");
+		document.body.append(introHost, resultsHost);
+
+		try {
+			const [introSession, resultsSession] = await Promise.all([
+				wordFormatAdapter.renderEmbed({
+					...makeWordContext(introHost, multiSectionDocx, { filePath: "docs/cached.docx", fileName: "cached.docx" }),
+					target: parseEmbedSubpath("#Intro", "word"),
+				}),
+				wordFormatAdapter.renderEmbed({
+					...makeWordContext(resultsHost, multiSectionDocx, { filePath: "docs/cached.docx", fileName: "cached.docx" }),
+					target: parseEmbedSubpath("#Results", "word"),
+				}),
+			]);
+
+			expect(loaderRuns).toBe(1);
+			expect(observedLeases).toHaveLength(2);
+			expect(observedLeases[0]?.value).toBe(observedLeases[1]?.value);
+			expect(observedLeases.some((l) => l.cacheHit)).toBe(true);
+
+			expect(introHost.textContent).toContain("Introductory overview section body.");
+			expect(introHost.textContent).not.toContain("Measured benchmark results section body.");
+			expect(resultsHost.textContent).toContain("Measured benchmark results section body.");
+			expect(resultsHost.textContent).not.toContain("Introductory overview section body.");
+
+			expect(observedLeases[0]?.releaseCalls).toBe(0);
+			expect(observedLeases[1]?.releaseCalls).toBe(0);
+
+			introSession.destroy();
+			introSession.destroy(); // idempotent second call
+			expect(observedLeases[0]?.releaseCalls).toBe(1);
+			expect(observedLeases[1]?.releaseCalls).toBe(0);
+
+			resultsSession.destroy();
+			expect(observedLeases[1]?.releaseCalls).toBe(1);
+
+			// Invalidating the path after both leases are released forces a fresh load on next render
+			invalidateSharedDocumentCachesByPath("docs/cached.docx");
+			const reloadHost = document.createElement("div");
+			document.body.appendChild(reloadHost);
+			try {
+				const reloadedSession = await wordFormatAdapter.renderEmbed({
+					...makeWordContext(reloadHost, multiSectionDocx, { filePath: "docs/cached.docx", fileName: "cached.docx" }),
+					target: parseEmbedSubpath("#Intro", "word"),
+				});
+				expect(loaderRuns).toBe(2);
+				expect(observedLeases[2]?.cacheHit).toBe(false);
+				reloadedSession.destroy();
+				expect(observedLeases[2]?.releaseCalls).toBe(1);
+			} finally {
+				reloadHost.remove();
+			}
+		} finally {
+			introHost.remove();
+			resultsHost.remove();
+		}
 	});
 });

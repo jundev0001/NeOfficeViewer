@@ -13,13 +13,16 @@ import {
 	type WordExtension,
 } from "../../contracts/types";
 import { parseLegacyDoc, renderLegacyDocToDom } from "../../core/legacy-doc";
+import { detectOfficeEncryption } from "../../core/ooxml";
+import { buildDocumentCacheKey, SharedDocumentCache } from "../../utils/document-cache";
 import { clearElement, createSafeMediaUrl, getFileTitle, makeEl } from "../../utils/dom";
 import { transcodeOfficeImage } from "../../utils/ooxml-helpers";
-import { prepareDocxPackage } from "./docx-preprocessor";
+import { prepareDocxPackage, type PreparedDocxPackage } from "./docx-preprocessor";
 import { hydrateWordMarkers } from "./marker-hydrator";
 import { WordRenderSession } from "./word-session";
 
 const WORD_EXTENSIONS: readonly WordExtension[] = ["docx", "docm", "dotx", "dotm", "doc"];
+const wordPackageCache = new SharedDocumentCache<PreparedDocxPackage>({ maxIdleEntries: 3 });
 
 const getHeadingLevel = (el: HTMLElement, fallback: number): number =>
 	Number.parseInt(el.getAttribute("data-heading-level") ?? "", 10) || Number.parseInt(el.tagName.replace(/^H/i, ""), 10) || fallback;
@@ -183,50 +186,69 @@ export class WordFormatAdapter implements FormatRendererAdapter {
 	}
 
 	private async renderModernDocx(context: FormatRenderContext): Promise<FormatRenderSession> {
-		const prepared = await prepareDocxPackage(context.data, context);
-		context.onSanitizationReport?.(prepared.sanitizationReport);
-		const doc = context.containerEl.ownerDocument;
-		clearElement(context.containerEl);
-		const rootEl = makeEl(doc, "div", "ne-word-root ne-word-ooxml-root");
-		const styleHostEl = makeEl(doc, "div", "ne-word-style-host");
-		const stageEl = makeEl(doc, "div", "ne-word-stage");
-		const contentEl = makeEl(doc, "div", "ne-word-content");
-		stageEl.append(styleHostEl, contentEl);
-		rootEl.appendChild(stageEl);
-		context.containerEl.appendChild(rootEl);
-
+		const cacheable =
+			context.password === undefined &&
+			!detectOfficeEncryption(new Uint8Array(context.data)).isEncrypted;
+		const lease = await wordPackageCache.acquire(
+			buildDocumentCacheKey(context.extension, context.filePath, context.data),
+			context.filePath,
+			() => prepareDocxPackage(context.data, context),
+			cacheable
+		);
 		try {
-			await renderAsync(prepared.arrayBuffer, contentEl, styleHostEl, {
-				className: "ne-docx", inWrapper: true, ignoreWidth: false, ignoreHeight: false, ignoreFonts: false, breakPages: true,
-				renderHeaders: true, renderFooters: true, renderFootnotes: true, renderEndnotes: true,
-				useBase64URL: typeof URL === "undefined" || typeof URL.createObjectURL !== "function",
+			const prepared = lease.value;
+			context.onSanitizationReport?.(prepared.sanitizationReport);
+			const doc = context.containerEl.ownerDocument;
+			clearElement(context.containerEl);
+			const rootEl = makeEl(doc, "div", "ne-word-root ne-word-ooxml-root");
+			const styleHostEl = makeEl(doc, "div", "ne-word-style-host");
+			const stageEl = makeEl(doc, "div", "ne-word-stage");
+			const contentEl = makeEl(doc, "div", "ne-word-content");
+			stageEl.append(styleHostEl, contentEl);
+			rootEl.appendChild(stageEl);
+			context.containerEl.appendChild(rootEl);
+
+			const useNativeFontFaceApi =
+				prepared.embeddedFontFaces.length > 0 &&
+				typeof FontFace !== "undefined" &&
+				Boolean(doc.fonts);
+			try {
+				await renderAsync(prepared.arrayBuffer, contentEl, styleHostEl, {
+					className: "ne-docx", inWrapper: true, ignoreWidth: false, ignoreHeight: false, ignoreFonts: useNativeFontFaceApi, breakPages: true,
+					renderHeaders: true, renderFooters: true, renderFootnotes: true, renderEndnotes: true,
+					useBase64URL: typeof URL === "undefined" || typeof URL.createObjectURL !== "function",
+				});
+			} catch (error) {
+				throw new CorruptedDocumentError("Failed to render Word document via docx-preview.", context.extension, error);
+			}
+
+			contentEl.querySelectorAll<HTMLElement>("section.ne-docx, section.docx").forEach((section, i) => {
+				section.classList.add("ne-office-paper", "ne-word-page");
+				section.setAttribute("data-page-number", String(i + 1));
 			});
+			hydrateWordMarkers(contentEl, {
+				mathPlaceholders: prepared.mathPlaceholders, chartPlaceholders: prepared.chartPlaceholders,
+				smartArtPlaceholders: prepared.smartArtPlaceholders, enableMathClickCopy: context.enableMathClickCopy,
+			});
+
+			const blobUrlSet = new Set<string>();
+			const track = (u: string): void => { if (u.startsWith("blob:")) blobUrlSet.add(u); };
+			contentEl.querySelectorAll("img").forEach((img) => track(img.getAttribute("src") ?? ""));
+			contentEl.querySelectorAll("svg image").forEach((el) => { track(el.getAttribute("href") ?? ""); track(el.getAttribute("xlink:href") ?? ""); });
+			styleHostEl.querySelectorAll("style").forEach((el) => { for (const m of (el.textContent ?? "").matchAll(/blob:[^)"'\s]+/g)) track(m[0]); });
+
+			const session = new WordRenderSession({
+				rootEl, stageEl, contentEl, outline: prepared.outline, headings: prepared.headings, markdown: prepared.markdown,
+				sanitizationReport: prepared.sanitizationReport, layoutMode: context.wordLayout, themeMode: context.themeMode,
+				blobUrls: Array.from(blobUrlSet), embeddedFontFaces: prepared.embeddedFontFaces,
+				onRelease: () => lease.release(), onOutlineChange: context.onOutlineChange,
+			});
+			if (context.initialTarget && context.initialTarget.kind !== "none") session.navigateTo(context.initialTarget);
+			return session;
 		} catch (error) {
-			throw new CorruptedDocumentError("Failed to render Word document via docx-preview.", context.extension, error);
+			lease.release();
+			throw error;
 		}
-
-		contentEl.querySelectorAll<HTMLElement>("section.ne-docx, section.docx").forEach((section, i) => {
-			section.classList.add("ne-office-paper", "ne-word-page");
-			section.setAttribute("data-page-number", String(i + 1));
-		});
-		hydrateWordMarkers(contentEl, {
-			mathPlaceholders: prepared.mathPlaceholders, chartPlaceholders: prepared.chartPlaceholders,
-			smartArtPlaceholders: prepared.smartArtPlaceholders, enableMathClickCopy: context.enableMathClickCopy,
-		});
-
-		const blobUrlSet = new Set<string>();
-		const track = (u: string): void => { if (u.startsWith("blob:")) blobUrlSet.add(u); };
-		contentEl.querySelectorAll("img").forEach((img) => track(img.getAttribute("src") ?? ""));
-		contentEl.querySelectorAll("svg image").forEach((el) => { track(el.getAttribute("href") ?? ""); track(el.getAttribute("xlink:href") ?? ""); });
-		styleHostEl.querySelectorAll("style").forEach((el) => { for (const m of (el.textContent ?? "").matchAll(/blob:[^)"'\s]+/g)) track(m[0]); });
-
-		const session = new WordRenderSession({
-			rootEl, stageEl, contentEl, outline: prepared.outline, headings: prepared.headings, markdown: prepared.markdown,
-			sanitizationReport: prepared.sanitizationReport, layoutMode: context.wordLayout, themeMode: context.themeMode,
-			blobUrls: Array.from(blobUrlSet), onOutlineChange: context.onOutlineChange,
-		});
-		if (context.initialTarget && context.initialTarget.kind !== "none") session.navigateTo(context.initialTarget);
-		return session;
 	}
 }
 
