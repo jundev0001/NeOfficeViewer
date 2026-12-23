@@ -8,6 +8,7 @@ import { gzipSync } from "node:zlib";
 const isProduction = process.argv[2] === "production";
 
 const STYLE_SOURCES = [
+	"styles/font-fallbacks.css",
 	"styles/base.css",
 	"styles/word.css",
 	"styles/ppt.css",

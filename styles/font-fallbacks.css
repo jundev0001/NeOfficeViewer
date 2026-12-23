@@ -1,0 +1,795 @@
+/* NeOfficeViewer — Offline Cross-Platform Local Font Alias Layer
+ * Uses local() faces only (no external font fetches or remote assets).
+ * Native requested font is always listed first so installed OS fonts win. */
+
+/* === 1. macOS Korean Localized Names -> Windows/Linux Fallbacks === */
+@font-face {
+	font-family: "Apple SD 산돌고딕 Neo 라이트체";
+	font-weight: 300;
+	font-style: normal;
+	src: local("Apple SD 산돌고딕 Neo 라이트체"), local("AppleSDGothicNeo-Light"), local("Apple SD Gothic Neo Light"), local("Pretendard Light"), local("Pretendard-Light"), local("Malgun Gothic Semilight"), local("Malgun Gothic"), local("맑은 고딕"), local("Noto Sans KR Light"), local("Noto Sans CJK KR Light"), local("Noto Sans KR"), local("Noto Sans CJK KR");
+}
+@font-face {
+	font-family: "Apple SD 산돌고딕 Neo 일반체";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Apple SD 산돌고딕 Neo 일반체"), local("AppleSDGothicNeo-Regular"), local("Apple SD Gothic Neo Regular"), local("Apple SD Gothic Neo"), local("Pretendard"), local("Pretendard Regular"), local("Malgun Gothic"), local("맑은 고딕"), local("Noto Sans KR"), local("Noto Sans CJK KR");
+}
+@font-face {
+	font-family: "Apple SD 산돌고딕 Neo 미디엄체";
+	font-weight: 500;
+	font-style: normal;
+	src: local("Apple SD 산돌고딕 Neo 미디엄체"), local("AppleSDGothicNeo-Medium"), local("Apple SD Gothic Neo Medium"), local("Pretendard Medium"), local("Pretendard-Medium"), local("Malgun Gothic"), local("맑은 고딕"), local("Noto Sans KR Medium"), local("Noto Sans CJK KR Medium"), local("Noto Sans KR"), local("Noto Sans CJK KR");
+}
+@font-face {
+	font-family: "Apple SD 산돌고딕 Neo 세미볼드체";
+	font-weight: 600;
+	font-style: normal;
+	src: local("Apple SD 산돌고딕 Neo 세미볼드체"), local("AppleSDGothicNeo-SemiBold"), local("Apple SD Gothic Neo SemiBold"), local("Pretendard SemiBold"), local("Pretendard-SemiBold"), local("Malgun Gothic Bold"), local("맑은 고딕 Bold"), local("MalgunGothicBold"), local("Noto Sans KR SemiBold"), local("Noto Sans CJK KR Bold"), local("Noto Sans KR Bold");
+}
+@font-face {
+	font-family: "Apple SD 산돌고딕 Neo 볼드체";
+	font-weight: 700;
+	font-style: normal;
+	src: local("Apple SD 산돌고딕 Neo 볼드체"), local("AppleSDGothicNeo-Bold"), local("Apple SD Gothic Neo Bold"), local("Pretendard Bold"), local("Pretendard-Bold"), local("Malgun Gothic Bold"), local("맑은 고딕 Bold"), local("MalgunGothicBold"), local("Noto Sans KR Bold"), local("Noto Sans CJK KR Bold");
+}
+@font-face {
+	font-family: "Apple SD Gothic Neo";
+	font-weight: 300;
+	font-style: normal;
+	src: local("Apple SD Gothic Neo Light"), local("AppleSDGothicNeo-Light"), local("Pretendard Light"), local("Pretendard-Light"), local("Malgun Gothic Semilight"), local("Malgun Gothic"), local("맑은 고딕"), local("Noto Sans KR Light"), local("Noto Sans CJK KR Light");
+}
+@font-face {
+	font-family: "Apple SD Gothic Neo";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Apple SD Gothic Neo"), local("Apple SD Gothic Neo Regular"), local("AppleSDGothicNeo-Regular"), local("Pretendard"), local("Pretendard Regular"), local("Malgun Gothic"), local("맑은 고딕"), local("Noto Sans KR"), local("Noto Sans CJK KR");
+}
+@font-face {
+	font-family: "Apple SD Gothic Neo";
+	font-weight: 500;
+	font-style: normal;
+	src: local("Apple SD Gothic Neo Medium"), local("AppleSDGothicNeo-Medium"), local("Pretendard Medium"), local("Pretendard-Medium"), local("Malgun Gothic"), local("맑은 고딕"), local("Noto Sans KR Medium"), local("Noto Sans CJK KR Medium");
+}
+@font-face {
+	font-family: "Apple SD Gothic Neo";
+	font-weight: 600;
+	font-style: normal;
+	src: local("Apple SD Gothic Neo SemiBold"), local("AppleSDGothicNeo-SemiBold"), local("Pretendard SemiBold"), local("Pretendard-SemiBold"), local("Malgun Gothic Bold"), local("맑은 고딕 Bold"), local("MalgunGothicBold"), local("Noto Sans KR SemiBold"), local("Noto Sans CJK KR Bold");
+}
+@font-face {
+	font-family: "Apple SD Gothic Neo";
+	font-weight: 700;
+	font-style: normal;
+	src: local("Apple SD Gothic Neo Bold"), local("AppleSDGothicNeo-Bold"), local("Pretendard Bold"), local("Pretendard-Bold"), local("Malgun Gothic Bold"), local("맑은 고딕 Bold"), local("MalgunGothicBold"), local("Noto Sans KR Bold"), local("Noto Sans CJK KR Bold");
+}
+@font-face {
+	font-family: "AppleMyungjo";
+	font-weight: 400;
+	font-style: normal;
+	src: local("AppleMyungjo"), local("AppleMyungjo Regular"), local("Batang"), local("바탕"), local("Noto Serif KR"), local("Noto Serif CJK KR");
+}
+
+/* === 2. Windows & Cross-Platform Korean Fonts -> macOS/Linux Fallbacks === */
+@font-face {
+	font-family: "맑은 고딕";
+	font-weight: 400;
+	font-style: normal;
+	src: local("맑은 고딕"), local("Malgun Gothic"), local("Apple SD Gothic Neo"), local("AppleSDGothicNeo-Regular"), local("Pretendard"), local("Noto Sans KR"), local("Noto Sans CJK KR");
+}
+@font-face {
+	font-family: "맑은 고딕";
+	font-weight: 700;
+	font-style: normal;
+	src: local("맑은 고딕 Bold"), local("Malgun Gothic Bold"), local("MalgunGothicBold"), local("Apple SD Gothic Neo Bold"), local("AppleSDGothicNeo-Bold"), local("Pretendard Bold"), local("Noto Sans KR Bold"), local("Noto Sans CJK KR Bold");
+}
+@font-face {
+	font-family: "Malgun Gothic";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Malgun Gothic"), local("맑은 고딕"), local("Apple SD Gothic Neo"), local("AppleSDGothicNeo-Regular"), local("Pretendard"), local("Noto Sans KR"), local("Noto Sans CJK KR");
+}
+@font-face {
+	font-family: "Malgun Gothic";
+	font-weight: 700;
+	font-style: normal;
+	src: local("Malgun Gothic Bold"), local("맑은 고딕 Bold"), local("MalgunGothicBold"), local("Apple SD Gothic Neo Bold"), local("AppleSDGothicNeo-Bold"), local("Pretendard Bold"), local("Noto Sans KR Bold"), local("Noto Sans CJK KR Bold");
+}
+@font-face {
+	font-family: "굴림";
+	font-weight: 400;
+	font-style: normal;
+	src: local("굴림"), local("Gulim"), local("Apple SD Gothic Neo"), local("AppleSDGothicNeo-Regular"), local("Pretendard"), local("Noto Sans KR"), local("Noto Sans CJK KR");
+}
+@font-face {
+	font-family: "Gulim";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Gulim"), local("굴림"), local("Apple SD Gothic Neo"), local("AppleSDGothicNeo-Regular"), local("Pretendard"), local("Noto Sans KR"), local("Noto Sans CJK KR");
+}
+@font-face {
+	font-family: "굴림체";
+	font-weight: 400;
+	font-style: normal;
+	src: local("굴림체"), local("GulimChe"), local("Apple SD Gothic Neo"), local("AppleSDGothicNeo-Regular"), local("Pretendard"), local("Noto Sans KR"), local("Noto Sans CJK KR");
+}
+@font-face {
+	font-family: "돋움";
+	font-weight: 400;
+	font-style: normal;
+	src: local("돋움"), local("Dotum"), local("Apple SD Gothic Neo"), local("AppleSDGothicNeo-Regular"), local("Pretendard"), local("Noto Sans KR"), local("Noto Sans CJK KR");
+}
+@font-face {
+	font-family: "Dotum";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Dotum"), local("돋움"), local("Apple SD Gothic Neo"), local("AppleSDGothicNeo-Regular"), local("Pretendard"), local("Noto Sans KR"), local("Noto Sans CJK KR");
+}
+@font-face {
+	font-family: "돋움체";
+	font-weight: 400;
+	font-style: normal;
+	src: local("돋움체"), local("DotumChe"), local("Apple SD Gothic Neo"), local("AppleSDGothicNeo-Regular"), local("Pretendard"), local("Noto Sans KR"), local("Noto Sans CJK KR");
+}
+@font-face {
+	font-family: "HY견고딕";
+	font-weight: 700;
+	font-style: normal;
+	src: local("HY견고딕"), local("HYGothic-Extra"), local("Apple SD Gothic Neo ExtraBold"), local("AppleSDGothicNeo-ExtraBold"), local("Apple SD Gothic Neo Bold"), local("Pretendard ExtraBold"), local("Pretendard Bold"), local("Malgun Gothic Bold"), local("Noto Sans KR Bold"), local("Noto Sans CJK KR Bold");
+}
+@font-face {
+	font-family: "바탕";
+	font-weight: 400;
+	font-style: normal;
+	src: local("바탕"), local("Batang"), local("AppleMyungjo"), local("NanumMyeongjo"), local("나눔명조"), local("Noto Serif KR"), local("Noto Serif CJK KR");
+}
+@font-face {
+	font-family: "Batang";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Batang"), local("바탕"), local("AppleMyungjo"), local("NanumMyeongjo"), local("나눔명조"), local("Noto Serif KR"), local("Noto Serif CJK KR");
+}
+@font-face {
+	font-family: "바탕체";
+	font-weight: 400;
+	font-style: normal;
+	src: local("바탕체"), local("BatangChe"), local("Batang"), local("바탕"), local("AppleMyungjo"), local("NanumMyeongjo"), local("Noto Serif KR"), local("Noto Serif CJK KR");
+}
+@font-face {
+	font-family: "궁서";
+	font-weight: 400;
+	font-style: normal;
+	src: local("궁서"), local("Gungsuh"), local("AppleMyungjo"), local("NanumMyeongjo"), local("나눔명조"), local("Noto Serif KR"), local("Noto Serif CJK KR");
+}
+@font-face {
+	font-family: "Gungsuh";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Gungsuh"), local("궁서"), local("AppleMyungjo"), local("NanumMyeongjo"), local("나눔명조"), local("Noto Serif KR"), local("Noto Serif CJK KR");
+}
+@font-face {
+	font-family: "휴먼명조";
+	font-weight: 400;
+	font-style: normal;
+	src: local("휴먼명조"), local("HumanMyeongjo"), local("Batang"), local("바탕"), local("AppleMyungjo"), local("NanumMyeongjo"), local("Noto Serif KR"), local("Noto Serif CJK KR");
+}
+@font-face {
+	font-family: "Pretendard";
+	font-weight: 300;
+	font-style: normal;
+	src: local("Pretendard Light"), local("Pretendard-Light"), local("Apple SD Gothic Neo Light"), local("AppleSDGothicNeo-Light"), local("Malgun Gothic Semilight"), local("Malgun Gothic"), local("Noto Sans KR Light"), local("Noto Sans CJK KR Light");
+}
+@font-face {
+	font-family: "Pretendard";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Pretendard"), local("Pretendard Regular"), local("Pretendard-Regular"), local("Apple SD Gothic Neo"), local("AppleSDGothicNeo-Regular"), local("Malgun Gothic"), local("맑은 고딕"), local("Noto Sans KR"), local("Noto Sans CJK KR");
+}
+@font-face {
+	font-family: "Pretendard";
+	font-weight: 500;
+	font-style: normal;
+	src: local("Pretendard Medium"), local("Pretendard-Medium"), local("Apple SD Gothic Neo Medium"), local("AppleSDGothicNeo-Medium"), local("Malgun Gothic"), local("맑은 고딕"), local("Noto Sans KR Medium"), local("Noto Sans CJK KR Medium");
+}
+@font-face {
+	font-family: "Pretendard";
+	font-weight: 600;
+	font-style: normal;
+	src: local("Pretendard SemiBold"), local("Pretendard-SemiBold"), local("Apple SD Gothic Neo SemiBold"), local("AppleSDGothicNeo-SemiBold"), local("Malgun Gothic Bold"), local("맑은 고딕 Bold"), local("Noto Sans KR SemiBold"), local("Noto Sans CJK KR Bold");
+}
+@font-face {
+	font-family: "Pretendard";
+	font-weight: 700;
+	font-style: normal;
+	src: local("Pretendard Bold"), local("Pretendard-Bold"), local("Apple SD Gothic Neo Bold"), local("AppleSDGothicNeo-Bold"), local("Malgun Gothic Bold"), local("맑은 고딕 Bold"), local("Noto Sans KR Bold"), local("Noto Sans CJK KR Bold");
+}
+@font-face {
+	font-family: "Pretendard";
+	font-weight: 900;
+	font-style: normal;
+	src: local("Pretendard Black"), local("Pretendard-Black"), local("Apple SD Gothic Neo Heavy"), local("AppleSDGothicNeo-Heavy"), local("Apple SD Gothic Neo Bold"), local("Malgun Gothic Bold"), local("Noto Sans KR Black"), local("Noto Sans CJK KR Black"), local("Noto Sans KR Bold");
+}
+@font-face {
+	font-family: "Pretendard Black";
+	font-weight: 900;
+	font-style: normal;
+	src: local("Pretendard Black"), local("Pretendard-Black"), local("Apple SD Gothic Neo Heavy"), local("AppleSDGothicNeo-Heavy"), local("Apple SD Gothic Neo Bold"), local("Malgun Gothic Bold"), local("Noto Sans KR Black"), local("Noto Sans CJK KR Black"), local("Noto Sans KR Bold");
+}
+@font-face {
+	font-family: "Pretendard Bold";
+	font-weight: 700;
+	font-style: normal;
+	src: local("Pretendard Bold"), local("Pretendard-Bold"), local("Apple SD Gothic Neo Bold"), local("AppleSDGothicNeo-Bold"), local("Malgun Gothic Bold"), local("맑은 고딕 Bold"), local("Noto Sans KR Bold"), local("Noto Sans CJK KR Bold");
+}
+@font-face {
+	font-family: "Pretendard SemiBold";
+	font-weight: 600;
+	font-style: normal;
+	src: local("Pretendard SemiBold"), local("Pretendard-SemiBold"), local("Apple SD Gothic Neo SemiBold"), local("AppleSDGothicNeo-SemiBold"), local("Malgun Gothic Bold"), local("맑은 고딕 Bold"), local("Noto Sans KR SemiBold"), local("Noto Sans CJK KR Bold");
+}
+@font-face {
+	font-family: "D2Coding";
+	font-weight: 400;
+	font-style: normal;
+	src: local("D2Coding"), local("D2Coding Regular"), local("Consolas"), local("Menlo"), local("Monaco"), local("DejaVu Sans Mono"), local("Liberation Mono");
+}
+@font-face {
+	font-family: "D2Coding";
+	font-weight: 700;
+	font-style: normal;
+	src: local("D2Coding Bold"), local("D2CodingBold"), local("Consolas Bold"), local("Menlo Bold"), local("DejaVu Sans Mono Bold"), local("Liberation Mono Bold");
+}
+@font-face {
+	font-family: "나눔고딕";
+	font-weight: 400;
+	font-style: normal;
+	src: local("나눔고딕"), local("NanumGothic"), local("Nanum Gothic"), local("Apple SD Gothic Neo"), local("Pretendard"), local("Malgun Gothic"), local("맑은 고딕"), local("Noto Sans KR"), local("Noto Sans CJK KR");
+}
+@font-face {
+	font-family: "나눔고딕";
+	font-weight: 700;
+	font-style: normal;
+	src: local("나눔고딕 Bold"), local("NanumGothic Bold"), local("NanumGothicBold"), local("Apple SD Gothic Neo Bold"), local("Pretendard Bold"), local("Malgun Gothic Bold"), local("맑은 고딕 Bold"), local("Noto Sans KR Bold"), local("Noto Sans CJK KR Bold");
+}
+@font-face {
+	font-family: "NanumGothic";
+	font-weight: 400;
+	font-style: normal;
+	src: local("NanumGothic"), local("나눔고딕"), local("Nanum Gothic"), local("Apple SD Gothic Neo"), local("Pretendard"), local("Malgun Gothic"), local("맑은 고딕"), local("Noto Sans KR"), local("Noto Sans CJK KR");
+}
+@font-face {
+	font-family: "NanumGothic";
+	font-weight: 700;
+	font-style: normal;
+	src: local("NanumGothic Bold"), local("NanumGothicBold"), local("나눔고딕 Bold"), local("Apple SD Gothic Neo Bold"), local("Pretendard Bold"), local("Malgun Gothic Bold"), local("맑은 고딕 Bold"), local("Noto Sans KR Bold"), local("Noto Sans CJK KR Bold");
+}
+@font-face {
+	font-family: "나눔명조";
+	font-weight: 400;
+	font-style: normal;
+	src: local("나눔명조"), local("NanumMyeongjo"), local("Nanum Myeongjo"), local("AppleMyungjo"), local("Batang"), local("바탕"), local("Noto Serif KR"), local("Noto Serif CJK KR");
+}
+@font-face {
+	font-family: "나눔명조";
+	font-weight: 700;
+	font-style: normal;
+	src: local("나눔명조 Bold"), local("NanumMyeongjo Bold"), local("NanumMyeongjoBold"), local("Noto Serif KR Bold"), local("Noto Serif CJK KR Bold"), local("AppleMyungjo"), local("Batang"), local("바탕");
+}
+@font-face {
+	font-family: "NanumMyeongjo";
+	font-weight: 400;
+	font-style: normal;
+	src: local("NanumMyeongjo"), local("나눔명조"), local("Nanum Myeongjo"), local("AppleMyungjo"), local("Batang"), local("바탕"), local("Noto Serif KR"), local("Noto Serif CJK KR");
+}
+@font-face {
+	font-family: "NanumMyeongjo";
+	font-weight: 700;
+	font-style: normal;
+	src: local("NanumMyeongjo Bold"), local("NanumMyeongjoBold"), local("나눔명조 Bold"), local("Noto Serif KR Bold"), local("Noto Serif CJK KR Bold"), local("AppleMyungjo"), local("Batang"), local("바탕");
+}
+
+/* === 3. Apple & PDF PostScript Latin Fonts -> Windows/Linux Fallbacks === */
+@font-face {
+	font-family: "Helvetica";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Helvetica"), local("Helvetica Regular"), local("Helvetica Neue"), local("Arial"), local("Liberation Sans"), local("Nimbus Sans");
+}
+@font-face {
+	font-family: "Helvetica";
+	font-weight: 700;
+	font-style: normal;
+	src: local("Helvetica Bold"), local("Helvetica-Bold"), local("Helvetica Neue Bold"), local("Arial Bold"), local("Liberation Sans Bold"), local("Nimbus Sans Bold");
+}
+@font-face {
+	font-family: "Helvetica";
+	font-weight: 400;
+	font-style: italic;
+	src: local("Helvetica Oblique"), local("Helvetica-Oblique"), local("Helvetica Neue Italic"), local("Arial Italic"), local("Liberation Sans Italic"), local("Nimbus Sans Italic");
+}
+@font-face {
+	font-family: "Helvetica";
+	font-weight: 700;
+	font-style: italic;
+	src: local("Helvetica Bold Oblique"), local("Helvetica-BoldOblique"), local("Helvetica Neue Bold Italic"), local("Arial Bold Italic"), local("Liberation Sans Bold Italic"), local("Nimbus Sans Bold Italic");
+}
+@font-face {
+	font-family: "Helvetica Bold";
+	font-weight: 700;
+	font-style: normal;
+	src: local("Helvetica Bold"), local("Helvetica-Bold"), local("Helvetica Neue Bold"), local("Arial Bold"), local("Liberation Sans Bold"), local("Nimbus Sans Bold");
+}
+@font-face {
+	font-family: "Helvetica Light";
+	font-weight: 300;
+	font-style: normal;
+	src: local("Helvetica Light"), local("Helvetica-Light"), local("Helvetica Neue Light"), local("Segoe UI Light"), local("Arial"), local("Liberation Sans");
+}
+@font-face {
+	font-family: "Helvetica Light Oblique";
+	font-weight: 300;
+	font-style: italic;
+	src: local("Helvetica Light Oblique"), local("Helvetica-LightOblique"), local("Helvetica Neue Light Italic"), local("Segoe UI Light Italic"), local("Arial Italic"), local("Liberation Sans Italic");
+}
+@font-face {
+	font-family: "Helvetica Neue";
+	font-weight: 300;
+	font-style: normal;
+	src: local("Helvetica Neue Light"), local("HelveticaNeue-Light"), local("Segoe UI Light"), local("Arial"), local("Liberation Sans");
+}
+@font-face {
+	font-family: "Helvetica Neue";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Helvetica Neue"), local("HelveticaNeue"), local("Segoe UI"), local("Arial"), local("Liberation Sans");
+}
+@font-face {
+	font-family: "Helvetica Neue";
+	font-weight: 500;
+	font-style: normal;
+	src: local("Helvetica Neue Medium"), local("HelveticaNeue-Medium"), local("Segoe UI Semibold"), local("Arial"), local("Liberation Sans");
+}
+@font-face {
+	font-family: "Helvetica Neue";
+	font-weight: 700;
+	font-style: normal;
+	src: local("Helvetica Neue Bold"), local("HelveticaNeue-Bold"), local("Segoe UI Bold"), local("Arial Bold"), local("Liberation Sans Bold");
+}
+@font-face {
+	font-family: "Helvetica Neue";
+	font-weight: 400;
+	font-style: italic;
+	src: local("Helvetica Neue Italic"), local("HelveticaNeue-Italic"), local("Segoe UI Italic"), local("Arial Italic"), local("Liberation Sans Italic");
+}
+@font-face {
+	font-family: "Helvetica Neue";
+	font-weight: 700;
+	font-style: italic;
+	src: local("Helvetica Neue Bold Italic"), local("HelveticaNeue-BoldItalic"), local("Segoe UI Bold Italic"), local("Arial Bold Italic"), local("Liberation Sans Bold Italic");
+}
+@font-face {
+	font-family: "Times";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Times"), local("Times Regular"), local("Times-Roman"), local("Times New Roman"), local("Liberation Serif"), local("Nimbus Roman");
+}
+@font-face {
+	font-family: "Times";
+	font-weight: 700;
+	font-style: normal;
+	src: local("Times Bold"), local("Times-Bold"), local("Times New Roman Bold"), local("Liberation Serif Bold"), local("Nimbus Roman Bold");
+}
+@font-face {
+	font-family: "Times";
+	font-weight: 400;
+	font-style: italic;
+	src: local("Times Italic"), local("Times-Italic"), local("Times New Roman Italic"), local("Liberation Serif Italic"), local("Nimbus Roman Italic");
+}
+@font-face {
+	font-family: "Times";
+	font-weight: 700;
+	font-style: italic;
+	src: local("Times Bold Italic"), local("Times-BoldItalic"), local("Times New Roman Bold Italic"), local("Liberation Serif Bold Italic"), local("Nimbus Roman Bold Italic");
+}
+@font-face {
+	font-family: "Courier";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Courier"), local("Courier Regular"), local("Courier New"), local("Liberation Mono"), local("Nimbus Mono PS");
+}
+@font-face {
+	font-family: "Courier";
+	font-weight: 700;
+	font-style: normal;
+	src: local("Courier Bold"), local("Courier-Bold"), local("Courier New Bold"), local("Liberation Mono Bold"), local("Nimbus Mono PS Bold");
+}
+@font-face {
+	font-family: "Courier";
+	font-weight: 400;
+	font-style: italic;
+	src: local("Courier Oblique"), local("Courier-Oblique"), local("Courier New Italic"), local("Liberation Mono Italic");
+}
+@font-face {
+	font-family: "Courier";
+	font-weight: 700;
+	font-style: italic;
+	src: local("Courier Bold Oblique"), local("Courier-BoldOblique"), local("Courier New Bold Italic"), local("Liberation Mono Bold Italic");
+}
+@font-face {
+	font-family: "Gill Sans";
+	font-weight: 300;
+	font-style: normal;
+	src: local("Gill Sans Light"), local("GillSans-Light"), local("Gill Sans MT"), local("Segoe UI Light"), local("Calibri Light"), local("Liberation Sans");
+}
+@font-face {
+	font-family: "Gill Sans";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Gill Sans"), local("GillSans"), local("Gill Sans MT"), local("Calibri"), local("Segoe UI"), local("Liberation Sans");
+}
+@font-face {
+	font-family: "Gill Sans";
+	font-weight: 700;
+	font-style: normal;
+	src: local("Gill Sans Bold"), local("GillSans-Bold"), local("Gill Sans MT Bold"), local("Calibri Bold"), local("Segoe UI Bold"), local("Liberation Sans Bold");
+}
+@font-face {
+	font-family: "Gill Sans";
+	font-weight: 400;
+	font-style: italic;
+	src: local("Gill Sans Italic"), local("GillSans-Italic"), local("Gill Sans MT Italic"), local("Calibri Italic"), local("Segoe UI Italic"), local("Liberation Sans Italic");
+}
+@font-face {
+	font-family: "Gill Sans Light";
+	font-weight: 300;
+	font-style: normal;
+	src: local("Gill Sans Light"), local("GillSans-Light"), local("Gill Sans MT"), local("Segoe UI Light"), local("Calibri Light"), local("Liberation Sans");
+}
+@font-face {
+	font-family: "ArialMT";
+	font-weight: 400;
+	font-style: normal;
+	src: local("ArialMT"), local("Arial"), local("Helvetica Neue"), local("Helvetica"), local("Liberation Sans"), local("Nimbus Sans");
+}
+@font-face {
+	font-family: "Arial-BoldMT";
+	font-weight: 700;
+	font-style: normal;
+	src: local("Arial-BoldMT"), local("Arial Bold"), local("Helvetica Neue Bold"), local("Helvetica Bold"), local("Liberation Sans Bold"), local("Nimbus Sans Bold");
+}
+@font-face {
+	font-family: "Arial-ItalicMT";
+	font-weight: 400;
+	font-style: italic;
+	src: local("Arial-ItalicMT"), local("Arial Italic"), local("Helvetica Neue Italic"), local("Helvetica Oblique"), local("Liberation Sans Italic");
+}
+@font-face {
+	font-family: "TimesNewRomanPSMT";
+	font-weight: 400;
+	font-style: normal;
+	src: local("TimesNewRomanPSMT"), local("Times New Roman"), local("Times"), local("Liberation Serif"), local("Georgia");
+}
+
+/* === 4. Microsoft Office Latin & Math Fonts -> macOS/Linux Fallbacks === */
+@font-face {
+	font-family: "Calibri";
+	font-weight: 300;
+	font-style: normal;
+	src: local("Calibri Light"), local("Carlito"), local("Helvetica Neue Light"), local("Arial"), local("Liberation Sans");
+}
+@font-face {
+	font-family: "Calibri";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Calibri"), local("Carlito"), local("Helvetica Neue"), local("Arial"), local("Liberation Sans");
+}
+@font-face {
+	font-family: "Calibri";
+	font-weight: 700;
+	font-style: normal;
+	src: local("Calibri Bold"), local("Carlito Bold"), local("Helvetica Neue Bold"), local("Arial Bold"), local("Liberation Sans Bold");
+}
+@font-face {
+	font-family: "Calibri";
+	font-weight: 400;
+	font-style: italic;
+	src: local("Calibri Italic"), local("Carlito Italic"), local("Helvetica Neue Italic"), local("Arial Italic"), local("Liberation Sans Italic");
+}
+@font-face {
+	font-family: "Calibri";
+	font-weight: 700;
+	font-style: italic;
+	src: local("Calibri Bold Italic"), local("Carlito Bold Italic"), local("Helvetica Neue Bold Italic"), local("Arial Bold Italic"), local("Liberation Sans Bold Italic");
+}
+@font-face {
+	font-family: "Cambria";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Cambria"), local("Caladea"), local("Georgia"), local("Times New Roman"), local("Liberation Serif");
+}
+@font-face {
+	font-family: "Cambria";
+	font-weight: 700;
+	font-style: normal;
+	src: local("Cambria Bold"), local("Caladea Bold"), local("Georgia Bold"), local("Times New Roman Bold"), local("Liberation Serif Bold");
+}
+@font-face {
+	font-family: "Cambria";
+	font-weight: 400;
+	font-style: italic;
+	src: local("Cambria Italic"), local("Caladea Italic"), local("Georgia Italic"), local("Times New Roman Italic"), local("Liberation Serif Italic");
+}
+@font-face {
+	font-family: "Cambria";
+	font-weight: 700;
+	font-style: italic;
+	src: local("Cambria Bold Italic"), local("Caladea Bold Italic"), local("Georgia Bold Italic"), local("Times New Roman Bold Italic"), local("Liberation Serif Bold Italic");
+}
+@font-face {
+	font-family: "Cambria Math";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Cambria Math"), local("CambriaMath"), local("STIX Two Math"), local("Latin Modern Math"), local("Apple Symbols"), local("Times New Roman"), local("DejaVu Serif");
+}
+@font-face {
+	font-family: "Consolas";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Consolas"), local("Menlo"), local("Monaco"), local("DejaVu Sans Mono"), local("Liberation Mono");
+}
+@font-face {
+	font-family: "Consolas";
+	font-weight: 700;
+	font-style: normal;
+	src: local("Consolas Bold"), local("Menlo Bold"), local("DejaVu Sans Mono Bold"), local("Liberation Mono Bold");
+}
+@font-face {
+	font-family: "Consolas";
+	font-weight: 400;
+	font-style: italic;
+	src: local("Consolas Italic"), local("Menlo Italic"), local("DejaVu Sans Mono Oblique"), local("Liberation Mono Italic");
+}
+@font-face {
+	font-family: "Consolas";
+	font-weight: 700;
+	font-style: italic;
+	src: local("Consolas Bold Italic"), local("Menlo Bold Italic"), local("DejaVu Sans Mono Bold Oblique"), local("Liberation Mono Bold Italic");
+}
+@font-face {
+	font-family: "Candara";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Candara"), local("Optima"), local("Gill Sans"), local("Carlito"), local("Helvetica Neue"), local("Liberation Sans");
+}
+@font-face {
+	font-family: "Candara";
+	font-weight: 700;
+	font-style: normal;
+	src: local("Candara Bold"), local("Optima Bold"), local("Gill Sans Bold"), local("Carlito Bold"), local("Helvetica Neue Bold"), local("Liberation Sans Bold");
+}
+@font-face {
+	font-family: "Candara";
+	font-weight: 400;
+	font-style: italic;
+	src: local("Candara Italic"), local("Optima Italic"), local("Gill Sans Italic"), local("Carlito Italic"), local("Helvetica Neue Italic"), local("Liberation Sans Italic");
+}
+@font-face {
+	font-family: "Candara";
+	font-weight: 700;
+	font-style: italic;
+	src: local("Candara Bold Italic"), local("Optima Bold Italic"), local("Gill Sans Bold Italic"), local("Carlito Bold Italic"), local("Helvetica Neue Bold Italic"), local("Liberation Sans Bold Italic");
+}
+@font-face {
+	font-family: "Segoe UI";
+	font-weight: 300;
+	font-style: normal;
+	src: local("Segoe UI Light"), local("Helvetica Neue Light"), local("Noto Sans Light"), local("Liberation Sans");
+}
+@font-face {
+	font-family: "Segoe UI";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Segoe UI"), local("Helvetica Neue"), local("Noto Sans"), local("Liberation Sans");
+}
+@font-face {
+	font-family: "Segoe UI";
+	font-weight: 600;
+	font-style: normal;
+	src: local("Segoe UI Semibold"), local("Helvetica Neue Medium"), local("Noto Sans SemiBold"), local("Liberation Sans Bold");
+}
+@font-face {
+	font-family: "Segoe UI";
+	font-weight: 700;
+	font-style: normal;
+	src: local("Segoe UI Bold"), local("Helvetica Neue Bold"), local("Noto Sans Bold"), local("Liberation Sans Bold");
+}
+@font-face {
+	font-family: "Segoe UI";
+	font-weight: 400;
+	font-style: italic;
+	src: local("Segoe UI Italic"), local("Helvetica Neue Italic"), local("Noto Sans Italic"), local("Liberation Sans Italic");
+}
+@font-face {
+	font-family: "Trebuchet MS";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Trebuchet MS"), local("TrebuchetMS"), local("Gill Sans"), local("Helvetica Neue"), local("DejaVu Sans"), local("Liberation Sans");
+}
+@font-face {
+	font-family: "Trebuchet MS";
+	font-weight: 700;
+	font-style: normal;
+	src: local("Trebuchet MS Bold"), local("TrebuchetMS-Bold"), local("Gill Sans Bold"), local("Helvetica Neue Bold"), local("DejaVu Sans Bold"), local("Liberation Sans Bold");
+}
+@font-face {
+	font-family: "Trebuchet MS";
+	font-weight: 400;
+	font-style: italic;
+	src: local("Trebuchet MS Italic"), local("TrebuchetMS-Italic"), local("Gill Sans Italic"), local("Helvetica Neue Italic"), local("DejaVu Sans Oblique"), local("Liberation Sans Italic");
+}
+@font-face {
+	font-family: "Trebuchet MS";
+	font-weight: 700;
+	font-style: italic;
+	src: local("Trebuchet MS Bold Italic"), local("TrebuchetMS-BoldItalic"), local("Gill Sans Bold Italic"), local("Helvetica Neue Bold Italic"), local("DejaVu Sans Bold Oblique"), local("Liberation Sans Bold Italic");
+}
+@font-face {
+	font-family: "Tahoma";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Tahoma"), local("Geneva"), local("Helvetica Neue"), local("DejaVu Sans"), local("Liberation Sans");
+}
+@font-face {
+	font-family: "Tahoma";
+	font-weight: 700;
+	font-style: normal;
+	src: local("Tahoma Bold"), local("Helvetica Neue Bold"), local("DejaVu Sans Bold"), local("Liberation Sans Bold");
+}
+@font-face {
+	font-family: "Times New Roman";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Times New Roman"), local("TimesNewRomanPSMT"), local("Times"), local("Liberation Serif"), local("Nimbus Roman");
+}
+@font-face {
+	font-family: "Times New Roman";
+	font-weight: 700;
+	font-style: normal;
+	src: local("Times New Roman Bold"), local("TimesNewRomanPS-BoldMT"), local("Times Bold"), local("Liberation Serif Bold"), local("Nimbus Roman Bold");
+}
+@font-face {
+	font-family: "Times New Roman";
+	font-weight: 400;
+	font-style: italic;
+	src: local("Times New Roman Italic"), local("TimesNewRomanPS-ItalicMT"), local("Times Italic"), local("Liberation Serif Italic"), local("Nimbus Roman Italic");
+}
+@font-face {
+	font-family: "Times New Roman";
+	font-weight: 700;
+	font-style: italic;
+	src: local("Times New Roman Bold Italic"), local("TimesNewRomanPS-BoldItalicMT"), local("Times Bold Italic"), local("Liberation Serif Bold Italic"), local("Nimbus Roman Bold Italic");
+}
+@font-face {
+	font-family: "Arial";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Arial"), local("ArialMT"), local("Helvetica Neue"), local("Helvetica"), local("Liberation Sans"), local("Nimbus Sans");
+}
+@font-face {
+	font-family: "Arial";
+	font-weight: 700;
+	font-style: normal;
+	src: local("Arial Bold"), local("Arial-BoldMT"), local("Helvetica Neue Bold"), local("Helvetica Bold"), local("Liberation Sans Bold"), local("Nimbus Sans Bold");
+}
+@font-face {
+	font-family: "Arial";
+	font-weight: 400;
+	font-style: italic;
+	src: local("Arial Italic"), local("Arial-ItalicMT"), local("Helvetica Neue Italic"), local("Helvetica Oblique"), local("Liberation Sans Italic"), local("Nimbus Sans Italic");
+}
+@font-face {
+	font-family: "Arial";
+	font-weight: 700;
+	font-style: italic;
+	src: local("Arial Bold Italic"), local("Arial-BoldItalicMT"), local("Helvetica Neue Bold Italic"), local("Helvetica Bold Oblique"), local("Liberation Sans Bold Italic"), local("Nimbus Sans Bold Italic");
+}
+
+/* === 5. Japanese & Chinese CJK Office Fonts === */
+@font-face {
+	font-family: "ＭＳ Ｐゴシック";
+	font-weight: 400;
+	font-style: normal;
+	src: local("ＭＳ Ｐゴシック"), local("MS PGothic"), local("Hiragino Kaku Gothic ProN"), local("Yu Gothic"), local("Meiryo"), local("Noto Sans CJK JP"), local("Noto Sans JP");
+}
+@font-face {
+	font-family: "MS PGothic";
+	font-weight: 400;
+	font-style: normal;
+	src: local("MS PGothic"), local("ＭＳ Ｐゴシック"), local("Hiragino Kaku Gothic ProN"), local("Yu Gothic"), local("Meiryo"), local("Noto Sans CJK JP"), local("Noto Sans JP");
+}
+@font-face {
+	font-family: "Yu Gothic";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Yu Gothic"), local("Yu Gothic Regular"), local("YuGothic"), local("Hiragino Kaku Gothic ProN"), local("Meiryo"), local("Noto Sans CJK JP"), local("Noto Sans JP");
+}
+@font-face {
+	font-family: "Yu Gothic";
+	font-weight: 700;
+	font-style: normal;
+	src: local("Yu Gothic Bold"), local("YuGothic Bold"), local("Hiragino Kaku Gothic ProN W6"), local("Meiryo Bold"), local("Noto Sans CJK JP Bold"), local("Noto Sans JP Bold");
+}
+@font-face {
+	font-family: "Meiryo";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Meiryo"), local("Hiragino Kaku Gothic ProN"), local("Yu Gothic"), local("Noto Sans CJK JP"), local("Noto Sans JP");
+}
+@font-face {
+	font-family: "Meiryo";
+	font-weight: 700;
+	font-style: normal;
+	src: local("Meiryo Bold"), local("Hiragino Kaku Gothic ProN W6"), local("Yu Gothic Bold"), local("Noto Sans CJK JP Bold"), local("Noto Sans JP Bold");
+}
+@font-face {
+	font-family: "Hiragino Kaku Gothic ProN";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Hiragino Kaku Gothic ProN"), local("Hiragino Kaku Gothic ProN W3"), local("Yu Gothic"), local("Meiryo"), local("MS PGothic"), local("Noto Sans CJK JP"), local("Noto Sans JP");
+}
+@font-face {
+	font-family: "Hiragino Kaku Gothic ProN";
+	font-weight: 700;
+	font-style: normal;
+	src: local("Hiragino Kaku Gothic ProN W6"), local("Hiragino Kaku Gothic ProN Bold"), local("Yu Gothic Bold"), local("Meiryo Bold"), local("Noto Sans CJK JP Bold"), local("Noto Sans JP Bold");
+}
+@font-face {
+	font-family: "新細明體";
+	font-weight: 400;
+	font-style: normal;
+	src: local("新細明體"), local("PMingLiU"), local("Songti TC"), local("PingFang TC"), local("Noto Serif CJK TC"), local("Noto Serif TC");
+}
+@font-face {
+	font-family: "PMingLiU";
+	font-weight: 400;
+	font-style: normal;
+	src: local("PMingLiU"), local("新細明體"), local("Songti TC"), local("PingFang TC"), local("Noto Serif CJK TC"), local("Noto Serif TC");
+}
+@font-face {
+	font-family: "SimSun";
+	font-weight: 400;
+	font-style: normal;
+	src: local("SimSun"), local("宋体"), local("Songti SC"), local("STSong"), local("Noto Serif CJK SC"), local("Noto Serif SC");
+}
+@font-face {
+	font-family: "Microsoft YaHei";
+	font-weight: 400;
+	font-style: normal;
+	src: local("Microsoft YaHei"), local("微软雅黑"), local("PingFang SC"), local("Hiragino Sans GB"), local("Noto Sans CJK SC"), local("Noto Sans SC");
+}
+@font-face {
+	font-family: "Microsoft YaHei";
+	font-weight: 700;
+	font-style: normal;
+	src: local("Microsoft YaHei Bold"), local("微软雅黑 Bold"), local("PingFang SC Semibold"), local("Noto Sans CJK SC Bold"), local("Noto Sans SC Bold");
+}
+
+/* === 6. LaTeX Computer Modern Fallbacks === */
+@font-face {
+	font-family: "CMMI10";
+	font-weight: 400;
+	font-style: italic;
+	src: local("CMMI10"), local("cmmi10"), local("Latin Modern Math"), local("STIX Two Math"), local("Cambria Math"), local("Times New Roman Italic"), local("Georgia Italic"), local("Liberation Serif Italic");
+}
+@font-face {
+	font-family: "CMR10";
+	font-weight: 400;
+	font-style: normal;
+	src: local("CMR10"), local("cmr10"), local("Latin Modern Roman"), local("STIX Two Text"), local("Cambria"), local("Times New Roman"), local("Georgia"), local("Liberation Serif");
+}
+@font-face {
+	font-family: "CMSY10";
+	font-weight: 400;
+	font-style: normal;
+	src: local("CMSY10"), local("cmsy10"), local("Latin Modern Math"), local("STIX Two Math"), local("Cambria Math"), local("Apple Symbols"), local("Segoe UI Symbol"), local("DejaVu Serif");
+}
