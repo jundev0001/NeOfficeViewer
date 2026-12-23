@@ -11,7 +11,7 @@
 | **Word** | `.docx`, `.docm`, `.dotx`, `.dotm`, `.doc` | Paginated & continuous reading layouts, outline sidebar, OMML math to LaTeX, OOXML charts & SmartArt SVG, legacy binary `.doc` parser with RTF fallback |
 | **PowerPoint** | `.pptx`, `.pptm`, `.ppsx`, `.potx`, `.potm`, `.ppt` | Virtualized slide thumbnail rail (toggleable with `t`), direct slide number jump (`g`), Focus mode (`f`/`Esc`), toggleable equations bar & speaker notes, OMML math & chart rendering, EMF/EMF+ decoding, legacy `.ppt` support |
 | **Excel & Tables** | `.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.xls`, `.csv`, `.tsv` | 60fps virtualized grid (50,000+ rows), frozen panes, merged cells, formula bar, live Sum/Avg/Count selection stats, automatic UTF-8 / EUC-KR (CP949) CSV decoding |
-| **Hangul (한글)** | `.hwp`, `.hwpx` | Offline `@rhwp/core` WebAssembly engine (inlined gzip WASM), Page View (SVG) & Continuous Reading View (HTML), Hangul equation script to LaTeX, distribution & password-protected docs |
+| **Hangul (한글)** | `.hwp`, `.hwpx` | Offline [`@rhwp/core`](https://github.com/edwardkim/rhwp) WebAssembly engine (inlined gzip WASM), Page View (SVG) & Continuous Reading View (HTML), Hangul equation script to LaTeX, distribution & password-protected docs |
 | **TIFF Images** | `.tif`, `.tiff` | Pure-JS `utif2` decoder, single-page and multi-page thumbnail rail, fit/zoom/rotate (`±90°`), DPI/dimension metadata, PNG clipboard copy |
 
 ## Key Features
@@ -92,4 +92,7 @@ npm run check   # typecheck + eslint (--max-warnings 0) + vitest + production bu
 
 Licensed under the [MIT License](LICENSE).
 
-NeOfficeViewer bundles several open-source libraries (including `@rhwp/core`, `docx-preview`, `@aiden0z/pptx-renderer`, `@file-viewer/ppt`, `@e965/xlsx`, `utif2`, `rtf.js`, `fflate`, `cfb`, `jszip`, and `dompurify`). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for complete license notices and attribution.
+### Acknowledgements
+Special thanks to [Edward Kim](https://github.com/edwardkim) and the contributors of [**rhwp**](https://github.com/edwardkim/rhwp) (`@rhwp/core`, MIT License) for building the fast, open-source Rust/WebAssembly Hangul (`.hwp` / `.hwpx`) engine that makes offline Hangul viewing possible in NeOfficeViewer.
+
+NeOfficeViewer also bundles several other open-source libraries (including `docx-preview`, `@aiden0z/pptx-renderer`, `@file-viewer/ppt`, `@e965/xlsx`, `utif2`, `rtf.js`, `fflate`, `cfb`, `jszip`, and `dompurify`). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for complete license notices and attribution.
