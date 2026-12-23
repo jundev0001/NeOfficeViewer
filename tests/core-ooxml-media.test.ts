@@ -16,6 +16,9 @@ import {
 	ensureBmpHeader,
 	isBmpBuffer,
 	isDibBuffer,
+	isLegacySymbolFont,
+	mapSymbolFontText,
+	normalizeSymbolFontsInXml,
 	parseEmfHeaderDimensions,
 	parseWmfHeaderDimensions,
 	preprocessOoxmlPackage,
@@ -1920,5 +1923,243 @@ describe("OOXML Encryption Detection & ECMA-376 Agile/Standard Decryption", () =
 		expect(result.entries?.has("word/vbaProject.bin")).toBe(false);
 		expect(result.lowerToPath?.get("word/document.xml")).toBe("word/document.xml");
 		expect(utf8Decoder.decode(result.entries?.get("word/document.xml"))).toContain("Fast handoff");
+	});
+});
+
+describe("Legacy Symbol Font to Unicode Normalizer", () => {
+	it("identifies legacy symbol fonts case-insensitively and rejects modern Unicode fonts", () => {
+		expect(isLegacySymbolFont("Symbol")).toBe(true);
+		expect(isLegacySymbolFont("  wingdings ")).toBe(true);
+		expect(isLegacySymbolFont("Wingdings 2")).toBe(true);
+		expect(isLegacySymbolFont("WINGDINGS 3")).toBe(true);
+		expect(isLegacySymbolFont("Webdings")).toBe(true);
+		expect(isLegacySymbolFont("MT Extra")).toBe(true);
+
+		expect(isLegacySymbolFont("Times New Roman")).toBe(false);
+		expect(isLegacySymbolFont("Arial")).toBe(false);
+		expect(isLegacySymbolFont("Helvetica")).toBe(false);
+		expect(isLegacySymbolFont("Segoe UI Symbol")).toBe(false);
+		expect(isLegacySymbolFont("Apple Symbols")).toBe(false);
+		expect(isLegacySymbolFont("")).toBe(false);
+	});
+
+	it("maps 0x20..0xFF and PUA U+F020..U+F0FF glyphs across all six legacy symbol fonts", () => {
+		expect(mapSymbolFontText("\uF0F3 ", "Wingdings")).toBe("⇔ ");
+		expect(mapSymbolFontText("\uF0E0\uF020", "Wingdings")).toBe("⇨ ");
+		expect(mapSymbolFontText("§", "Wingdings")).toBe("▪");
+		expect(mapSymbolFontText("\uF0FC\uF0FB\uF0FE\uF0FD", "Wingdings")).toBe("✓✗☑☒");
+		expect(mapSymbolFontText("Ølv", "Wingdings")).toBe("➤●❖");
+
+		expect(mapSymbolFontText("aqW", "Symbol")).toBe("αθΩ");
+		expect(mapSymbolFontText("\uF061\uF0B1\uF070\uF0B7", "Symbol")).toBe("α±π•");
+
+		expect(mapSymbolFontText("OPQR", "Wingdings 2")).toBe("✗✓☒☑");
+		expect(mapSymbolFontText("\uF070\uF071\uF074\uF075", "Wingdings 3")).toBe("▲▼◀▶");
+		expect(mapSymbolFontText("an34r", "Webdings")).toBe("✓●◀▶✕");
+		expect(mapSymbolFontText("hlLma", "MT Extra")).toBe("ℏℓ⋯∓↦");
+
+		// puaOnly preserves normal Latin characters while converting PUA glyphs.
+		expect(mapSymbolFontText("Item \uF0F3 ok", "Wingdings", { puaOnly: true })).toBe("Item ⇔ ok");
+		// Non-symbol fonts are returned verbatim.
+		expect(mapSymbolFontText("abc\uF0F3", "Arial")).toBe("abc\uF0F3");
+	});
+
+	it("normalizes DrawingML <a:r> runs including exact slide 7 Wingdings PUA, numeric entities, and Symbol", () => {
+		const slideXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <p:cSld><p:spTree><p:sp><p:txBody>
+    <a:p>
+      <a:r><a:rPr lang="en-US" altLang="ko-KR" dirty="0"><a:sym typeface="Wingdings" pitchFamily="2" charset="2"/></a:rPr><a:t>\uF0F3 </a:t></a:r>
+      <a:r><a:rPr lang="ko-KR" altLang="en-US" dirty="0"/><a:t>스칼라(scalar)</a:t></a:r>
+    </a:p>
+    <a:p>
+      <a:r><a:rPr><a:sym typeface="Wingdings"/></a:rPr><a:t>&#xF0F3; &#61683;</a:t></a:r>
+      <a:r><a:rPr dirty="0"><a:latin typeface="Wingdings"/><a:ea typeface="Wingdings"/><a:cs typeface="Wingdings"/><a:sym typeface="Wingdings"/></a:rPr><a:t>\uF0E0\uF020</a:t></a:r>
+      <a:r><a:rPr sz="2800" i="0" dirty="0"><a:latin typeface="Symbol"/><a:ea typeface="Symbol"/><a:cs typeface="Symbol"/><a:sym typeface="Symbol"/></a:rPr><a:t>a</a:t></a:r>
+      <a:r><a:rPr><a:latin typeface="Arial"/><a:sym typeface="Wingdings"/></a:rPr><a:t>Keep \uF0F3 text</a:t></a:r>
+      <a:r><a:rPr><a:sym typeface="Symbol"/></a:rPr><a:t>&#xF026;&#xF03C;&#xF03E;</a:t></a:r>
+    </a:p>
+    <a:p>
+      <a:r><a:rPr><a:sym typeface="Times New Roman"/></a:rPr><a:t>Normal text</a:t></a:r>
+      <a:r><a:rPr><a:latin typeface="Segoe UI Symbol"/></a:rPr><a:t>a</a:t></a:r>
+    </a:p>
+  </p:txBody></p:sp></p:spTree></p:cSld>
+</p:sld>`;
+
+		const res = normalizeSymbolFontsInXml(slideXml);
+		expect(res.convertedCount).toBe(6);
+		expect(res.xml).toContain("<a:t>⇔ </a:t>");
+		expect(res.xml).toContain("<a:t>스칼라(scalar)</a:t>");
+		expect(res.xml).toContain("<a:t>⇔ ⇔</a:t>");
+		expect(res.xml).toContain("<a:t>⇨ </a:t>");
+		expect(res.xml).toContain("<a:t>α</a:t>");
+		expect(res.xml).toContain('<a:latin typeface="Arial"/>');
+		expect(res.xml).toContain("<a:t>Keep ⇔ text</a:t>");
+		expect(res.xml).toContain("<a:t>&amp;&lt;&gt;</a:t>");
+		// Non-symbol fonts remain completely untouched.
+		expect(res.xml).toContain('<a:sym typeface="Times New Roman"/>');
+		expect(res.xml).toContain("<a:t>Normal text</a:t>");
+		expect(res.xml).toContain('<a:latin typeface="Segoe UI Symbol"/>');
+		// All legacy symbol font declarations on converted runs are removed and no PUA remains.
+		expect(res.xml).not.toMatch(/typeface="(?:Wingdings|Symbol)"/i);
+		expect(res.xml).not.toMatch(/[\uF020-\uF0FF]/);
+
+		// Output must be valid XML and idempotent.
+		const parsed = new DOMParser().parseFromString(res.xml, "application/xml");
+		expect(parsed.getElementsByTagName("parsererror")).toHaveLength(0);
+		expect(normalizeSymbolFontsInXml(res.xml)).toEqual({ xml: res.xml, convertedCount: 0 });
+	});
+
+	it("normalizes DrawingML paragraph bullet <a:buFont> + <a:buChar> across <a:pPr>, <a:defPPr>, and <a:lvlNpPr>", () => {
+		const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<p:sldMaster xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+  <a:pPr algn="l"/>
+  <a:pPr><a:buSzPct val="100000"/><a:buFont typeface="Symbol"/><a:buChar char="q"/></a:pPr>
+  <a:lvl2pPr marL="975345" indent="-325115"><a:buFont typeface="Wingdings" pitchFamily="2" charset="2"/><a:buChar char="§"/><a:defRPr sz="2987"/></a:lvl2pPr>
+  <a:defPPr><a:buFont typeface="Wingdings"/><a:buChar char="&#xF0FC;"/></a:defPPr>
+  <a:pPr><a:buFont typeface="Arial"/><a:buChar char="•"/></a:pPr>
+</p:sldMaster>`;
+
+		const res = normalizeSymbolFontsInXml(xml);
+		expect(res.convertedCount).toBe(3);
+		expect(res.xml).toContain('<a:pPr algn="l"/>');
+		expect(res.xml).toContain('<a:buChar char="θ"/>');
+		expect(res.xml).toContain('<a:buChar char="▪"/>');
+		expect(res.xml).toContain('<a:buChar char="✓"/>');
+		expect(res.xml).not.toContain('typeface="Symbol"');
+		expect(res.xml).not.toContain('typeface="Wingdings"');
+		expect(res.xml).toContain('<a:buFont typeface="Arial"/><a:buChar char="•"/>');
+
+		const parsed = new DOMParser().parseFromString(res.xml, "application/xml");
+		expect(parsed.getElementsByTagName("parsererror")).toHaveLength(0);
+	});
+
+	it("normalizes WordprocessingML <w:sym>, <w:r>/<w:rFonts>, and <w:lvl> bullets without double-mapping", () => {
+		const wordXml = `<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p>
+      <w:r><w:rPr><w:b/></w:rPr><w:sym w:font="Wingdings" w:char="F0FC"/></w:r>
+      <w:r><w:sym w:font="Wingdings" w:char="F020"/></w:r>
+      <w:r><w:rPr><w:rFonts w:ascii="Wingdings" w:hAnsi="Wingdings"/></w:rPr><w:sym w:font="Symbol" w:char="0026"/></w:r>
+      <w:r><w:sym w:font="Arial" w:char="00A9"/></w:r>
+      <w:r><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol" w:eastAsia="Malgun Gothic"/></w:rPr><w:t>a+b</w:t></w:r>
+    </w:p>
+    <w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="&#xF0B7;"/><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr></w:lvl>
+  </w:body>
+</w:document>`;
+
+		const res = normalizeSymbolFontsInXml(wordXml);
+		expect(res.convertedCount).toBe(5);
+		expect(res.xml).toContain("<w:rPr><w:b/></w:rPr><w:t>✓</w:t>");
+		expect(res.xml).toContain('<w:t xml:space="preserve"> </w:t>');
+		expect(res.xml).toContain("<w:rPr></w:rPr><w:t>&amp;</w:t>");
+		expect(res.xml).toContain('<w:sym w:font="Arial" w:char="00A9"/>');
+		expect(res.xml).toContain('<w:rFonts w:eastAsia="Malgun Gothic"/>');
+		expect(res.xml).toContain("<w:t>α+β</w:t>");
+		expect(res.xml).toContain('<w:lvlText w:val="•"/>');
+
+		const parsed = new DOMParser().parseFromString(res.xml, "application/xml");
+		expect(parsed.getElementsByTagName("parsererror")).toHaveLength(0);
+	});
+
+	it("selects DrawingML fonts using the original code point exactly once", () => {
+		const xml = '<a:r><a:rPr><a:latin typeface="Wingdings"/><a:sym typeface="Symbol"/></a:rPr><a:t>&#xF0B0;Ø</a:t></a:r>';
+		expect(normalizeSymbolFontsInXml(xml)).toEqual({
+			xml: '<a:r><a:rPr></a:rPr><a:t>°➤</a:t></a:r>', convertedCount: 1,
+		});
+	});
+
+	it("retains original properties only on unsupported legacy glyphs", () => {
+		const props = '<a:rPr b="1"><a:sym typeface="Webdings"/></a:rPr>';
+		const xml = `<a:r>${props}<a:t>\uF061\uF050\uF061</a:t></a:r>`;
+		const converted = '<a:r><a:rPr b="1"></a:rPr><a:t>✓</a:t></a:r>';
+		const result = normalizeSymbolFontsInXml(xml);
+		expect(result).toEqual({
+			xml: `${converted}<a:r>${props}<a:t>\uF050</a:t></a:r>${converted}`, convertedCount: 1,
+		});
+		expect(normalizeSymbolFontsInXml(result.xml)).toEqual({ xml: result.xml, convertedCount: 0 });
+
+		const wordProps = '<w:rPr><w:rFonts w:ascii="Webdings"/><w:b/></w:rPr>';
+		const word = `<w:r>${wordProps}<w:t>\uF061\uF050</w:t></w:r>`;
+		expect(normalizeSymbolFontsInXml(word)).toEqual({
+			xml: `<w:r><w:rPr><w:b/></w:rPr><w:t>✓</w:t></w:r><w:r>${wordProps}<w:t>\uF050</w:t></w:r>`,
+			convertedCount: 1,
+		});
+	});
+
+	it("resolves Word ASCII, high-ANSI and private-use characters independently", () => {
+		const run = (ascii: string, high: string, text: string) =>
+			`<w:r><w:rPr><w:rFonts w:ascii="${ascii}" w:hAnsi="${high}"/></w:rPr><w:t>${text}</w:t></w:r>`;
+		const first = normalizeSymbolFontsInXml(run("Symbol", "Arial", "a\uF061Ø"));
+		expect(first.xml).toContain('<w:rFonts w:hAnsi="Arial"/>');
+		expect(first.xml).toContain('<w:t>ααØ</w:t>');
+		const second = normalizeSymbolFontsInXml(run("Arial", "Wingdings", "aØ\uF0FC"));
+		expect(second.xml).toContain('<w:rFonts w:ascii="Arial"/>');
+		expect(second.xml).toContain('<w:t>a➤✓</w:t>');
+		expect(normalizeSymbolFontsInXml(run("Symbol", "Wingdings", "aØ")).xml).toContain('<w:t>α➤</w:t>');
+	});
+
+	it("preserves historical Word fonts without applying them to current text", () => {
+		const history = '<w:rPrChange w:id="1"><w:rPr><w:rFonts w:ascii="Symbol"/></w:rPr></w:rPrChange>';
+		const inherited = `<w:r><w:rPr>${history}</w:rPr><w:t>cat</w:t></w:r>`;
+		expect(normalizeSymbolFontsInXml(inherited)).toEqual({ xml: inherited, convertedCount: 0 });
+		const current = `<w:r><w:rPr><w:rFonts w:ascii="Symbol"/>${history}</w:rPr><w:t>a</w:t></w:r>`;
+		expect(normalizeSymbolFontsInXml(current).xml).toBe(inherited.replace("cat", "α"));
+	});
+
+	it("keeps nested Word text-box runs independent of the enclosing run", () => {
+		const outer = '<w:r><w:rPr><w:rFonts w:ascii="Symbol"/></w:rPr>';
+		const inner = '<w:r><w:rPr><w:rFonts w:ascii="Arial"/></w:rPr><w:t>cat</w:t></w:r>';
+		const drawing = `<w:drawing><w:txbxContent><w:p>${inner}</w:p></w:txbxContent></w:drawing>`;
+		const untouched = `${outer}${drawing}</w:r>`;
+		expect(normalizeSymbolFontsInXml(untouched)).toEqual({ xml: untouched, convertedCount: 0 });
+		const mixed = `${outer}<w:t>a</w:t>${drawing}<w:t>b</w:t></w:r>`;
+		expect(normalizeSymbolFontsInXml(mixed)).toEqual({
+			xml: `<w:r><w:rPr></w:rPr><w:t>α</w:t>${drawing}<w:t>β</w:t></w:r>`, convertedCount: 1,
+		});
+		const nested = `<w:r><w:drawing>${outer}<w:t>a</w:t></w:r></w:drawing></w:r>`;
+		expect(normalizeSymbolFontsInXml(nested)).toEqual({
+			xml: '<w:r><w:drawing><w:r><w:rPr></w:rPr><w:t>α</w:t></w:r></w:drawing></w:r>', convertedCount: 1,
+		});
+	});
+
+	it("returns early on the fast path when no legacy symbol font names are present", () => {
+		const plainXml = `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><a:r xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:t>Plain slide</a:t></a:r></p:sld>`;
+		const res = normalizeSymbolFontsInXml(plainXml);
+		expect(res).toEqual({ xml: plainXml, convertedCount: 0 });
+	});
+
+	it("wires symbol font normalization into preprocessOoxmlPackage Pass 5 and respects normalizeSymbolFonts: false", async () => {
+		const pptxZip = zipSync({
+			"[Content_Types].xml": utf8Encoder.encode(
+				`<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>`
+			),
+			"ppt/slides/slide7.xml": utf8Encoder.encode(
+				`<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:rPr lang="en-US" altLang="ko-KR" dirty="0"><a:sym typeface="Wingdings" pitchFamily="2" charset="2"/></a:rPr><a:t>\uF0F3 </a:t></a:r><a:r><a:t>스칼라(scalar)</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`
+			),
+			"ppt/slides/slide37.xml": utf8Encoder.encode(
+				`<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:rPr><a:latin typeface="Symbol"/><a:sym typeface="Symbol"/></a:rPr><a:t>a</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`
+			),
+			"ppt/slideMasters/slideMaster1.xml": utf8Encoder.encode(
+				`<?xml version="1.0" encoding="UTF-8"?><p:sldMaster xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:lvl2pPr><a:buFont typeface="Wingdings"/><a:buChar char="§"/></a:lvl2pPr></p:sldMaster>`
+			),
+		});
+
+		const normalized = await preprocessOoxmlPackage(pptxZip, { format: "pptx" });
+		expect(normalized.symbolFontsNormalizedCount).toBe(3);
+		const outEntries = unzipSync(normalized.data);
+		const slide7Out = utf8Decoder.decode(outEntries["ppt/slides/slide7.xml"]);
+		const slide37Out = utf8Decoder.decode(outEntries["ppt/slides/slide37.xml"]);
+		const masterOut = utf8Decoder.decode(outEntries["ppt/slideMasters/slideMaster1.xml"]);
+		expect(slide7Out).toContain("<a:t>⇔ </a:t>");
+		expect(slide7Out).not.toMatch(/[\uF020-\uF0FF]/);
+		expect(slide37Out).toContain("<a:t>α</a:t>");
+		expect(masterOut).toContain('<a:buChar char="▪"/>');
+
+		const skipped = await preprocessOoxmlPackage(pptxZip, { format: "pptx", normalizeSymbolFonts: false });
+		expect(skipped.symbolFontsNormalizedCount).toBe(0);
+		const skippedEntries = unzipSync(skipped.data);
+		expect(utf8Decoder.decode(skippedEntries["ppt/slides/slide7.xml"])).toContain("\uF0F3 ");
 	});
 });

@@ -12,6 +12,7 @@ import {
 	isActiveXPath, isVbaExecutablePath, normalizeZipPath, sanitizeContentTypesXml,
 	sanitizeRelationshipsXml, sanitizeSvgWithReport, upgradeSvgBlipsInXml,
 } from "./sanitizer";
+import { normalizeSymbolFontsInXml } from "./symbol-font-unicode";
 
 const MCE_TARGET_RE =
 	/^(?:word\/[^/]+|ppt\/(?:slides|slideLayouts|slideMasters|notesSlides)\/[^/]+|xl\/drawings\/[^/]+|(?:word|ppt|xl)\/charts\/[^/]+)\.xml$/i;
@@ -26,8 +27,8 @@ const xmlEnc = new TextEncoder();
 export interface PreprocessOoxmlOptions {
 	format?: OfficeFormatFamily | OfficeExtension; password?: string;
 	resolveMce?: boolean; mceOptions?: MceResolverOptions;
-	upgradeSvgBlips?: boolean; transcodeUnsupportedMedia?: boolean;
-	skipRepack?: boolean;
+	upgradeSvgBlips?: boolean; normalizeSymbolFonts?: boolean;
+	transcodeUnsupportedMedia?: boolean; skipRepack?: boolean;
 }
 export interface TranscodedMediaEntry {
 	originalPath: string; newPath: string;
@@ -37,7 +38,7 @@ export interface TranscodedMediaEntry {
 export interface PreprocessOoxmlResult {
 	data: Uint8Array; arrayBuffer: ArrayBuffer; sanitizationReport: SanitizationReport;
 	transcodedMedia: TranscodedMediaEntry[]; mceResolvedCount: number;
-	svgBlipsUpgradedCount: number; wasDecrypted: boolean;
+	svgBlipsUpgradedCount: number; symbolFontsNormalizedCount: number; wasDecrypted: boolean;
 	entries?: Map<string, Uint8Array>; lowerToPath?: Map<string, string>;
 }
 
@@ -216,11 +217,13 @@ export async function preprocessOoxmlPackage(
 		if (owner && san.svgRelIds.size > 0) svgRelIdsByOwner.set(owner.toLowerCase(), san.svgRelIds);
 	}
 
-	// Pass 5: Resolve mc:AlternateContent & upgrade <asvg:svgBlip> in target XML parts.
+	// Pass 5: Resolve mc:AlternateContent, upgrade <asvg:svgBlip>, and normalize legacy symbol fonts in target XML parts.
 	const doMce = options?.resolveMce ?? true;
 	const doBlips = options?.upgradeSvgBlips ?? true;
+	const doSymbolFonts = options?.normalizeSymbolFonts ?? true;
 	let mceResolvedCount = 0;
 	let svgBlipsUpgradedCount = 0;
+	let symbolFontsNormalizedCount = 0;
 	for (const path of mcePaths) {
 		const data = files.get(path);
 		if (!data) continue;
@@ -236,6 +239,10 @@ export async function preprocessOoxmlPackage(
 				const blip = upgradeSvgBlipsInXml(xml, validIds);
 				if (blip.upgradedCount > 0) { xml = blip.xml; svgBlipsUpgradedCount += blip.upgradedCount; changed = true; }
 			}
+		}
+		if (doSymbolFonts) {
+			const sym = normalizeSymbolFontsInXml(xml);
+			if (sym.convertedCount > 0) { xml = sym.xml; symbolFontsNormalizedCount += sym.convertedCount; changed = true; }
 		}
 		if (changed) files.set(path, encodeXml(xml));
 	}
@@ -253,7 +260,7 @@ export async function preprocessOoxmlPackage(
 	if (options?.skipRepack) {
 		return {
 			data: new Uint8Array(0), arrayBuffer: new ArrayBuffer(0), sanitizationReport: report,
-			transcodedMedia, mceResolvedCount, svgBlipsUpgradedCount, wasDecrypted,
+			transcodedMedia, mceResolvedCount, svgBlipsUpgradedCount, symbolFontsNormalizedCount, wasDecrypted,
 			entries: files, lowerToPath,
 		};
 	}
@@ -264,7 +271,7 @@ export async function preprocessOoxmlPackage(
 	const outputZip = zipSync(zippable, { level: 0 });
 	return {
 		data: outputZip, arrayBuffer: toExactBuf(outputZip), sanitizationReport: report,
-		transcodedMedia, mceResolvedCount, svgBlipsUpgradedCount, wasDecrypted,
+		transcodedMedia, mceResolvedCount, svgBlipsUpgradedCount, symbolFontsNormalizedCount, wasDecrypted,
 		entries: files, lowerToPath,
 	};
 }

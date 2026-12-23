@@ -22,3 +22,7 @@ export {
 	preprocessOoxmlPackage,
 	type PreprocessOoxmlOptions, type PreprocessOoxmlResult, type TranscodedMediaEntry,
 } from "./package-preprocessor";
+export {
+	isLegacySymbolFont, mapSymbolFontText, normalizeSymbolFontsInXml,
+	type LegacySymbolFontId, type MapSymbolFontOptions, type NormalizeSymbolFontsResult,
+} from "./symbol-font-unicode";
