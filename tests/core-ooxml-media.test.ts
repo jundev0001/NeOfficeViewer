@@ -2100,6 +2100,14 @@ describe("Legacy Symbol Font to Unicode Normalizer", () => {
 		expect(normalizeSymbolFontsInXml(run("Symbol", "Wingdings", "aØ")).xml).toContain('<w:t>α➤</w:t>');
 	});
 
+	it("preserves historical Word fonts without applying them to current text", () => {
+		const history = '<w:rPrChange w:id="1"><w:rPr><w:rFonts w:ascii="Symbol"/></w:rPr></w:rPrChange>';
+		const inherited = `<w:r><w:rPr>${history}</w:rPr><w:t>cat</w:t></w:r>`;
+		expect(normalizeSymbolFontsInXml(inherited)).toEqual({ xml: inherited, convertedCount: 0 });
+		const current = `<w:r><w:rPr><w:rFonts w:ascii="Symbol"/>${history}</w:rPr><w:t>a</w:t></w:r>`;
+		expect(normalizeSymbolFontsInXml(current).xml).toBe(inherited.replace("cat", "α"));
+	});
+
 	it("keeps nested Word text-box runs independent of the enclosing run", () => {
 		const outer = '<w:r><w:rPr><w:rFonts w:ascii="Symbol"/></w:rPr>';
 		const inner = '<w:r><w:rPr><w:rFonts w:ascii="Arial"/></w:rPr><w:t>cat</w:t></w:r>';

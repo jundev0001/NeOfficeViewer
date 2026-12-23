@@ -303,7 +303,7 @@ const A_BUFONT_RE = new RegExp(`<a:buFont\\b(${ATTRS_SAFE})(?:\\/>|>\\s*<\\/a:bu
 const A_BUCHAR_RE = new RegExp(`(<a:buChar\\b)(${ATTRS_SAFE})(\\/>|>\\s*<\\/a:buChar>)`);
 
 const W_RUN_TAG_RE = new RegExp(String.raw`<w:r(?:\s${ATTRS_SAFE})?>|</w:r>`, "g");
-const W_RPR_RE = new RegExp(`(<w:rPr(?:\\s${ATTRS_SAFE})?>)([\\s\\S]*?)(<\\/w:rPr>)`);
+const W_RPR_RE = new RegExp(`(<w:rPr(?:\\s${ATTRS_SAFE})?>)([\\s\\S]*?)((?:<w:rPrChange\\b[\\s\\S]*?<\\/w:rPrChange>\\s*)?<\\/w:rPr>)`);
 const W_RFONTS_RE = new RegExp(`<w:rFonts\\b(${ATTRS_SAFE})(?:\\/>|>\\s*<\\/w:rFonts>)`);
 const W_T_RE = new RegExp(`(<w:t(?:\\s${ATTRS_SAFE})?>)([\\s\\S]*?)(<\\/w:t>)`, "g");
 const W_SYM_RE = new RegExp(`<w:sym\\b(${ATTRS_SAFE})(?:\\/>|>\\s*<\\/w:sym>)`, "g");
