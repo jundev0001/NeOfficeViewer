@@ -9,12 +9,23 @@ import type {
 	OfficeExtension,
 	PptExtension,
 } from "../../contracts/types";
+import { detectOfficeEncryption } from "../../core/ooxml";
+import {
+	buildDocumentCacheKey,
+	SharedDocumentCache,
+	type CachedDocumentLease,
+} from "../../utils/document-cache";
 import { clamp, getFileTitle } from "../../utils/dom";
 import { loadLegacyPptDeck } from "./legacy-ppt-loader";
 import { PptRenderSession } from "./ppt-session";
 import { loadPptxDeck, type LoadedPptDeck } from "./pptx-loader";
 
 const PPT_EXTENSIONS: readonly PptExtension[] = ["pptx", "pptm", "ppsx", "potx", "potm", "ppt"];
+
+const pptDeckCache = new SharedDocumentCache<LoadedPptDeck>({
+	maxIdleEntries: 3,
+	dispose: (deck) => deck.disposeDeck(),
+});
 
 const loadDeckForExtension = (
 	data: ArrayBuffer,
@@ -25,6 +36,18 @@ const loadDeckForExtension = (
 	extension === "ppt"
 		? loadLegacyPptDeck(data, { extension, password, requestPassword })
 		: loadPptxDeck(data, { extension, password, requestPassword });
+
+const acquireDeckLease = (context: FormatRenderContext): Promise<CachedDocumentLease<LoadedPptDeck>> => {
+	const cacheable =
+		context.password === undefined &&
+		!detectOfficeEncryption(new Uint8Array(context.data)).isEncrypted;
+	return pptDeckCache.acquire(
+		buildDocumentCacheKey(context.extension, context.filePath, context.data),
+		context.filePath,
+		() => loadDeckForExtension(context.data, context.extension, context.password, context.requestPassword),
+		cacheable
+	);
+};
 
 export class PptFormatAdapter implements FormatRendererAdapter {
 	readonly id = "ppt";
@@ -40,46 +63,72 @@ export class PptFormatAdapter implements FormatRendererAdapter {
 	};
 
 	async render(context: FormatRenderContext): Promise<FormatRenderSession> {
-		const deck = await loadDeckForExtension(context.data, context.extension, context.password, context.requestPassword);
-		context.onSanitizationReport?.(deck.sanitizationReport);
-		const session = new PptRenderSession({
-			containerEl: context.containerEl,
-			filePath: context.filePath,
-			deck,
-			themeMode: context.themeMode,
-			enableMathClickCopy: context.enableMathClickCopy,
-			onOutlineChange: context.onOutlineChange,
-		});
-		if (context.initialTarget && context.initialTarget.kind !== "none") session.navigateTo(context.initialTarget);
-		return session;
+		const lease = await acquireDeckLease(context);
+		let session: PptRenderSession | null = null;
+		try {
+			const deck = lease.value;
+			context.onSanitizationReport?.(deck.sanitizationReport);
+			session = new PptRenderSession({
+				containerEl: context.containerEl,
+				filePath: context.filePath,
+				deck,
+				themeMode: context.themeMode,
+				enableMathClickCopy: context.enableMathClickCopy,
+				initialRailVisible: context.initialPptRailVisible,
+				initialEquationsBarVisible: context.initialPptEquationsBarVisible,
+				onRailToggle: context.onPptRailToggle,
+				onEquationsBarToggle: context.onPptEquationsBarToggle,
+				onOutlineChange: context.onOutlineChange,
+				onReleaseDeck: () => lease.release(),
+			});
+			if (context.initialTarget && context.initialTarget.kind !== "none") {
+				session.navigateTo(context.initialTarget);
+			}
+			return session;
+		} catch (error) {
+			try {
+				session?.destroy();
+			} finally {
+				lease.release();
+			}
+			throw error;
+		}
 	}
 
 	async renderEmbed(context: FormatRenderContext & { target: EmbedSubpathTarget }): Promise<FormatRenderSession> {
-		const deck = await loadDeckForExtension(context.data, context.extension, context.password, context.requestPassword);
-		context.onSanitizationReport?.(deck.sanitizationReport);
-		const total = Math.max(1, deck.slides.length);
-		if (context.target.kind === "slide-range") {
-			const startIndex = clamp(context.target.startSlide - 1, 0, total - 1);
-			const endIndex = clamp(context.target.endSlide - 1, startIndex, total - 1);
+		const lease = await acquireDeckLease(context);
+		try {
+			const deck = lease.value;
+			context.onSanitizationReport?.(deck.sanitizationReport);
+			const total = Math.max(1, deck.slides.length);
+			if (context.target.kind === "slide-range") {
+				const startIndex = clamp(context.target.startSlide - 1, 0, total - 1);
+				const endIndex = clamp(context.target.endSlide - 1, startIndex, total - 1);
+				return new PptRenderSession({
+					containerEl: context.containerEl,
+					filePath: context.filePath,
+					deck,
+					themeMode: context.themeMode,
+					enableMathClickCopy: context.enableMathClickCopy,
+					embedRange: { startIndex, endIndex },
+					onReleaseDeck: () => lease.release(),
+				});
+			}
+			const slideIdx = context.target.kind === "slide" ? clamp(context.target.slide - 1, 0, total - 1) : 0;
 			return new PptRenderSession({
 				containerEl: context.containerEl,
 				filePath: context.filePath,
 				deck,
 				themeMode: context.themeMode,
 				enableMathClickCopy: context.enableMathClickCopy,
-				embedRange: { startIndex, endIndex },
+				embedSingle: true,
+				embedRange: { startIndex: slideIdx, endIndex: slideIdx },
+				onReleaseDeck: () => lease.release(),
 			});
+		} catch (error) {
+			lease.release();
+			throw error;
 		}
-		const slideIdx = context.target.kind === "slide" ? clamp(context.target.slide - 1, 0, total - 1) : 0;
-		return new PptRenderSession({
-			containerEl: context.containerEl,
-			filePath: context.filePath,
-			deck,
-			themeMode: context.themeMode,
-			enableMathClickCopy: context.enableMathClickCopy,
-			embedSingle: true,
-			embedRange: { startIndex: slideIdx, endIndex: slideIdx },
-		});
 	}
 
 	async extractIndexData(

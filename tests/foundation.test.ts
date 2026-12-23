@@ -33,6 +33,13 @@ import {
 } from "../src/settings";
 import { buildParsedCacheKey, NeOfficeCacheStore } from "../src/storage/indexeddb-cache";
 import * as passwordModal from "../src/ui/password-modal";
+import {
+	buildDocumentCacheKey,
+	clearAllSharedDocumentCaches,
+	computeBufferFingerprint,
+	invalidateSharedDocumentCachesByPath,
+	SharedDocumentCache,
+} from "../src/utils/document-cache";
 import { __setMockApiVersion, __setMockLanguage } from "./mocks/obsidian";
 
 it("shows the normal document error and default-app action when password retry fails", async () => {
@@ -513,5 +520,344 @@ describe("AdapterRegistry, settings normalization & custom errors", () => {
 		const corruptErr = new CorruptedDocumentError("Bad ZIP header", "xlsx");
 		expect(corruptErr).toBeInstanceOf(CorruptedDocumentError);
 		expect(corruptErr.format).toBe("xlsx");
+	});
+
+	it("passes PPT rail and equations bar preferences through NeOfficeFileView and persists toggles", async () => {
+		const makeElement = (tag: string) => {
+			const el = document.createElement(tag);
+			const createEl = (childTag: string, options: { cls?: string; text?: string }) => {
+				const child = makeElement(childTag);
+				child.className = options.cls ?? "";
+				child.textContent = options.text ?? "";
+				el.appendChild(child);
+				return child;
+			};
+			return Object.assign(el, {
+				empty: () => el.replaceChildren(),
+				createEl,
+				createDiv: (options: { cls?: string }) => createEl("div", options),
+			});
+		};
+		const stage = makeElement("div");
+		const registry = new AdapterRegistry();
+		const saveSettings = vi.fn().mockResolvedValue(undefined);
+		const settings = mergeSettings({ pptShowThumbnails: false, pptShowEquationsBar: true });
+		const mockSession: FormatRenderSession = {
+			family: "ppt",
+			getOutline: () => [],
+			navigateTo: () => false,
+			search: () => [],
+			highlightMatch: () => {},
+			clearSearch: () => {},
+			toMarkdown: () => "",
+			destroy: () => {},
+		};
+		const render = vi.fn().mockResolvedValue(mockSession);
+		registry.registerFormatAdapter({ id: "ppt", family: "ppt", extensions: ["pptx"], render });
+
+		const file = { name: "deck.pptx", path: "decks/deck.pptx", extension: "pptx" } as TFile;
+		const view = new NeOfficeFileView({} as WorkspaceLeaf, {
+			registry,
+			settings,
+			saveSettings,
+		} as unknown as NeOfficeViewerPlugin);
+		Object.assign(view, {
+			stageEl: stage,
+			file,
+			app: { vault: { readBinary: () => Promise.resolve(new ArrayBuffer(0)) } },
+		});
+
+		await view.onLoadFile(file);
+		expect(render).toHaveBeenCalledTimes(1);
+		const renderCtx = render.mock.calls[0]?.[0] as {
+			initialPptRailVisible?: boolean;
+			initialPptEquationsBarVisible?: boolean;
+			onPptRailToggle?: (visible: boolean) => void;
+			onPptEquationsBarToggle?: (visible: boolean) => void;
+		};
+		expect(renderCtx.initialPptRailVisible).toBe(false);
+		expect(renderCtx.initialPptEquationsBarVisible).toBe(true);
+
+		renderCtx.onPptRailToggle?.(true);
+		expect(settings.pptShowThumbnails).toBe(true);
+		expect(saveSettings).toHaveBeenCalledTimes(1);
+
+		renderCtx.onPptEquationsBarToggle?.(false);
+		expect(settings.pptShowEquationsBar).toBe(false);
+		expect(saveSettings).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe("SharedDocumentCache & buffer fingerprinting", () => {
+	function createDeferred<T>() {
+		let resolve!: (value: T) => void;
+		let reject!: (reason?: unknown) => void;
+		const promise = new Promise<T>((res, rej) => {
+			resolve = res;
+			reject = rej;
+		});
+		return { promise, resolve, reject };
+	}
+
+	it("deduplicates concurrent acquire() calls and keeps entry warm after last release", async () => {
+		const dispose = vi.fn();
+		const cache = new SharedDocumentCache<{ id: string }>({ maxIdleEntries: 2, dispose });
+		const deferred = createDeferred<{ id: string }>();
+		const loader = vi.fn(() => deferred.promise);
+
+		const p1 = cache.acquire("xlsx|a.xlsx|fp1", "a.xlsx", loader);
+		const p2 = cache.acquire("xlsx|a.xlsx|fp1", "a.xlsx", loader);
+		expect(loader).toHaveBeenCalledTimes(1);
+
+		const docValue = { id: "doc-1" };
+		deferred.resolve(docValue);
+
+		const [lease1, lease2] = await Promise.all([p1, p2]);
+		expect(lease1.value).toBe(docValue);
+		expect(lease2.value).toBe(docValue);
+		expect(lease1.cacheHit).toBe(false);
+		expect(lease2.cacheHit).toBe(true);
+		expect(cache.size).toBe(1);
+
+		lease1.release();
+		// Duplicate release on the same lease must be a no-op.
+		lease1.release();
+		expect(dispose).not.toHaveBeenCalled();
+		expect(cache.size).toBe(1);
+
+		lease2.release();
+		// Entry stays warm in idle LRU without disposal.
+		expect(dispose).not.toHaveBeenCalled();
+		expect(cache.size).toBe(1);
+
+		const lease3 = await cache.acquire("xlsx|a.xlsx|fp1", "a.xlsx", loader);
+		expect(loader).toHaveBeenCalledTimes(1);
+		expect(lease3.value).toBe(docValue);
+		expect(lease3.cacheHit).toBe(true);
+		lease3.release();
+		cache.clear();
+	});
+
+	it("evicts and disposes the oldest idle entry only when idle count exceeds maxIdleEntries", async () => {
+		const dispose = vi.fn();
+		const cache = new SharedDocumentCache<{ id: string }>({ maxIdleEntries: 2, dispose });
+
+		const a = await cache.acquire("kA", "a.xlsx", () => Promise.resolve({ id: "A" }));
+		const b = await cache.acquire("kB", "b.xlsx", () => Promise.resolve({ id: "B" }));
+		a.release();
+		b.release();
+		expect(dispose).not.toHaveBeenCalled();
+		expect(cache.size).toBe(2);
+
+		// Touch A so B becomes the least-recently-released idle entry.
+		const aAgain = await cache.acquire("kA", "a.xlsx", () => Promise.resolve({ id: "A-dup" }));
+		expect(aAgain.cacheHit).toBe(true);
+		expect(aAgain.value.id).toBe("A");
+		aAgain.release();
+
+		// Acquire C; while C is active, only 2 entries (A, B) are idle so nothing is evicted yet.
+		const c = await cache.acquire("kC", "c.xlsx", () => Promise.resolve({ id: "C" }));
+		expect(dispose).not.toHaveBeenCalled();
+		expect(cache.size).toBe(3);
+
+		// Releasing C brings idle count to 3 > maxIdleEntries (2), evicting oldest idle entry B.
+		c.release();
+		expect(dispose).toHaveBeenCalledTimes(1);
+		expect(dispose).toHaveBeenCalledWith({ id: "B" });
+		expect(cache.size).toBe(2);
+
+		// A and C remain warm in cache while B was evicted.
+		const checkA = await cache.acquire("kA", "a.xlsx", () => Promise.resolve({ id: "A-reloaded" }));
+		const checkC = await cache.acquire("kC", "c.xlsx", () => Promise.resolve({ id: "C-reloaded" }));
+		expect(checkA.cacheHit).toBe(true);
+		expect(checkC.cacheHit).toBe(true);
+		checkA.release();
+		checkC.release();
+		cache.clear();
+	});
+
+	it("invalidateByPath() disposes idle entries immediately and defers active entry disposal until last release", async () => {
+		const dispose = vi.fn();
+		const cache = new SharedDocumentCache<{ id: string }>({ maxIdleEntries: 4, dispose });
+
+		const idleLease = await cache.acquire("kIdle", "docs/idle.xlsx", () => Promise.resolve({ id: "idle" }));
+		const otherLease = await cache.acquire("kOther", "docs/other.xlsx", () => Promise.resolve({ id: "other" }));
+		idleLease.release();
+		otherLease.release();
+
+		cache.invalidateByPath("docs/idle.xlsx");
+		expect(dispose).toHaveBeenCalledTimes(1);
+		expect(dispose).toHaveBeenCalledWith({ id: "idle" });
+		expect(cache.size).toBe(1);
+
+		const active1 = await cache.acquire("kActive", "docs/active.xlsx", () => Promise.resolve({ id: "active-v1" }));
+		const active2 = await cache.acquire("kActive", "docs/active.xlsx", () => Promise.resolve({ id: "active-unused" }));
+		expect(active2.cacheHit).toBe(true);
+		expect(active2.value).toBe(active1.value);
+
+		cache.invalidateByPath("docs/active.xlsx");
+		// Active entry is removed from cache map but not disposed while leases are held.
+		expect(dispose).toHaveBeenCalledTimes(1);
+		expect(cache.size).toBe(1);
+
+		// Re-acquiring the same key after invalidation loads a fresh instance.
+		const fresh = await cache.acquire("kActive", "docs/active.xlsx", () => Promise.resolve({ id: "active-v2" }));
+		expect(fresh.cacheHit).toBe(false);
+		expect(fresh.value.id).toBe("active-v2");
+
+		active1.release();
+		expect(dispose).toHaveBeenCalledTimes(1);
+
+		active2.release();
+		expect(dispose).toHaveBeenCalledTimes(2);
+		expect(dispose).toHaveBeenLastCalledWith({ id: "active-v1" });
+
+		fresh.release();
+		cache.clear();
+	});
+
+	it("handles mid-flight invalidateByPath() across 2 concurrent waiters without caching and disposes once after both release", async () => {
+		const dispose = vi.fn();
+		const cache = new SharedDocumentCache<{ id: string }>({ maxIdleEntries: 3, dispose });
+		const inflight = createDeferred<{ id: string }>();
+		const loader = vi
+			.fn<() => Promise<{ id: string }>>()
+			.mockImplementationOnce(() => inflight.promise)
+			.mockImplementationOnce(() => Promise.resolve({ id: "fresh-v2" }));
+
+		const waiter1 = cache.acquire("pptx|deck.pptx|fp", "deck.pptx", loader);
+		const waiter2 = cache.acquire("pptx|deck.pptx|fp", "deck.pptx", loader);
+		expect(loader).toHaveBeenCalledTimes(1);
+
+		// Invalidate while both concurrent callers await the same in-flight promise.
+		cache.invalidateByPath("deck.pptx");
+
+		const staleValue = { id: "stale-v1" };
+		inflight.resolve(staleValue);
+
+		const [lease1, lease2] = await Promise.all([waiter1, waiter2]);
+		expect(lease1.value).toBe(staleValue);
+		expect(lease2.value).toBe(staleValue);
+		expect(lease1.cacheHit).toBe(false);
+		expect(lease2.cacheHit).toBe(false);
+		expect(cache.size).toBe(0);
+		expect(dispose).not.toHaveBeenCalled();
+
+		// Subsequent acquire loads fresh data rather than reusing the invalidated result.
+		const freshLease = await cache.acquire("pptx|deck.pptx|fp", "deck.pptx", loader);
+		expect(loader).toHaveBeenCalledTimes(2);
+		expect(freshLease.value.id).toBe("fresh-v2");
+		expect(cache.size).toBe(1);
+
+		lease1.release();
+		expect(dispose).not.toHaveBeenCalled();
+
+		lease2.release();
+		expect(dispose).toHaveBeenCalledTimes(1);
+		expect(dispose).toHaveBeenCalledWith(staleValue);
+
+		freshLease.release();
+		cache.clear();
+	});
+
+	it("bypasses cache when cacheable is false and disposes immediately on release()", async () => {
+		const dispose = vi.fn();
+		const cache = new SharedDocumentCache<{ id: number }>({ maxIdleEntries: 3, dispose });
+		let seq = 0;
+		const loader = vi.fn(() => Promise.resolve({ id: ++seq }));
+
+		const lease1 = await cache.acquire("xlsx|secret.xlsx|fp", "secret.xlsx", loader, false);
+		const lease2 = await cache.acquire("xlsx|secret.xlsx|fp", "secret.xlsx", loader, false);
+		expect(loader).toHaveBeenCalledTimes(2);
+		expect(lease1.cacheHit).toBe(false);
+		expect(lease2.cacheHit).toBe(false);
+		expect(lease1.value).not.toBe(lease2.value);
+		expect(cache.size).toBe(0);
+
+		lease1.release();
+		lease1.release();
+		expect(dispose).toHaveBeenCalledTimes(1);
+		expect(dispose).toHaveBeenCalledWith(lease1.value);
+
+		lease2.release();
+		expect(dispose).toHaveBeenCalledTimes(2);
+		expect(dispose).toHaveBeenLastCalledWith(lease2.value);
+	});
+
+	it("invalidates by path and clears all registered caches via global helpers", async () => {
+		const dispose1 = vi.fn();
+		const dispose2 = vi.fn();
+		const cache1 = new SharedDocumentCache<{ id: string }>({ maxIdleEntries: 3, dispose: dispose1 });
+		const cache2 = new SharedDocumentCache<{ id: string }>({ maxIdleEntries: 3, dispose: dispose2 });
+
+		const l1 = await cache1.acquire("k1", "shared/a.docx", () => Promise.resolve({ id: "c1-a" }));
+		const l2 = await cache2.acquire("k2", "shared/a.docx", () => Promise.resolve({ id: "c2-a" }));
+		const l3 = await cache1.acquire("k3", "shared/b.docx", () => Promise.resolve({ id: "c1-b" }));
+		const active = await cache2.acquire("k4", "shared/c.docx", () => Promise.resolve({ id: "c2-c" }));
+		l1.release();
+		l2.release();
+		l3.release();
+
+		invalidateSharedDocumentCachesByPath("shared/a.docx");
+		expect(dispose1).toHaveBeenCalledWith({ id: "c1-a" });
+		expect(dispose2).toHaveBeenCalledWith({ id: "c2-a" });
+		expect(cache1.size).toBe(1);
+		expect(cache2.size).toBe(1);
+
+		clearAllSharedDocumentCaches();
+		expect(cache1.size).toBe(0);
+		expect(cache2.size).toBe(0);
+		expect(dispose1).toHaveBeenCalledWith({ id: "c1-b" });
+		expect(dispose2).toHaveBeenCalledTimes(1);
+
+		active.release();
+		expect(dispose2).toHaveBeenCalledTimes(2);
+		expect(dispose2).toHaveBeenLastCalledWith({ id: "c2-c" });
+	});
+
+	it("computes deterministic buffer fingerprints for small and large buffers and detects byte edits", () => {
+		// Small buffer (< 64 KiB)
+		const smallA = new Uint8Array(1024);
+		for (let i = 0; i < smallA.length; i += 1) smallA[i] = (i * 31) & 0xff;
+		const smallCopy = smallA.slice();
+		const fpSmallA = computeBufferFingerprint(smallA);
+		expect(fpSmallA).toBe(computeBufferFingerprint(smallCopy.buffer));
+
+		const smallEdited = smallA.slice();
+		smallEdited[512] = (smallEdited[512] ?? 0) ^ 0x01;
+		expect(computeBufferFingerprint(smallEdited)).not.toBe(fpSmallA);
+
+		const smallShorter = smallA.slice(0, 1023);
+		expect(computeBufferFingerprint(smallShorter)).not.toBe(fpSmallA);
+
+		// Large buffer (> 128 KiB)
+		const largeSize = 200 * 1024;
+		const largeA = new Uint8Array(largeSize);
+		for (let i = 0; i < largeSize; i += 1) largeA[i] = (i * 17 + 3) & 0xff;
+		const fpLargeA = computeBufferFingerprint(largeA);
+		expect(fpLargeA).toBe(computeBufferFingerprint(largeA.slice().buffer));
+
+		const largeEditHead = largeA.slice();
+		largeEditHead[42] = (largeEditHead[42] ?? 0) ^ 0xff;
+		expect(computeBufferFingerprint(largeEditHead)).not.toBe(fpLargeA);
+
+		const largeEditMid = largeA.slice();
+		largeEditMid[largeSize >>> 1] = (largeEditMid[largeSize >>> 1] ?? 0) ^ 0xff;
+		expect(computeBufferFingerprint(largeEditMid)).not.toBe(fpLargeA);
+
+		const largeEditTail = largeA.slice();
+		largeEditTail[largeSize - 17] = (largeEditTail[largeSize - 17] ?? 0) ^ 0xff;
+		expect(computeBufferFingerprint(largeEditTail)).not.toBe(fpLargeA);
+
+		// Cache key normalizes extension case and isolates paths/contents
+		expect(buildDocumentCacheKey("XLSX", "sheets/q1.xlsx", smallA)).toBe(
+			buildDocumentCacheKey("xlsx", "sheets/q1.xlsx", smallCopy.buffer)
+		);
+		expect(buildDocumentCacheKey("xlsx", "sheets/q1.xlsx", smallA)).not.toBe(
+			buildDocumentCacheKey("xlsx", "sheets/q2.xlsx", smallA)
+		);
+		expect(buildDocumentCacheKey("xlsx", "sheets/q1.xlsx", smallA)).not.toBe(
+			buildDocumentCacheKey("xlsx", "sheets/q1.xlsx", smallEdited)
+		);
 	});
 });

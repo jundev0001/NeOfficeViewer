@@ -7,6 +7,7 @@ import type {
 	ViewerThemeMode,
 	WordLayoutMode,
 } from "../../contracts/types";
+import type { EmbeddedOoxmlFontFace } from "../../core/ooxml";
 import {
 	buildSnippet,
 	clamp,
@@ -34,6 +35,8 @@ export interface WordSessionInit {
 	layoutMode: WordLayoutMode;
 	themeMode: ViewerThemeMode;
 	blobUrls: string[];
+	embeddedFontFaces?: readonly EmbeddedOoxmlFontFace[];
+	onRelease?: () => void;
 	onOutlineChange?: (items: DocumentOutlineItem[]) => void;
 }
 
@@ -50,6 +53,8 @@ export class WordRenderSession implements FormatRenderSession {
 	private readonly tocButtons = new Map<string, HTMLButtonElement>();
 	private readonly tocPanelEl: HTMLElement | null;
 	private readonly tocToggleBtnEl: HTMLButtonElement | null;
+	private readonly registeredFonts: FontFace[] = [];
+	private onRelease: (() => void) | null;
 	private scrollTargetEl: HTMLElement | null = null;
 	private scrollListener: (() => void) | null = null;
 	private scrollLockUntil = 0;
@@ -66,7 +71,9 @@ export class WordRenderSession implements FormatRenderSession {
 		this.markdown = init.markdown;
 		this.sanitizationReport = init.sanitizationReport;
 		this.blobUrls = init.blobUrls;
+		this.onRelease = init.onRelease ?? null;
 
+		this.registerEmbeddedFonts(init.embeddedFontFaces);
 		this.bindHeadingElements(init.headings ?? []);
 		const { panel, toggle } = this.buildCollapsibleToc();
 		this.tocPanelEl = panel;
@@ -75,6 +82,31 @@ export class WordRenderSession implements FormatRenderSession {
 		this.setThemeMode(init.themeMode);
 		this.attachScrollTracking();
 		init.onOutlineChange?.(this.getOutline());
+	}
+
+	private registerEmbeddedFonts(faces: readonly EmbeddedOoxmlFontFace[] | undefined): void {
+		if (!faces || faces.length === 0) return;
+		const fontSet = this.rootEl.ownerDocument?.fonts;
+		if (typeof FontFace === "undefined" || !fontSet) return;
+		for (const face of faces) {
+			try {
+				const ff = new FontFace(face.family, face.data, {
+					weight: face.weight,
+					style: face.style,
+				});
+				fontSet.add(ff);
+				this.registeredFonts.push(ff);
+				void ff.load().catch(() => {
+					try {
+						fontSet.delete(ff);
+					} catch {
+						// Ignore font cleanup errors.
+					}
+				});
+			} catch {
+				// Ignore invalid/unsupported FontFace registrations.
+			}
+		}
 	}
 
 	private bindHeadingElements(headings: WordHeadingMeta[]): void {
@@ -232,13 +264,30 @@ export class WordRenderSession implements FormatRenderSession {
 	destroy(): void {
 		if (this.destroyed) return;
 		this.destroyed = true;
-		this.clearSearch();
-		if (this.scrollTargetEl && this.scrollListener) this.scrollTargetEl.removeEventListener("scroll", this.scrollListener);
-		this.scrollListener = this.scrollTargetEl = null;
-		revokeBlobUrls(this.blobUrls);
-		this.blobUrls.length = 0;
-		this.tocPanelEl?.remove();
-		this.tocToggleBtnEl?.remove();
-		this.rootEl.remove();
+		try {
+			this.clearSearch();
+			if (this.scrollTargetEl && this.scrollListener) this.scrollTargetEl.removeEventListener("scroll", this.scrollListener);
+			this.scrollListener = this.scrollTargetEl = null;
+			const fontSet = this.rootEl.ownerDocument?.fonts;
+			if (this.registeredFonts.length > 0 && fontSet) {
+				for (const ff of this.registeredFonts) {
+					try {
+						fontSet.delete(ff);
+					} catch {
+						// Ignore font cleanup errors.
+					}
+				}
+			}
+			this.registeredFonts.length = 0;
+			revokeBlobUrls(this.blobUrls);
+			this.blobUrls.length = 0;
+			this.tocPanelEl?.remove();
+			this.tocToggleBtnEl?.remove();
+			this.rootEl.remove();
+		} finally {
+			const release = this.onRelease;
+			this.onRelease = null;
+			release?.();
+		}
 	}
 }

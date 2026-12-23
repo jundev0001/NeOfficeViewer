@@ -37,6 +37,10 @@ import {
 import { NeOfficeCacheStore } from "./storage/indexeddb-cache";
 import { promptForDocumentPassword } from "./ui/password-modal";
 import { ViewerToolbar } from "./ui/toolbar";
+import {
+	clearAllSharedDocumentCaches,
+	invalidateSharedDocumentCachesByPath,
+} from "./utils/document-cache";
 import { clamp } from "./utils/dom";
 import { getVaultCacheId, openFileWithDefaultApp } from "./utils/obsidian-bridge";
 
@@ -275,6 +279,16 @@ export class NeOfficeFileView extends FileView {
 					themeMode: this.themeMode,
 					wordLayout: this.layoutMode,
 					enableMathClickCopy: this.plugin.settings.enableMathClickCopy,
+					initialPptRailVisible: this.plugin.settings.pptShowThumbnails,
+					initialPptEquationsBarVisible: this.plugin.settings.pptShowEquationsBar,
+					onPptRailToggle: (visible) => {
+						this.plugin.settings.pptShowThumbnails = visible;
+						void this.plugin.saveSettings();
+					},
+					onPptEquationsBarToggle: (visible) => {
+						this.plugin.settings.pptShowEquationsBar = visible;
+						void this.plugin.saveSettings();
+					},
 					initialTarget: this.pendingTarget ?? undefined,
 					requestPassword: async (reason) => {
 						const entered = await promptForDocumentPassword(this.app, {
@@ -560,9 +574,31 @@ export default class NeOfficeViewerPlugin extends Plugin implements NeOfficeSett
 			})
 		);
 
-		this.registerEvent(this.app.vault.on("delete", (f) => { if (isVaultTFile(f)) void this.indexer.handleFileDeleted(f.path); }));
-		this.registerEvent(this.app.vault.on("rename", (f, oldPath) => { if (isVaultTFile(f)) void this.indexer.handleFileRenamed(oldPath, f); }));
-		this.registerEvent(this.app.vault.on("modify", (f) => { if (isVaultTFile(f)) this.indexer.handleFileChanged(f); }));
+		this.registerEvent(
+			this.app.vault.on("delete", (f) => {
+				if (isVaultTFile(f)) {
+					invalidateSharedDocumentCachesByPath(f.path);
+					void this.indexer.handleFileDeleted(f.path);
+				}
+			})
+		);
+		this.registerEvent(
+			this.app.vault.on("rename", (f, oldPath) => {
+				if (isVaultTFile(f)) {
+					invalidateSharedDocumentCachesByPath(oldPath);
+					invalidateSharedDocumentCachesByPath(f.path);
+					void this.indexer.handleFileRenamed(oldPath, f);
+				}
+			})
+		);
+		this.registerEvent(
+			this.app.vault.on("modify", (f) => {
+				if (isVaultTFile(f)) {
+					invalidateSharedDocumentCachesByPath(f.path);
+					this.indexer.handleFileChanged(f);
+				}
+			})
+		);
 		this.registerEvent(this.app.vault.on("create", (f) => { if (isVaultTFile(f)) this.indexer.handleFileChanged(f); }));
 
 		if (this.settings.enableBackgroundSearchIndex && typeof this.app.workspace?.onLayoutReady === "function") {
@@ -573,6 +609,7 @@ export default class NeOfficeViewerPlugin extends Plugin implements NeOfficeSett
 	}
 
 	override onunload(): void {
+		clearAllSharedDocumentCaches();
 		this.indexer?.dispose();
 		this.cache?.close();
 		this.registry.clear();
@@ -670,6 +707,7 @@ export default class NeOfficeViewerPlugin extends Plugin implements NeOfficeSett
 	}
 
 	async clearCache(): Promise<void> {
+		clearAllSharedDocumentCaches();
 		this.indexer?.clearSkippedCache();
 		await this.cache?.clearAll();
 	}

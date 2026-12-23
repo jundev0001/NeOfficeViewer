@@ -26,6 +26,7 @@ const PPT_MARKER_RE = /\u27E6NEOFFICE_PPT_MATH_(\d+)\u27E7/g;
 const PROGRAMMATIC_LOCK_MS = 450;
 const THUMB_SLOT_H = 104;
 const THUMB_OVERSCAN = 4;
+const THUMB_HYDRATE_BATCH_SIZE = 2;
 
 export interface PptSessionInit {
 	containerEl: HTMLElement;
@@ -35,7 +36,19 @@ export interface PptSessionInit {
 	enableMathClickCopy: boolean;
 	embedRange?: { startIndex: number; endIndex: number };
 	embedSingle?: boolean;
+	initialRailVisible?: boolean;
+	initialEquationsBarVisible?: boolean;
+	onRailToggle?: (visible: boolean) => void;
+	onEquationsBarToggle?: (visible: boolean) => void;
 	onOutlineChange?: (items: DocumentOutlineItem[]) => void;
+	onReleaseDeck?: () => void;
+}
+
+interface RenderedThumbEntry {
+	slotEl: HTMLElement;
+	previewBox: HTMLElement;
+	hydrated: boolean;
+	dispose: (() => void) | null;
 }
 
 interface InternalPptSearchHit {
@@ -89,6 +102,9 @@ export class PptRenderSession implements FormatRenderSession {
 	private readonly filePath: string;
 	private readonly deck: LoadedPptDeck;
 	private readonly enableMathClickCopy: boolean;
+	private readonly onRailToggle?: (visible: boolean) => void;
+	private readonly onEquationsBarToggle?: (visible: boolean) => void;
+	private readonly onReleaseDeck?: () => void;
 	private readonly minSlideIndex: number;
 	private readonly maxSlideIndex: number;
 	private readonly isEmbedSingle: boolean;
@@ -117,10 +133,13 @@ export class PptRenderSession implements FormatRenderSession {
 	private readonly focusCounterEl: HTMLElement | null = null;
 	private readonly focusNextBtnEl: HTMLButtonElement | null = null;
 	private readonly outline: DocumentOutlineItem[];
-	private readonly renderedThumbs = new Map<number, { slotEl: HTMLElement; dispose: () => void }>();
+	private readonly renderedThumbs = new Map<number, RenderedThumbEntry>();
+	private readonly pendingThumbQueue: number[] = [];
+	private readonly pendingThumbSet = new Set<number>();
 
 	private currentSlideIndex: number;
 	private activeSlideDispose: (() => void) | null = null;
+	private thumbDrainRafId: number | null = null;
 	private railVisible = true;
 	private equationsBarVisible = true;
 	private speakerNotesVisible = false;
@@ -133,6 +152,7 @@ export class PptRenderSession implements FormatRenderSession {
 	private searchHits: InternalPptSearchHit[] = [];
 	private activeSearchMarks: HTMLElement[] = [];
 	private keydownListener: ((evt: KeyboardEvent) => void) | null = null;
+	private wheelListener: ((evt: WheelEvent) => void) | null = null;
 	private railScrollListener: (() => void) | null = null;
 	private resizeObserver: ResizeObserver | null = null;
 	private destroyed = false;
@@ -142,6 +162,11 @@ export class PptRenderSession implements FormatRenderSession {
 		this.deck = init.deck;
 		this.sanitizationReport = init.deck.sanitizationReport;
 		this.enableMathClickCopy = init.enableMathClickCopy;
+		this.onRailToggle = init.onRailToggle;
+		this.onEquationsBarToggle = init.onEquationsBarToggle;
+		this.onReleaseDeck = init.onReleaseDeck;
+		this.railVisible = init.initialRailVisible ?? true;
+		this.equationsBarVisible = init.initialEquationsBarVisible ?? true;
 		this.isEmbedSingle = Boolean(init.embedSingle);
 		this.isEmbedRange = Boolean(init.embedRange);
 
@@ -165,7 +190,13 @@ export class PptRenderSession implements FormatRenderSession {
 
 		const isFullViewer = !this.isEmbedSingle && !this.isEmbedRange;
 		if (isFullViewer) {
-			this.railEl = makeEl(doc, "aside", "ne-ppt-rail", undefined, { "aria-label": "Slide thumbnails" });
+			this.railEl = makeEl(
+				doc,
+				"aside",
+				this.railVisible ? "ne-ppt-rail" : "ne-ppt-rail ne-ppt-hidden",
+				undefined,
+				{ "aria-label": "Slide thumbnails" }
+			);
 			this.railTrackEl = makeEl(doc, "div", "ne-ppt-rail-track");
 			this.railTrackEl.style.setProperty("--ne-ppt-rail-height", `${total * THUMB_SLOT_H}px`);
 			this.railEl.appendChild(this.railTrackEl);
@@ -203,8 +234,20 @@ export class PptRenderSession implements FormatRenderSession {
 
 			if (isFullViewer) {
 				const actions = makeEl(doc, "div", "ne-ppt-nav-group");
-				this.railToggleBtnEl = makeBtn(doc, "ne-ppt-btn ne-ppt-rail-toggle-btn is-active", t("ppt.thumbnails"), () => this.toggleThumbnailsRail(), { "aria-pressed": "true", "aria-label": t("ppt.thumbnailsAria") });
-				this.equationsToggleBtnEl = makeBtn(doc, "ne-ppt-btn ne-ppt-equations-toggle-btn is-active", t("ppt.equations"), () => this.toggleEquationsBar(), { "aria-pressed": "true", "aria-label": t("ppt.equationsAria") });
+				this.railToggleBtnEl = makeBtn(
+					doc,
+					this.railVisible ? "ne-ppt-btn ne-ppt-rail-toggle-btn is-active" : "ne-ppt-btn ne-ppt-rail-toggle-btn",
+					t("ppt.thumbnails"),
+					() => this.toggleThumbnailsRail(),
+					{ "aria-pressed": String(this.railVisible), "aria-label": t("ppt.thumbnailsAria") }
+				);
+				this.equationsToggleBtnEl = makeBtn(
+					doc,
+					this.equationsBarVisible ? "ne-ppt-btn ne-ppt-equations-toggle-btn is-active" : "ne-ppt-btn ne-ppt-equations-toggle-btn",
+					t("ppt.equations"),
+					() => this.toggleEquationsBar(),
+					{ "aria-pressed": String(this.equationsBarVisible), "aria-label": t("ppt.equationsAria") }
+				);
 				this.notesToggleBtnEl = makeBtn(doc, "ne-ppt-btn ne-ppt-notes-toggle-btn", t("ppt.speakerNotes"), () => this.toggleSpeakerNotes(!this.speakerNotesVisible), { "aria-pressed": "false" });
 				const copyLinkBtn = makeBtn(doc, "ne-ppt-btn", t("ppt.copySlideLink"), () => {
 					void copyTextToClipboard(formatLocationLink(this.filePath, { kind: "slide", slide: this.currentSlideIndex + 1 }), t("ppt.copiedSlideLink"));
@@ -256,7 +299,7 @@ export class PptRenderSession implements FormatRenderSession {
 		this.bindEvents();
 		if (total > 0) {
 			this.goToSlide(this.currentSlideIndex, false);
-			this.renderVisibleThumbnails();
+			if (this.railVisible) this.renderVisibleThumbnails();
 		} else {
 			this.slideCanvasEl.textContent = "No slides found in this presentation.";
 			this.updateNavigationChrome();
@@ -294,6 +337,13 @@ export class PptRenderSession implements FormatRenderSession {
 				}
 			};
 			this.rootEl.addEventListener("keydown", this.keydownListener);
+			this.wheelListener = (evt: WheelEvent) => {
+				if (this.destroyed || (!evt.ctrlKey && !evt.metaKey)) return;
+				evt.preventDefault();
+				if (evt.deltaY === 0) return;
+				this.setZoom(this.zoom + (evt.deltaY < 0 ? 0.1 : -0.1));
+			};
+			this.slideViewportEl.addEventListener("wheel", this.wheelListener, { passive: false });
 		}
 		if (this.railEl) {
 			// Rail scroll ONLY refreshes virtualized thumbnails; never mutates currentSlideIndex (Issue #3).
@@ -306,21 +356,132 @@ export class PptRenderSession implements FormatRenderSession {
 		}
 	}
 
+	private getOwnerWindow(): Window | null {
+		return this.rootEl.ownerDocument.defaultView ?? (typeof window !== "undefined" ? window : null);
+	}
+
+	private enqueueThumbnail(idx: number): void {
+		if (this.pendingThumbSet.has(idx)) return;
+		this.pendingThumbSet.add(idx);
+		this.pendingThumbQueue.push(idx);
+	}
+
+	private hydrateThumbnail(idx: number): boolean {
+		if (this.destroyed) return false;
+		const entry = this.renderedThumbs.get(idx);
+		if (!entry || entry.hydrated) {
+			this.pendingThumbSet.delete(idx);
+			return false;
+		}
+		const slide = this.deck.slides[idx];
+		if (!slide) {
+			this.pendingThumbSet.delete(idx);
+			return false;
+		}
+		this.pendingThumbSet.delete(idx);
+		const doc = entry.previewBox.ownerDocument;
+		const rendered = this.deck.renderSlideElement(idx, doc);
+		hydrateFallbackMathMarkers(rendered.element, slide.mathPlaceholders, false);
+		const scaledInner = makeEl(doc, "div", "ne-ppt-thumb-canvas");
+		scaledInner.appendChild(rendered.element);
+		entry.previewBox.appendChild(scaledInner);
+		entry.dispose = rendered.dispose;
+		entry.hydrated = true;
+		return true;
+	}
+
+	private drainThumbBatch(): void {
+		if (this.destroyed || !this.railVisible) return;
+		let hydratedCount = 0;
+		while (hydratedCount < THUMB_HYDRATE_BATCH_SIZE && this.pendingThumbQueue.length > 0) {
+			const idx = this.pendingThumbQueue.shift();
+			if (idx === undefined) break;
+			if (!this.pendingThumbSet.delete(idx)) continue;
+			if (this.hydrateThumbnail(idx)) hydratedCount += 1;
+		}
+		if (this.pendingThumbQueue.length > 0 && !this.destroyed && this.railVisible) {
+			this.scheduleThumbDrain();
+		}
+	}
+
+	private scheduleThumbDrain(): void {
+		if (this.destroyed || !this.railVisible || this.thumbDrainRafId !== null || this.pendingThumbQueue.length === 0) {
+			return;
+		}
+		const win = this.getOwnerWindow();
+		if (win && typeof win.requestAnimationFrame === "function") {
+			this.thumbDrainRafId = win.requestAnimationFrame(() => {
+				this.thumbDrainRafId = null;
+				this.drainThumbBatch();
+			});
+		} else {
+			this.flushPendingThumbnails();
+		}
+	}
+
+	private cancelThumbDrain(): void {
+		if (this.thumbDrainRafId === null) return;
+		const id = this.thumbDrainRafId;
+		this.thumbDrainRafId = null;
+		const win = this.getOwnerWindow();
+		if (win && typeof win.cancelAnimationFrame === "function") {
+			win.cancelAnimationFrame(id);
+		}
+	}
+
+	flushPendingThumbnails(): void {
+		this.cancelThumbDrain();
+		if (this.destroyed || !this.railVisible) return;
+		while (this.pendingThumbQueue.length > 0) {
+			const idx = this.pendingThumbQueue.shift();
+			if (idx === undefined) break;
+			if (!this.pendingThumbSet.delete(idx)) continue;
+			this.hydrateThumbnail(idx);
+		}
+	}
+
 	private renderVisibleThumbnails(): void {
-		if (!this.railEl || !this.railTrackEl || this.destroyed || this.deck.slides.length === 0) return;
+		if (!this.railEl || !this.railTrackEl || !this.railVisible || this.destroyed || this.deck.slides.length === 0) return;
 		const total = this.deck.slides.length;
 		const scrollTop = this.railEl.scrollTop || 0;
 		const first = Math.max(0, Math.floor(scrollTop / THUMB_SLOT_H) - THUMB_OVERSCAN);
 		const last = Math.min(total - 1, Math.ceil((scrollTop + (this.railEl.clientHeight || 600)) / THUMB_SLOT_H) + THUMB_OVERSCAN);
 
+		let evictedAny = false;
 		for (const [idx, entry] of Array.from(this.renderedThumbs.entries())) {
-			if (idx < first || idx > last) { entry.dispose(); entry.slotEl.remove(); this.renderedThumbs.delete(idx); }
+			if (idx < first || idx > last) {
+				entry.dispose?.();
+				entry.slotEl.remove();
+				this.renderedThumbs.delete(idx);
+				this.pendingThumbSet.delete(idx);
+				evictedAny = true;
+			}
 		}
+		if (evictedAny && this.pendingThumbQueue.length > 0) {
+			let write = 0;
+			for (let i = 0; i < this.pendingThumbQueue.length; i += 1) {
+				const qIdx = this.pendingThumbQueue[i];
+				if (qIdx !== undefined && this.pendingThumbSet.has(qIdx)) {
+					this.pendingThumbQueue[write] = qIdx;
+					write += 1;
+				}
+			}
+			this.pendingThumbQueue.length = write;
+			if (write === 0) this.cancelThumbDrain();
+		}
+
 		const doc = this.railEl.ownerDocument;
 		const thumbScale = Math.min(144 / Math.max(1, this.deck.width), 82 / Math.max(1, this.deck.height));
 		for (let idx = first; idx <= last; idx += 1) {
 			const existing = this.renderedThumbs.get(idx);
-			if (existing) { existing.slotEl.classList.toggle("is-active", idx === this.currentSlideIndex); continue; }
+			if (existing) {
+				existing.slotEl.classList.toggle("is-active", idx === this.currentSlideIndex);
+				if (!existing.hydrated) {
+					if (idx === this.currentSlideIndex) this.hydrateThumbnail(idx);
+					else this.enqueueThumbnail(idx);
+				}
+				continue;
+			}
 			const slide = this.deck.slides[idx];
 			if (!slide) continue;
 			const slotEl = makeBtn(doc, idx === this.currentSlideIndex ? "ne-ppt-thumb-item is-active" : "ne-ppt-thumb-item", "", () => this.goToSlide(idx, true), {
@@ -330,14 +491,18 @@ export class PptRenderSession implements FormatRenderSession {
 			slotEl.style.setProperty("--ne-thumb-y", `${idx * THUMB_SLOT_H}px`);
 			const previewBox = makeEl(doc, "div", "ne-ppt-thumb-preview ne-office-paper");
 			setCssVars(previewBox, { "--ne-thumb-scale": String(thumbScale), "--ne-ppt-width": `${this.deck.width}px`, "--ne-ppt-height": `${this.deck.height}px` });
-			const rendered = this.deck.renderSlideElement(idx, doc);
-			hydrateFallbackMathMarkers(rendered.element, slide.mathPlaceholders, false);
-			const scaledInner = makeEl(doc, "div", "ne-ppt-thumb-canvas");
-			scaledInner.appendChild(rendered.element);
-			previewBox.appendChild(scaledInner);
 			slotEl.append(makeEl(doc, "span", "ne-ppt-thumb-num", String(slide.slideNumber)), previewBox);
 			this.railTrackEl.appendChild(slotEl);
-			this.renderedThumbs.set(idx, { slotEl, dispose: rendered.dispose });
+			this.renderedThumbs.set(idx, { slotEl, previewBox, hydrated: false, dispose: null });
+			if (idx === this.currentSlideIndex) {
+				this.hydrateThumbnail(idx);
+			} else {
+				this.enqueueThumbnail(idx);
+			}
+		}
+
+		if (this.pendingThumbQueue.length > 0) {
+			this.scheduleThumbDrain();
 		}
 	}
 
@@ -381,7 +546,7 @@ export class PptRenderSession implements FormatRenderSession {
 		this.updateNavigationChrome();
 		this.updateEquationsBar(slideModel);
 		this.updateSpeakerNotesDrawer(slideModel);
-		if (this.railEl) { this.ensureActiveThumbnailVisible(); this.renderVisibleThumbnails(); }
+		if (this.railEl && this.railVisible) { this.ensureActiveThumbnailVisible(); this.renderVisibleThumbnails(); }
 		return true;
 	}
 
@@ -533,18 +698,29 @@ export class PptRenderSession implements FormatRenderSession {
 
 	toggleThumbnailsRail(visible?: boolean): void {
 		if (this.destroyed || this.isEmbedSingle || this.isEmbedRange || !this.railEl) return;
-		this.railVisible = visible ?? !this.railVisible;
+		const next = visible ?? !this.railVisible;
+		const changed = next !== this.railVisible;
+		this.railVisible = next;
 		this.railEl.classList.toggle("ne-ppt-hidden", !this.railVisible);
 		syncToggleBtn(this.railToggleBtnEl, this.railVisible);
-		if (this.railVisible) { this.ensureActiveThumbnailVisible(); this.renderVisibleThumbnails(); }
+		if (this.railVisible) {
+			this.ensureActiveThumbnailVisible();
+			this.renderVisibleThumbnails();
+		} else {
+			this.cancelThumbDrain();
+		}
+		if (changed) this.onRailToggle?.(this.railVisible);
 		this.scheduleFitScale();
 	}
 
 	toggleEquationsBar(visible?: boolean): void {
 		if (this.destroyed || this.isEmbedSingle || this.isEmbedRange) return;
-		this.equationsBarVisible = visible ?? !this.equationsBarVisible;
+		const next = visible ?? !this.equationsBarVisible;
+		const changed = next !== this.equationsBarVisible;
+		this.equationsBarVisible = next;
 		syncToggleBtn(this.equationsToggleBtnEl, this.equationsBarVisible);
 		this.updateEquationsBar(this.getCurrentSlideModel());
+		if (changed) this.onEquationsBarToggle?.(this.equationsBarVisible);
 		this.scheduleFitScale();
 	}
 
@@ -595,21 +771,26 @@ export class PptRenderSession implements FormatRenderSession {
 	destroy(): void {
 		if (this.destroyed) return;
 		this.destroyed = true;
+		this.cancelThumbDrain();
+		this.pendingThumbQueue.length = 0;
+		this.pendingThumbSet.clear();
 		this.focusMode = false;
 		this.rootEl.classList.remove("ne-ppt-focus-mode");
 		this.focusAncestorEl?.classList.remove("ne-ppt-focus-mode");
 		this.focusAncestorEl = null;
 		this.clearSearch();
 		if (this.keydownListener) this.rootEl.removeEventListener("keydown", this.keydownListener);
+		if (this.wheelListener) this.slideViewportEl.removeEventListener("wheel", this.wheelListener);
 		if (this.railEl && this.railScrollListener) this.railEl.removeEventListener("scroll", this.railScrollListener);
-		this.keydownListener = this.railScrollListener = null;
+		this.keydownListener = this.wheelListener = this.railScrollListener = null;
 		this.resizeObserver?.disconnect();
 		this.resizeObserver = null;
 		this.activeSlideDispose?.();
 		this.activeSlideDispose = null;
-		for (const thumb of this.renderedThumbs.values()) thumb.dispose();
+		for (const thumb of this.renderedThumbs.values()) thumb.dispose?.();
 		this.renderedThumbs.clear();
-		this.deck.disposeDeck();
+		if (this.onReleaseDeck) this.onReleaseDeck();
+		else this.deck.disposeDeck();
 		this.rootEl.remove();
 	}
 }
