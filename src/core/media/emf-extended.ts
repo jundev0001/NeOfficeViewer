@@ -1,3 +1,4 @@
+import { isLegacySymbolFont, mapSymbolFontText } from "../ooxml/symbol-font-unicode";
 import { isBmpBuffer, parseDibHeader } from "./dib-bmp";
 import type { MetafileDimensions } from "./metafile-decoder";
 import { isTiffBuffer, rgbaToPngBytes, tiffFirstPageToPng } from "./tiff-decoder";
@@ -452,7 +453,7 @@ function decodeDibToRgba(bmi: Uint8Array, bits: Uint8Array, opts?: DibDecodeOpts
 interface Affine { m11: number; m12: number; m21: number; m22: number; dx: number; dy: number; }
 interface GdiPen { kind: "pen"; isNull: boolean; color: string; width: number; style: number; isGeometric: boolean; lineCap: "round" | "square" | "butt"; lineJoin: "round" | "bevel" | "miter"; dashEntries?: number[]; }
 interface GdiBrush { kind: "brush"; isNull: boolean; color: string; }
-interface GdiFont { kind: "font"; faceName: string; height: number; escapement: number; weight: number; italic: boolean; underline: boolean; strikeOut: boolean; }
+interface GdiFont { kind: "font"; faceName: string; height: number; escapement: number; weight: number; italic: boolean; underline: boolean; strikeOut: boolean; charSet: number; }
 type GdiObj = GdiPen | GdiBrush | GdiFont;
 interface GdiDc {
 	world: Affine; mapMode: number; winOrgX: number; winOrgY: number; winExtX: number; winExtY: number;
@@ -471,7 +472,7 @@ const applyMat = (m: Affine, x: number, y: number): [number, number] => [x * m.m
 
 const mkBrush = (color: string, isNull = false): GdiBrush => ({ kind: "brush", isNull, color });
 const mkPen = (color: string, isNull = false, width = 1): GdiPen => ({ kind: "pen", isNull, color, width, style: isNull ? 5 : 0, isGeometric: false, lineCap: "round", lineJoin: "round" });
-const mkFont = (faceName: string): GdiFont => ({ kind: "font", faceName, height: 12, escapement: 0, weight: 400, italic: false, underline: false, strikeOut: false });
+const mkFont = (faceName: string): GdiFont => ({ kind: "font", faceName, height: 12, escapement: 0, weight: 400, italic: false, underline: false, strikeOut: false, charSet: 0 });
 
 const STOCK_WHITE_BRUSH = mkBrush("#ffffff"), STOCK_NULL_BRUSH = mkBrush("none", true);
 const STOCK_BLACK_PEN = mkPen("#000000"), STOCK_SANS = mkFont("sans-serif"), STOCK_MONO = mkFont("monospace");
@@ -507,6 +508,268 @@ const decodeAnsi = (slice: Uint8Array): string => {
 	if (!ansiDec) { try { ansiDec = new TextDecoder("windows-1252"); } catch { ansiDec = new TextDecoder("utf-8"); } }
 	return ansiDec.decode(slice);
 };
+
+const CHARSET_ENCODINGS: Readonly<Record<number, string>> = {
+	128: "shift_jis",
+	129: "euc-kr",
+	134: "gbk",
+	136: "big5",
+	161: "windows-1253",
+	162: "windows-1254",
+	163: "windows-1258",
+	177: "windows-1255",
+	178: "windows-1256",
+	186: "windows-1257",
+	204: "windows-1251",
+	222: "windows-874",
+	238: "windows-1250",
+};
+const charsetDecoders = new Map<string, TextDecoder | null>();
+
+function decodeAnsiWithCharset(slice: Uint8Array, charSet: number): string {
+	const nul = slice.indexOf(0);
+	const trimmed = nul >= 0 ? slice.subarray(0, nul) : slice;
+	const label = CHARSET_ENCODINGS[charSet];
+	if (!label) return decodeAnsi(trimmed);
+	let dec = charsetDecoders.get(label);
+	if (dec === undefined) {
+		try { dec = new TextDecoder(label); } catch { dec = null; }
+		charsetDecoders.set(label, dec);
+	}
+	return dec ? dec.decode(trimmed) : decodeAnsi(trimmed);
+}
+
+function decodeRawBytesZ(bytes: Uint8Array, off: number, maxChars: number): string {
+	let out = "";
+	for (let i = 0; i < maxChars && off + i < bytes.byteLength; i++) {
+		const code = bytes[off + i] ?? 0;
+		if (!code) break;
+		out += String.fromCharCode(code);
+	}
+	return out;
+}
+
+const GENERIC_FONT_FAMILIES = new Set(["sans-serif", "serif", "monospace", "cursive", "fantasy", "system-ui"]);
+const UNICODE_MATH_SYMBOL_STACK = "'Cambria Math', 'STIX Two Math', 'Segoe UI Symbol', 'Apple Symbols', 'Noto Sans Symbols 2', serif";
+const UNICODE_SYMBOL_STACK = "'Segoe UI Symbol', 'Apple Symbols', 'Noto Sans Symbols 2', 'Cambria Math', sans-serif";
+const KO_SANS_FALLBACK = ["Apple SD Gothic Neo", "Pretendard", "Malgun Gothic", "Noto Sans KR", "sans-serif"] as const;
+const KO_SERIF_FALLBACK = ["Batang", "AppleMyungjo", "Noto Serif KR", "Georgia", "serif"] as const;
+
+const PS_STYLE_MT_RE = /(?:Bold|Italic|Oblique|Regular|Light|Medium|SemiBold|ExtraBold|UltraBold|ExtraLight|UltraLight|SemiLight|Black|Heavy|Thin)MT$/i;
+const SEP_ITALIC_RE = /^(.*?)[\s_-]+(?:italic|oblique)$/i;
+const CAMEL_ITALIC_RE = /^(.*[a-z])(?:Italic|Oblique)$/;
+const KO_WEIGHT_RE = /^(.*?)[\s_-]*(엑스트라볼드체|울트라볼드체|세미볼드체|엑스트라라이트체|울트라라이트체|볼드체|미디엄체|라이트체|헤비체|블랙체|씬체|일반체)$/;
+const SEP_WEIGHT_RE = /^(.*?)[\s_-]+(ExtraBold|UltraBold|SemiBold|DemiBold|ExtraLight|UltraLight|SemiLight|Bold|Medium|Light|Black|Heavy|Thin|Regular)$/i;
+const CAMEL_WEIGHT_RE = /^(.*[a-z])(ExtraBold|UltraBold|SemiBold|DemiBold|ExtraLight|UltraLight|SemiLight|Bold|Medium|Light|Black|Heavy|Thin|Regular)$/;
+
+const WEIGHT_BY_TOKEN: Readonly<Record<string, number>> = {
+	thin: 100, "씬체": 100,
+	extralight: 200, ultralight: 200, "엑스트라라이트체": 200, "울트라라이트체": 200,
+	light: 300, semilight: 300, "라이트체": 300,
+	regular: 400, "일반체": 400,
+	medium: 500, "미디엄체": 500,
+	semibold: 600, demibold: 600, "세미볼드체": 600,
+	bold: 700, "볼드체": 700,
+	extrabold: 800, ultrabold: 800, "엑스트라볼드체": 800, "울트라볼드체": 800,
+	black: 900, heavy: 900, "헤비체": 900, "블랙체": 900,
+};
+
+const TEX_CMMI_RE = /^CMMI\d*$/i;
+const TEX_CMMIB_RE = /^CMMIB\d*$/i;
+const TEX_CMR_RE = /^CMR\d*$/i;
+const TEX_CMBX_RE = /^CMBX\d*$/i;
+const TEX_CMTI_RE = /^CMTI\d*$/i;
+const TEX_CMBXTI_RE = /^CMBXTI\d*$/i;
+const TEX_CMSY_EX_RE = /^CM(?:SY|EX)\d*$/i;
+
+function formatFontToken(raw: string): string {
+	const cleaned = raw.replace(/['",;]+/g, "").trim();
+	if (!cleaned) return "";
+	const lower = cleaned.toLowerCase();
+	if (GENERIC_FONT_FAMILIES.has(lower)) return lower;
+	return /^[A-Za-z][A-Za-z0-9-]*$/.test(cleaned) ? cleaned : `'${cleaned}'`;
+}
+
+function buildFontStack(families: readonly string[]): string {
+	const seen = new Set<string>();
+	const out: string[] = [];
+	for (const raw of families) {
+		const cleaned = raw.replace(/['",;]+/g, "").trim();
+		if (!cleaned) continue;
+		const key = cleaned.toLowerCase();
+		if (seen.has(key)) continue;
+		seen.add(key);
+		out.push(formatFontToken(cleaned));
+	}
+	return out.join(", ");
+}
+
+/** Resolves a GDI `LOGFONT` face name and style into a self-contained cross-platform SVG font stack. */
+export function resolveEmfSvgFont(
+	faceName: string,
+	weight: number,
+	italic: boolean
+): { fontFamily: string; weight: number; italic: boolean } {
+	const trimmed = faceName.replace(/['",;]+/g, "").trim();
+	if (!trimmed) return { fontFamily: "sans-serif", weight, italic };
+	if (GENERIC_FONT_FAMILIES.has(trimmed.toLowerCase())) {
+		return { fontFamily: trimmed.toLowerCase(), weight, italic };
+	}
+
+	// TeX Computer Modern families (common in LaTeX/matplotlib/Keynote EMF equations)
+	if (TEX_CMMI_RE.test(trimmed) || TEX_CMMIB_RE.test(trimmed)) {
+		const isBold = TEX_CMMIB_RE.test(trimmed);
+		return {
+			fontFamily: `'${trimmed}', 'Latin Modern Math', 'Cambria Math', 'STIX Two Math', 'Times New Roman', serif`,
+			weight: isBold ? Math.max(weight, 700) : weight,
+			italic: true,
+		};
+	}
+	if (TEX_CMR_RE.test(trimmed) || TEX_CMBX_RE.test(trimmed) || TEX_CMTI_RE.test(trimmed) || TEX_CMBXTI_RE.test(trimmed)) {
+		const isBold = TEX_CMBX_RE.test(trimmed) || TEX_CMBXTI_RE.test(trimmed);
+		const isIt = TEX_CMTI_RE.test(trimmed) || TEX_CMBXTI_RE.test(trimmed);
+		return {
+			fontFamily: `'${trimmed}', 'Latin Modern Roman', 'Cambria Math', 'Times New Roman', serif`,
+			weight: isBold ? Math.max(weight, 700) : weight,
+			italic: italic || isIt,
+		};
+	}
+	if (TEX_CMSY_EX_RE.test(trimmed)) {
+		return {
+			fontFamily: `'${trimmed}', 'Latin Modern Math', 'Cambria Math', 'STIX Two Math', serif`,
+			weight,
+			italic,
+		};
+	}
+
+	let base = trimmed;
+	let inferredWeight: number | undefined;
+	let inferredItalic = false;
+
+	if (PS_STYLE_MT_RE.test(base)) base = base.slice(0, -2);
+	for (let step = 0; step < 4; step++) {
+		const itMatch = SEP_ITALIC_RE.exec(base) ?? CAMEL_ITALIC_RE.exec(base);
+		if (itMatch?.[1]?.trim()) {
+			inferredItalic = true;
+			base = itMatch[1].trim();
+			continue;
+		}
+		const koMatch = KO_WEIGHT_RE.exec(base);
+		if (koMatch?.[1]?.trim() && koMatch[2]) {
+			if (inferredWeight === undefined) inferredWeight = WEIGHT_BY_TOKEN[koMatch[2]];
+			base = koMatch[1].trim();
+			continue;
+		}
+		const wtMatch = SEP_WEIGHT_RE.exec(base) ?? CAMEL_WEIGHT_RE.exec(base);
+		if (wtMatch?.[1]?.trim() && wtMatch[2]) {
+			if (inferredWeight === undefined) inferredWeight = WEIGHT_BY_TOKEN[wtMatch[2].toLowerCase()];
+			base = wtMatch[1].trim();
+			continue;
+		}
+		break;
+	}
+
+	const finalWeight = (weight === 0 || weight === 400) && inferredWeight !== undefined ? inferredWeight : weight;
+	const finalItalic = italic || inferredItalic;
+	const norm = base.toLowerCase().replace(/\s+/g, " ");
+
+	let fontFamily: string;
+	if (norm === "helvetica" || norm === "helvetica neue" || norm === "helveticaneue") {
+		fontFamily = buildFontStack(["Helvetica Neue", "Helvetica", "Arial", "Liberation Sans", "sans-serif"]);
+	} else if (norm === "arial" || norm === "arialmt") {
+		fontFamily = buildFontStack(["Arial", "Helvetica Neue", "Helvetica", "Liberation Sans", "sans-serif"]);
+	} else if (norm === "times" || norm === "times-roman" || norm === "times new roman" || norm === "timesnewromanpsmt" || norm === "timesnewromanps") {
+		fontFamily = buildFontStack(["Times New Roman", "Times", "Liberation Serif", "Georgia", "serif"]);
+	} else if (norm === "calibri") {
+		fontFamily = buildFontStack(["Calibri", "Carlito", "Helvetica Neue", "Arial", "sans-serif"]);
+	} else if (norm === "cambria") {
+		fontFamily = buildFontStack(["Cambria", "Caladea", "Georgia", "serif"]);
+	} else if (norm === "cambria math") {
+		fontFamily = buildFontStack(["Cambria Math", "STIX Two Math", "Cambria", "Georgia", "serif"]);
+	} else if (norm === "consolas") {
+		fontFamily = buildFontStack(["Consolas", "Courier New", "Menlo", "Monaco", "monospace"]);
+	} else if (norm === "courier") {
+		fontFamily = buildFontStack(["Courier", "Courier New", "Consolas", "Menlo", "Monaco", "monospace"]);
+	} else if (norm === "courier new" || norm === "couriernewpsmt" || norm === "couriernewps") {
+		fontFamily = buildFontStack(["Courier New", "Consolas", "Menlo", "Monaco", "monospace"]);
+	} else if (norm === "gill sans" || norm === "gill sans mt") {
+		fontFamily = buildFontStack([base, "Gill Sans", "Gill Sans MT", "Calibri", "sans-serif"]);
+	} else if (norm === "d2coding") {
+		fontFamily = buildFontStack(["D2Coding", "Consolas", "Menlo", "monospace"]);
+	} else if (
+		norm.startsWith("apple sd 산돌고딕 neo") || norm === "apple sd gothic neo" || norm === "applesdgothicneo" ||
+		norm === "맑은 고딕" || norm === "malgun gothic" ||
+		norm === "굴림" || norm === "굴림체" || norm === "gulim" || norm === "gulimche" ||
+		norm === "돋움" || norm === "돋움체" || norm === "dotum" || norm === "dotumche" ||
+		norm === "나눔고딕" || norm === "nanumgothic" || norm === "nanum gothic" ||
+		norm === "pretendard" || norm === "noto sans kr" || norm === "noto sans cjk kr"
+	) {
+		const extras: string[] = [base];
+		if (norm === "맑은 고딕") extras.push("Malgun Gothic");
+		else if (norm === "굴림" || norm === "굴림체") extras.push("Gulim");
+		else if (norm === "돋움" || norm === "돋움체") extras.push("Dotum");
+		else if (norm === "나눔고딕") extras.push("NanumGothic");
+		fontFamily = buildFontStack([...extras, ...KO_SANS_FALLBACK]);
+	} else if (
+		norm === "바탕" || norm === "바탕체" || norm === "batang" || norm === "batangche" ||
+		norm === "궁서" || norm === "궁서체" || norm === "gungsuh" || norm === "gungso" ||
+		norm === "applemyungjo" || norm === "애플명조" ||
+		norm === "나눔명조" || norm === "nanummyeongjo" || norm === "nanum myeongjo" ||
+		norm === "noto serif kr"
+	) {
+		const extras: string[] = [base];
+		if (norm === "궁서" || norm === "궁서체") extras.push("Gungsuh");
+		else if (norm === "나눔명조") extras.push("NanumMyeongjo");
+		fontFamily = buildFontStack([...extras, ...KO_SERIF_FALLBACK]);
+	} else {
+		fontFamily = formatFontToken(base) || "sans-serif";
+	}
+
+	return { fontFamily, weight: finalWeight, italic: finalItalic };
+}
+
+function resolveLegacySymbolText(clean: string, faceName: string): { fontFamily: string; innerMarkup: string } {
+	const normFace = faceName.trim().toLowerCase().replace(/\s+/g, " ");
+	const unicodeStack = normFace === "symbol" || normFace === "mt extra" || normFace === "mtextra"
+		? UNICODE_MATH_SYMBOL_STACK
+		: UNICODE_SYMBOL_STACK;
+	const segments: Array<{ text: string; legacy: boolean }> = [];
+	let hasMapped = false;
+	let hasLegacy = false;
+
+	for (const ch of clean) {
+		const cp = ch.codePointAt(0);
+		if (cp === undefined) continue;
+		const mapped = mapSymbolFontText(ch, faceName);
+		let keepLegacy = false;
+		if (mapped !== ch) {
+			hasMapped = true;
+		} else if (cp >= 0x20 && cp <= 0xff) {
+			const pua = String.fromCharCode(0xf000 + cp);
+			if (mapSymbolFontText(pua, faceName) !== pua) {
+				hasMapped = true;
+			} else {
+				keepLegacy = true;
+			}
+		} else if (cp >= 0xf000 && cp <= 0xf0ff) {
+			keepLegacy = true;
+		}
+		if (keepLegacy) hasLegacy = true;
+		const outChar = keepLegacy ? ch : mapped;
+		const last = segments[segments.length - 1];
+		if (last && last.legacy === keepLegacy) last.text += outChar;
+		else segments.push({ text: outChar, legacy: keepLegacy });
+	}
+
+	const origFont = formatFontToken(faceName) || faceName;
+	if (!hasMapped) return { fontFamily: origFont, innerMarkup: escXml(clean, false) };
+	if (!hasLegacy) return { fontFamily: unicodeStack, innerMarkup: escXml(segments.map((s) => s.text).join(""), false) };
+	const origAttr = escXml(origFont, true);
+	const innerMarkup = segments
+		.map((s) => (s.legacy ? `<tspan font-family="${origAttr}">${escXml(s.text, false)}</tspan>` : escXml(s.text, false)))
+		.join("");
+	return { fontFamily: unicodeStack, innerMarkup };
+}
 
 /** Pure TypeScript GDI EMF-to-SVG renderer covering text, gradients, bitmaps, transforms, paths, and clipping. */
 export function tryRenderExtendedGdiEmf(bytes: Uint8Array, dims: MetafileDimensions): string | null {
@@ -775,6 +1038,7 @@ export function tryRenderExtendedGdiEmf(bytes: Uint8Array, dims: MetafileDimensi
 							kind: "font", faceName: decodeUtf16LeZ(bytes, off + 40, 32).trim() || "sans-serif",
 							height: lfH ? Math.abs(lfH) : 12, escapement: i32(20), weight: i32(28),
 							italic: (bytes[off + 32] ?? 0) !== 0, underline: (bytes[off + 33] ?? 0) !== 0, strikeOut: (bytes[off + 34] ?? 0) !== 0,
+							charSet: bytes[off + 35] ?? 0,
 						});
 					}
 					break;
@@ -958,9 +1222,14 @@ export function tryRenderExtendedGdiEmf(bytes: Uint8Array, dims: MetafileDimensi
 							}
 						}
 						if ((fOpts & 0x10) === 0 && nChars > 0 && offStr >= 56) {
+							const isLegacySym = isLegacySymbolFont(dc.font.faceName);
 							const raw = recType === 84
 								? (offStr + nChars * 2 <= recSize ? decodeUtf16LeZ(bytes, off + offStr, nChars) : "")
-								: (offStr + nChars <= recSize ? decodeAnsi(bytes.subarray(off + offStr, off + offStr + nChars)).replace(/\0.*$/, "") : "");
+								: (offStr + nChars <= recSize
+									? (isLegacySym
+										? decodeRawBytesZ(bytes, off + offStr, nChars)
+										: decodeAnsiWithCharset(bytes.subarray(off + offStr, off + offStr + nChars), dc.font.charSet))
+									: "");
 							const clean = stripCtrlChars(raw);
 							if (clean) {
 								const [sx, sy] = applyMat(t, refX, refY), scX = Math.hypot(t.m11, t.m12), scY = Math.hypot(t.m21, t.m22);
@@ -968,13 +1237,22 @@ export function tryRenderExtendedGdiEmf(bytes: Uint8Array, dims: MetafileDimensi
 								const hA = dc.textAlign & 6, vA = dc.textAlign & 24;
 								const anchor = hA === 2 ? ' text-anchor="end"' : hA === 6 ? ' text-anchor="middle"' : "";
 								const base = vA === 24 ? ' dominant-baseline="alphabetic"' : vA === 8 ? ' dominant-baseline="text-after-edge"' : ' dominant-baseline="text-before-edge"';
-								const wt = dc.font.weight >= 700 ? ' font-weight="700"' : "", it = dc.font.italic ? ' font-style="italic"' : "";
+								const resolvedFont = isLegacySym
+									? { fontFamily: "", weight: dc.font.weight, italic: dc.font.italic }
+									: resolveEmfSvgFont(dc.font.faceName, dc.font.weight, dc.font.italic);
+								const symRes = isLegacySym ? resolveLegacySymbolText(clean, dc.font.faceName) : null;
+								const fontFamily = symRes ? symRes.fontFamily : resolvedFont.fontFamily;
+								const textContentMarkup = symRes ? symRes.innerMarkup : escXml(clean, false);
+								const normWt = resolvedFont.weight >= 600 || (resolvedFont.weight > 0 && resolvedFont.weight <= 300)
+									? Math.min(900, Math.max(100, Math.round(resolvedFont.weight / 100) * 100))
+									: 0;
+								const wt = normWt ? ` font-weight="${normWt}"` : "", it = resolvedFont.italic ? ' font-style="italic"' : "";
 								const deco = dc.font.underline && dc.font.strikeOut ? ' text-decoration="underline line-through"' : dc.font.underline ? ' text-decoration="underline"' : dc.font.strikeOut ? ' text-decoration="line-through"' : "";
 								const rot = (Math.abs(t.m12) > 1e-6 || Math.abs(t.m21) > 1e-6 ? (Math.atan2(t.m12, t.m11) * 180) / Math.PI : 0) - dc.font.escapement / 10;
 								const xfs: string[] = [];
 								if (Math.abs(rot) > 0.05) xfs.push(`rotate(${fmtNum(rot)} ${fmtNum(sx)} ${fmtNum(sy)})`);
 								if (scY > 0 && Math.abs(scX / scY - 1) > 0.05) xfs.push(`translate(${fmtNum(sx)} ${fmtNum(sy)}) scale(${fmtNum(scX / scY)} 1) translate(${fmtNum(-sx)} ${fmtNum(-sy)})`);
-								emit(`<text x="${fmtNum(sx)}" y="${fmtNum(sy)}" fill="${dc.textColor}" font-family="${escXml(dc.font.faceName, true)}" font-size="${fmtNum(fs)}"${wt}${it}${deco}${anchor}${base}${xfs.length ? ` transform="${xfs.join(" ")}"` : ""}>${escXml(clean, false)}</text>`);
+								emit(`<text x="${fmtNum(sx)}" y="${fmtNum(sy)}" fill="${dc.textColor}" font-family="${escXml(fontFamily, true)}" font-size="${fmtNum(fs)}"${wt}${it}${deco}${anchor}${base}${xfs.length ? ` transform="${xfs.join(" ")}"` : ""}>${textContentMarkup}</text>`);
 							}
 						}
 					}

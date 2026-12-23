@@ -1,5 +1,10 @@
-import { loadPptxDeck, PPTX_EMBEDDED_FONT_LIMITS } from "../src/formats/ppt/pptx-loader";
+import {
+	deobfuscateOdttfFont,
+	loadPptxDeck,
+	PPTX_EMBEDDED_FONT_LIMITS,
+} from "../src/formats/ppt/pptx-loader";
 import { unzipSync, zipSync } from "fflate";
+import UTIF from "utif2";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	parseEmbedSubpath,
@@ -1214,5 +1219,400 @@ describe("PowerPoint Viewer Suite (.pptx / .pptm)", () => {
 		expect(markdown).not.toContain("> 1");
 
 		session.destroy();
+	});
+
+	it("lazily transcodes PPTX TIFF/EMF media on slide render and caches results per deck", async () => {
+		const rgba = new Uint8Array([
+			255, 0, 0, 255, 0, 255, 0, 255,
+			0, 0, 255, 255, 255, 255, 0, 255,
+		]);
+		const tiffBytes = new Uint8Array(UTIF.encodeImage(rgba, 2, 2));
+
+		const emfHeaderSize = 88;
+		const emfRectSize = 24;
+		const emfEofSize = 20;
+		const emfBytes = new Uint8Array(emfHeaderSize + emfRectSize + emfEofSize);
+		const ev = new DataView(emfBytes.buffer);
+		ev.setUint32(0, 1, true);
+		ev.setUint32(4, emfHeaderSize, true);
+		ev.setInt32(16, 120, true);
+		ev.setInt32(20, 80, true);
+		ev.setInt32(32, 3200, true);
+		ev.setInt32(36, 2100, true);
+		ev.setUint32(40, 0x464d4520, true);
+		ev.setUint32(44, 0x00010000, true);
+		ev.setUint32(48, emfBytes.byteLength, true);
+		ev.setUint32(52, 3, true);
+		ev.setUint16(56, 1, true);
+		ev.setInt32(72, 1024, true);
+		ev.setInt32(76, 768, true);
+		ev.setInt32(80, 320, true);
+		ev.setInt32(84, 240, true);
+		ev.setUint32(emfHeaderSize, 43, true);
+		ev.setUint32(emfHeaderSize + 4, emfRectSize, true);
+		ev.setInt32(emfHeaderSize + 8, 5, true);
+		ev.setInt32(emfHeaderSize + 12, 5, true);
+		ev.setInt32(emfHeaderSize + 16, 110, true);
+		ev.setInt32(emfHeaderSize + 20, 70, true);
+		const eofOff = emfHeaderSize + emfRectSize;
+		ev.setUint32(eofOff, 14, true);
+		ev.setUint32(eofOff + 4, emfEofSize, true);
+		ev.setUint32(eofOff + 12, 16, true);
+		ev.setUint32(eofOff + 16, emfEofSize, true);
+
+		const makePicXml = (id: number, relId: string): string => `
+      <p:pic>
+        <p:nvPicPr>
+          <p:cNvPr id="${id}" name="Pic ${id}"/>
+          <p:cNvPicPr/>
+          <p:nvPr/>
+        </p:nvPicPr>
+        <p:blipFill>
+          <a:blip r:embed="${relId}"/>
+          <a:stretch><a:fillRect/></a:stretch>
+        </p:blipFill>
+        <p:spPr>
+          <a:xfrm><a:off x="457200" y="1600200"/><a:ext cx="2286000" cy="1524000"/></a:xfrm>
+          <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+        </p:spPr>
+      </p:pic>`;
+
+		const entries = unzipSync(
+			buildSyntheticPptx([
+				{ title: "Slide One TIFF", bodyShapesXml: makePicXml(10, "rIdImg1") },
+				{ title: "Slide Two EMF", bodyShapesXml: makePicXml(11, "rIdImg2") },
+			])
+		);
+		entries["ppt/media/image1.tif"] = tiffBytes;
+		entries["ppt/media/image2.emf"] = emfBytes;
+		entries["ppt/slides/_rels/slide1.xml.rels"] = utf8Encoder.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdLayout" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+  <Relationship Id="rIdImg1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.tif"/>
+</Relationships>`);
+		entries["ppt/slides/_rels/slide2.xml.rels"] = utf8Encoder.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdLayout" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+  <Relationship Id="rIdImg2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image2.emf"/>
+</Relationships>`);
+
+		const createdBlobs: Blob[] = [];
+		const revokedUrls: string[] = [];
+		const origCreateObjectURLDesc = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+		const origRevokeObjectURLDesc = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
+		let blobSeq = 0;
+		Object.defineProperty(URL, "createObjectURL", {
+			value: vi.fn((obj: Blob | MediaSource) => {
+				if (obj instanceof Blob) createdBlobs.push(obj);
+				blobSeq += 1;
+				return `blob:mock-${blobSeq}`;
+			}),
+			configurable: true,
+			writable: true,
+		});
+		Object.defineProperty(URL, "revokeObjectURL", {
+			value: vi.fn((url: string) => {
+				revokedUrls.push(url);
+			}),
+			configurable: true,
+			writable: true,
+		});
+
+		try {
+			const deck = await loadPptxDeck(zipSync(entries), { extension: "pptx" });
+			try {
+				expect(deck.mediaResolver?.totalCount).toBe(2);
+				expect(deck.mediaResolver?.totalBytes).toBe(tiffBytes.byteLength + emfBytes.byteLength);
+				expect(deck.mediaResolver?.loadedCount).toBe(0);
+				expect(deck.mediaResolver?.loadedBytes).toBe(0);
+
+				// Rendering slide 1 transcodes ONLY slide 1's TIFF -> PNG
+				const r1 = deck.renderSlideElement(0, document);
+				await r1.ready;
+				expect(deck.mediaResolver?.loadedCount).toBe(1);
+				expect(deck.mediaResolver?.loadedBytes).toBeGreaterThan(0);
+				expect(createdBlobs.length).toBe(1);
+				expect(createdBlobs[0]?.type).toBe("image/png");
+				const img1 = r1.element.querySelector("img");
+				expect(img1).not.toBeNull();
+				expect(img1?.classList.contains("ne-preserve-color")).toBe(true);
+				r1.dispose();
+
+				// Re-rendering slide 1 hits resolver & mediaUrlCache with zero re-transcoding
+				const r1Again = deck.renderSlideElement(0, document);
+				await r1Again.ready;
+				expect(deck.mediaResolver?.loadedCount).toBe(1);
+				expect(createdBlobs.length).toBe(1);
+				r1Again.dispose();
+
+				// Rendering slide 2 transcodes slide 2's EMF -> SVG
+				const r2 = deck.renderSlideElement(1, document);
+				await r2.ready;
+				expect(deck.mediaResolver?.loadedCount).toBe(2);
+				expect(createdBlobs.length).toBe(2);
+				expect(createdBlobs[1]?.type).toBe("image/svg+xml");
+				const img2 = r2.element.querySelector("img");
+				expect(img2).not.toBeNull();
+				expect(img2?.classList.contains("ne-preserve-color")).toBe(true);
+				r2.dispose();
+			} finally {
+				deck.disposeDeck();
+			}
+			expect(deck.mediaResolver?.loadedCount).toBe(0);
+			expect(revokedUrls).toEqual(["blob:mock-1", "blob:mock-2"]);
+		} finally {
+			if (origCreateObjectURLDesc) {
+				Object.defineProperty(URL, "createObjectURL", origCreateObjectURLDesc);
+			} else {
+				Reflect.deleteProperty(URL, "createObjectURL");
+			}
+			if (origRevokeObjectURLDesc) {
+				Object.defineProperty(URL, "revokeObjectURL", origRevokeObjectURLDesc);
+			} else {
+				Reflect.deleteProperty(URL, "revokeObjectURL");
+			}
+		}
+	});
+
+	it("de-obfuscates .odttf and extracts valid .ttf/.otf embedded fonts while rejecting malformed payloads", async () => {
+		const makeFakeSfnt = (magic: readonly [number, number, number, number]): Uint8Array<ArrayBuffer> => {
+			const buf = new Uint8Array(64);
+			buf[0] = magic[0];
+			buf[1] = magic[1];
+			buf[2] = magic[2];
+			buf[3] = magic[3];
+			for (let i = 4; i < buf.length; i += 1) buf[i] = (i * 17 + 3) & 0xff;
+			return buf;
+		};
+		const parseGuidHex = (hex: string): Uint8Array => {
+			const out = new Uint8Array(16);
+			for (let i = 0; i < 16; i += 1) out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+			return out;
+		};
+		const obfuscateOdttf = (plain: Uint8Array, guidHex: string, reversed = true): Uint8Array<ArrayBuffer> => {
+			const key = parseGuidHex(guidHex);
+			const out = new Uint8Array(plain);
+			for (let i = 0; i < 32; i += 1) {
+				const k = reversed ? key[15 - (i & 15)]! : key[i & 15]!;
+				out[i] = (plain[i] ?? 0) ^ k;
+			}
+			return out;
+		};
+
+		const otfPlain = makeFakeSfnt([0x4f, 0x54, 0x54, 0x4f]); // "OTTO"
+		const ttfPlain = makeFakeSfnt([0x00, 0x01, 0x00, 0x00]); // TrueType
+		const guid1 = "B01815A09266411F9883064415A615D3";
+		const guid2 = "0123456789ABCDEF0123456789ABCDEF";
+		const odttfReversed = obfuscateOdttf(otfPlain, guid1, true);
+		const odttfForward = obfuscateOdttf(ttfPlain, guid2, false);
+
+		// Direct unit checks on deobfuscateOdttfFont
+		const decodedOtf = deobfuscateOdttfFont(odttfReversed, "ppt/fonts/{B01815A0-9266-411F-9883-064415A615D3}.odttf");
+		expect(decodedOtf).not.toBeNull();
+		expect(Array.from(decodedOtf!.subarray(0, 4))).toEqual([0x4f, 0x54, 0x54, 0x4f]);
+		expect(Array.from(decodedOtf!)).toEqual(Array.from(otfPlain));
+
+		const decodedTtfFallback = deobfuscateOdttfFont(odttfForward, `ppt/fonts/${guid2}.odttf`);
+		expect(decodedTtfFallback).not.toBeNull();
+		expect(Array.from(decodedTtfFallback!.subarray(0, 4))).toEqual([0x00, 0x01, 0x00, 0x00]);
+		expect(Array.from(decodedTtfFallback!)).toEqual(Array.from(ttfPlain));
+
+		// Reject short, non-GUID, and garbage payloads cleanly
+		expect(deobfuscateOdttfFont(new Uint8Array(16), "ppt/fonts/{B01815A0-9266-411F-9883-064415A615D3}.odttf")).toBeNull();
+		expect(deobfuscateOdttfFont(odttfReversed, "ppt/fonts/not-a-guid.odttf")).toBeNull();
+		expect(
+			deobfuscateOdttfFont(new Uint8Array(64).fill(0xaa), "ppt/fonts/{B01815A0-9266-411F-9883-064415A615D3}.odttf")
+		).toBeNull();
+
+		// End-to-end PPTX extraction via <p:embeddedFontLst> + FontFace registration
+		const entries = unzipSync(
+			buildSyntheticPptx([{ title: "Embedded Fonts", bodyShapesXml: buildSimpleBodyShapeXml("Custom font text") }])
+		);
+		const presXml = new TextDecoder().decode(entries["ppt/presentation.xml"]);
+		entries["ppt/presentation.xml"] = utf8Encoder.encode(
+			presXml.replace(
+				"</p:presentation>",
+				`  <p:embeddedFontLst>
+    <p:embeddedFont>
+      <p:font typeface="Acme Sans"/>
+      <p:regular r:id="rIdFontOdttf"/>
+      <p:bold r:id="rIdFontOtf"/>
+      <p:italic r:id="rIdFontTtf"/>
+    </p:embeddedFont>
+    <p:embeddedFont>
+      <p:font typeface="Malformed Font"/>
+      <p:regular r:id="rIdFontBadTtf"/>
+      <p:bold r:id="rIdFontBadOdttf"/>
+    </p:embeddedFont>
+  </p:embeddedFontLst>
+</p:presentation>`
+			)
+		);
+		const presRelsXml = new TextDecoder().decode(entries["ppt/_rels/presentation.xml.rels"]);
+		entries["ppt/_rels/presentation.xml.rels"] = utf8Encoder.encode(
+			presRelsXml.replace(
+				"</Relationships>",
+				`  <Relationship Id="rIdFontOdttf" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/font" Target="fonts/%7BB01815A0-9266-411F-9883-064415A615D3%7D.odttf"/>
+  <Relationship Id="rIdFontOtf" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/font" Target="fonts/AcmeSans-Bold.otf"/>
+  <Relationship Id="rIdFontTtf" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/font" Target="fonts/AcmeSans-Italic.ttf"/>
+  <Relationship Id="rIdFontBadTtf" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/font" Target="fonts/corrupt.ttf"/>
+  <Relationship Id="rIdFontBadOdttf" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/font" Target="fonts/{11111111-2222-3333-4444-555555555555}.odttf"/>
+</Relationships>`
+			)
+		);
+		entries["ppt/fonts/{B01815A0-9266-411F-9883-064415A615D3}.odttf"] = odttfReversed;
+		entries["ppt/fonts/AcmeSans-Bold.otf"] = otfPlain;
+		entries["ppt/fonts/AcmeSans-Italic.ttf"] = ttfPlain;
+		entries["ppt/fonts/corrupt.ttf"] = utf8Encoder.encode("NOT_A_REAL_FONT_PAYLOAD_AT_ALL");
+		entries["ppt/fonts/{11111111-2222-3333-4444-555555555555}.odttf"] = new Uint8Array(64).fill(0x55);
+
+		const registeredFaces: Array<{ family: string; source: unknown; descriptors?: FontFaceDescriptors }> = [];
+		const fakeFontSet = new Set<unknown>();
+		const origFontFace = globalThis.FontFace;
+		const origDocumentFonts = Object.getOwnPropertyDescriptor(document, "fonts");
+		class MockFontFace {
+			readonly family: string;
+			readonly source: unknown;
+			readonly descriptors?: FontFaceDescriptors;
+			constructor(family: string, source: unknown, descriptors?: FontFaceDescriptors) {
+				this.family = family;
+				this.source = source;
+				this.descriptors = descriptors;
+				registeredFaces.push({ family, source, descriptors });
+			}
+			load(): Promise<this> {
+				return Promise.resolve(this);
+			}
+		}
+		Object.defineProperty(globalThis, "FontFace", { value: MockFontFace, configurable: true, writable: true });
+		Object.defineProperty(document, "fonts", { value: fakeFontSet, configurable: true });
+
+		try {
+			const deck = await loadPptxDeck(zipSync(entries), { extension: "pptx" });
+			try {
+				expect(deck.embeddedFontFaces?.length).toBe(3);
+				expect(deck.embeddedFontFaces?.map((f) => `${f.family}:${f.descriptors?.weight}:${f.descriptors?.style}`)).toEqual([
+					"Acme Sans:400:normal",
+					"Acme Sans:700:normal",
+					"Acme Sans:400:italic",
+				]);
+				const firstBytes = deck.embeddedFontFaces?.[0]?.source as Uint8Array;
+				const thirdBytes = deck.embeddedFontFaces?.[2]?.source as Uint8Array;
+				expect(Array.from(firstBytes.subarray(0, 4))).toEqual([0x4f, 0x54, 0x54, 0x4f]);
+				expect(Array.from(thirdBytes.subarray(0, 4))).toEqual([0x00, 0x01, 0x00, 0x00]);
+
+				const rendered = deck.renderSlideElement(0, document);
+				await rendered.ready;
+				expect(registeredFaces.length).toBe(3);
+				expect(fakeFontSet.size).toBe(3);
+				rendered.dispose();
+				expect(fakeFontSet.size).toBe(0);
+			} finally {
+				deck.disposeDeck();
+			}
+		} finally {
+			if (origFontFace === undefined) {
+				Reflect.deleteProperty(globalThis, "FontFace");
+			} else {
+				Object.defineProperty(globalThis, "FontFace", { value: origFontFace, configurable: true, writable: true });
+			}
+			if (origDocumentFonts) {
+				Object.defineProperty(document, "fonts", origDocumentFonts);
+			} else {
+				Reflect.deleteProperty(document, "fonts");
+			}
+		}
+	});
+
+	it("routes styled OMML (<m:scr>, <m:sty b|bi>) and hidden-limit <m:nary> to MathJax hydration while keeping plain <m:f> native", async () => {
+		const styledMathShapeXml = `
+      <p:sp xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main">
+        <p:nvSpPr>
+          <p:cNvPr id="9" name="Styled Math Box"/>
+          <p:cNvSpPr txBox="1"/>
+          <p:nvPr/>
+        </p:nvSpPr>
+        <p:spPr>
+          <a:xfrm><a:off x="457200" y="1600200"/><a:ext cx="8229600" cy="2400000"/></a:xfrm>
+          <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+        </p:spPr>
+        <p:txBody>
+          <a:bodyPr wrap="square"/>
+          <a:lstStyle/>
+          <a:p>
+            <a14:m>
+              <m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+                <m:r>
+                  <m:rPr><m:scr m:val="double-struck"/></m:rPr>
+                  <m:t>R</m:t>
+                </m:r>
+              </m:oMath>
+            </a14:m>
+          </a:p>
+          <a:p>
+            <a14:m>
+              <m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+                <m:r>
+                  <m:rPr><m:sty m:val="b"/></m:rPr>
+                  <m:t>v</m:t>
+                </m:r>
+              </m:oMath>
+            </a14:m>
+          </a:p>
+          <a:p>
+            <a14:m>
+              <m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+                <m:nary>
+                  <m:naryPr>
+                    <m:chr m:val="\u2211"/>
+                    <m:subHide m:val="1"/>
+                  </m:naryPr>
+                  <m:sub><m:r><m:t>i=0</m:t></m:r></m:sub>
+                  <m:sup><m:r><m:t>n</m:t></m:r></m:sup>
+                  <m:e><m:r><m:t>a</m:t></m:r></m:e>
+                </m:nary>
+              </m:oMath>
+            </a14:m>
+          </a:p>
+          <a:p>
+            <a14:m>
+              <m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+                <m:f>
+                  <m:num><m:r><m:t>x+1</m:t></m:r></m:num>
+                  <m:den><m:r><m:t>y</m:t></m:r></m:den>
+                </m:f>
+              </m:oMath>
+            </a14:m>
+          </a:p>
+        </p:txBody>
+      </p:sp>`;
+
+		const slideXml = buildSlideXml({ title: "Styled OMML", bodyShapesXml: styledMathShapeXml });
+		const patched = patchUnsupportedPptxMathInSlideXml(slideXml);
+		expect(patched.changed).toBe(true);
+		expect(patched.placeholders.size).toBe(3);
+		expect(patched.xml).toContain("<m:f>");
+
+		const deckBytes = buildSyntheticPptx([{ title: "Styled OMML", bodyShapesXml: styledMathShapeXml }]);
+		const session = await pptFormatAdapter.render(makePptContext(hostEl, deckBytes));
+		try {
+			const slideCanvas = hostEl.querySelector<HTMLElement>(".ne-ppt-slide-canvas");
+			expect(slideCanvas).not.toBeNull();
+
+			const widgets = Array.from(slideCanvas?.querySelectorAll<HTMLElement>(".ne-math-widget") ?? []);
+			expect(widgets.length).toBe(3);
+			const latexList = widgets.map((el) => el.getAttribute("data-latex") ?? "");
+			expect(latexList).toContain("\\mathbb{R}");
+			expect(latexList).toContain("\\mathbf{v}");
+			expect(latexList.some((tex) => tex.includes("\\sum^{n}") && !tex.includes("i=0"))).toBe(true);
+
+			// Plain <m:f> remains native MathML
+			const nativeMath = Array.from(slideCanvas?.querySelectorAll("math") ?? []);
+			expect(nativeMath.length).toBe(1);
+			expect(nativeMath[0]?.textContent).toContain("x+1");
+			expect(nativeMath[0]?.textContent).toContain("y");
+		} finally {
+			session.destroy();
+		}
 	});
 });
