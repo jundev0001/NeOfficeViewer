@@ -722,7 +722,9 @@ export function resolveEmfSvgFont(
 		else if (norm === "나눔명조") extras.push("NanumMyeongjo");
 		fontFamily = buildFontStack([...extras, ...KO_SERIF_FALLBACK]);
 	} else {
-		fontFamily = formatFontToken(base) || "sans-serif";
+		fontFamily = base !== trimmed
+			? buildFontStack([trimmed, base])
+			: formatFontToken(base) || "sans-serif";
 	}
 
 	return { fontFamily, weight: finalWeight, italic: finalItalic };

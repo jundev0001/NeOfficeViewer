@@ -331,6 +331,7 @@ export class PptRenderSession implements FormatRenderSession {
 			const previewBox = makeEl(doc, "div", "ne-ppt-thumb-preview ne-office-paper");
 			setCssVars(previewBox, { "--ne-thumb-scale": String(thumbScale), "--ne-ppt-width": `${this.deck.width}px`, "--ne-ppt-height": `${this.deck.height}px` });
 			const rendered = this.deck.renderSlideElement(idx, doc);
+			hydrateFallbackMathMarkers(rendered.element, slide.mathPlaceholders, false);
 			const scaledInner = makeEl(doc, "div", "ne-ppt-thumb-canvas");
 			scaledInner.appendChild(rendered.element);
 			previewBox.appendChild(scaledInner);

@@ -1846,6 +1846,7 @@ describe("Metafile Decoder (.emf/.wmf/.emz/.wmz) & Raw DIB-to-BMP Header Restora
 			{ face: "Arial-ItalicMT", weight: 400, italic: false, sample: "ItalicMT" },
 			{ face: "Consolas", weight: 400, italic: false, sample: "code()" },
 			{ face: "Helvetica Light", weight: 700, italic: false, sample: "ExplicitBold" },
+			{ face: "Arial Rounded MT Bold", weight: 400, italic: false, sample: "Rounded" },
 		];
 
 		const records: Uint8Array[] = [];
@@ -1913,6 +1914,12 @@ describe("Metafile Decoder (.emf/.wmf/.emz/.wmz) & Raw DIB-to-BMP Header Restora
 
 		// Explicit LOGFONT.weight=700 is NOT overwritten by Light suffix
 		expect(texts[7]?.getAttribute("font-weight")).toBe("700");
+
+		// Unknown family with weight suffix preserves exact requested family first
+		expect(texts[8]?.getAttribute("font-family")).toBe(
+			"'Arial Rounded MT Bold', 'Arial Rounded MT'"
+		);
+		expect(texts[8]?.getAttribute("font-weight")).toBe("700");
 	});
 
 	it("decodes EMR_EXTTEXTOUTA Korean EUC-KR bytes using LOGFONT lfCharSet (HANGEUL_CHARSET = 129)", () => {

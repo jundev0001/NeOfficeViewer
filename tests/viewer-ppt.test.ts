@@ -544,6 +544,12 @@ describe("PowerPoint Viewer Suite (.pptx / .pptm)", () => {
 		expect(slide1Text).toContain("E=m");
 		expect(slide1Text).toContain("a+b");
 
+		// Slide 2 thumbnail in the rail must also hydrate fallback math markers (no raw marker text)
+		const thumb2El = hostEl.querySelector<HTMLElement>('.ne-ppt-thumb-item[data-slide-index="1"]');
+		expect(thumb2El).not.toBeNull();
+		expect(thumb2El?.textContent ?? "").not.toContain("NEOFFICE_PPT_MATH");
+		expect(thumb2El?.querySelector(".ne-math-widget")).not.toBeNull();
+
 		// Slide LaTeX equation chips bar is visible and copies valid LaTeX on click
 		const eqBar = hostEl.querySelector<HTMLElement>(".ne-ppt-equations-bar");
 		expect(eqBar?.classList.contains("ne-ppt-hidden")).toBe(false);
