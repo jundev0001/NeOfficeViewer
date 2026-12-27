@@ -301,6 +301,10 @@ export interface FormatRenderContext {
 	themeMode: ViewerThemeMode;
 	wordLayout: WordLayoutMode;
 	enableMathClickCopy: boolean;
+	initialPptRailVisible?: boolean;
+	initialPptEquationsBarVisible?: boolean;
+	onPptRailToggle?: (visible: boolean) => void;
+	onPptEquationsBarToggle?: (visible: boolean) => void;
 	initialTarget?: EmbedSubpathTarget;
 	requestPassword?: (reason?: string) => Promise<string | null>;
 	onOutlineChange?: (items: DocumentOutlineItem[]) => void;

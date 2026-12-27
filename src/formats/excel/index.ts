@@ -11,6 +11,12 @@ import {
 	type OfficeExtension,
 	type ViewerThemeMode,
 } from "../../contracts/types";
+import { detectOfficeEncryption } from "../../core/ooxml";
+import {
+	buildDocumentCacheKey,
+	SharedDocumentCache,
+	type CachedDocumentLease,
+} from "../../utils/document-cache";
 import { clearElement, getFileTitle, makeEl } from "../../utils/dom";
 import { ExcelRenderSession } from "./excel-session";
 import {
@@ -21,12 +27,27 @@ import {
 	type CellRange,
 	type ParsedSheetModel,
 } from "./excel-utils";
-import { loadExcelWorkbook } from "./workbook-loader";
+import { loadExcelWorkbook, type ParsedWorkbookModel } from "./workbook-loader";
 
 const EXCEL_EXTENSIONS: readonly ExcelExtension[] = ["xlsx", "xlsm", "xltx", "xltm", "xls", "csv", "tsv"];
 const EMBED_MAX_ROWS = 50;
 const EMBED_MAX_COLS = 20;
 const INDEX_MAX_ROWS = 5000;
+
+const excelWorkbookCache = new SharedDocumentCache<ParsedWorkbookModel>({ maxIdleEntries: 3 });
+
+function acquireExcelWorkbook(context: FormatRenderContext): Promise<CachedDocumentLease<ParsedWorkbookModel>> {
+	const cacheable =
+		context.password === undefined &&
+		!detectOfficeEncryption(new Uint8Array(context.data)).isEncrypted;
+	const cacheKey = buildDocumentCacheKey(context.extension, context.filePath, context.data);
+	return excelWorkbookCache.acquire(
+		cacheKey,
+		context.filePath,
+		() => loadExcelWorkbook(context.data, context),
+		cacheable
+	);
+}
 
 function findSheetByName(sheets: readonly ParsedSheetModel[], name: string): ParsedSheetModel | undefined {
 	return sheets.find((s) => s.name === name) ?? sheets.find((s) => s.name.trim().toLowerCase() === name.trim().toLowerCase());
@@ -117,71 +138,95 @@ export class ExcelFormatAdapter implements FormatRendererAdapter {
 	};
 
 	async render(context: FormatRenderContext): Promise<FormatRenderSession> {
-		const workbook = await loadExcelWorkbook(context.data, context);
-		context.onSanitizationReport?.(workbook.sanitizationReport);
-		const session = new ExcelRenderSession({
-			containerEl: context.containerEl,
-			filePath: context.filePath,
-			workbook,
-			themeMode: context.themeMode,
-			onOutlineChange: context.onOutlineChange,
-		});
-		if (context.initialTarget && context.initialTarget.kind !== "none") session.navigateTo(context.initialTarget);
-		return session;
+		const lease = await acquireExcelWorkbook(context);
+		try {
+			const workbook = lease.value;
+			context.onSanitizationReport?.(workbook.sanitizationReport);
+			const session = new ExcelRenderSession({
+				containerEl: context.containerEl,
+				filePath: context.filePath,
+				workbook,
+				themeMode: context.themeMode,
+				onOutlineChange: context.onOutlineChange,
+			});
+			if (context.initialTarget && context.initialTarget.kind !== "none") session.navigateTo(context.initialTarget);
+			const destroySession = session.destroy.bind(session);
+			session.destroy = () => {
+				try {
+					destroySession();
+				} finally {
+					lease.release();
+				}
+			};
+			return session;
+		} catch (error) {
+			lease.release();
+			throw error;
+		}
 	}
 
 	async renderEmbed(context: FormatRenderContext & { target: EmbedSubpathTarget }): Promise<FormatRenderSession> {
-		const workbook = await loadExcelWorkbook(context.data, context);
-		context.onSanitizationReport?.(workbook.sanitizationReport);
+		const lease = await acquireExcelWorkbook(context);
+		try {
+			const workbook = lease.value;
+			context.onSanitizationReport?.(workbook.sanitizationReport);
 
-		let targetSheet = workbook.sheets[0];
-		if (context.target.kind === "sheet" || context.target.kind === "sheet-range") {
-			targetSheet = findSheetByName(workbook.sheets, context.target.sheet) ?? targetSheet;
+			let targetSheet = workbook.sheets[0];
+			if (context.target.kind === "sheet" || context.target.kind === "sheet-range") {
+				targetSheet = findSheetByName(workbook.sheets, context.target.sheet) ?? targetSheet;
+			}
+			let targetRange: CellRange = {
+				s: { r: 0, c: 0 },
+				e: {
+					r: Math.max(0, Math.min((targetSheet?.rowCount ?? 1) - 1, EMBED_MAX_ROWS - 1)),
+					c: Math.max(0, Math.min((targetSheet?.colCount ?? 1) - 1, EMBED_MAX_COLS - 1)),
+				},
+			};
+			if (context.target.kind === "sheet-range" && targetSheet) {
+				targetRange = parseA1Range(context.target.range, targetSheet.rowCount, targetSheet.colCount) ?? targetRange;
+			}
+
+			const rootEl = targetSheet
+				? renderCompactRangeTable(context.containerEl, targetSheet, targetRange, context.themeMode)
+				: context.containerEl;
+			const markdown = targetSheet ? rangeToMarkdownTable(targetSheet, targetRange) : "";
+
+			return {
+				family: "excel",
+				sanitizationReport: workbook.sanitizationReport,
+				getOutline: () =>
+					targetSheet
+						? [
+								{
+									id: "sheet-embed",
+									title: targetSheet.name,
+									level: 1,
+									subpath: formatEmbedSubpath({
+										kind: "sheet-range",
+										sheet: targetSheet.name,
+										range: formatRangeAddress(targetRange),
+									}),
+								},
+							]
+						: [],
+				navigateTo: () => false,
+				search: () => [],
+				highlightMatch: () => {},
+				clearSearch: () => {},
+				setThemeMode: (mode) => rootEl.classList.toggle("ne-office-smart-dark", mode === "smart-dark"),
+				toMarkdown: () => markdown,
+				destroy: () => {
+					try {
+						if (rootEl !== context.containerEl) rootEl.remove();
+					} finally {
+						lease.release();
+					}
+				},
+			};
+		} catch (error) {
+			lease.release();
+			throw error;
 		}
-		let targetRange: CellRange = {
-			s: { r: 0, c: 0 },
-			e: {
-				r: Math.max(0, Math.min((targetSheet?.rowCount ?? 1) - 1, EMBED_MAX_ROWS - 1)),
-				c: Math.max(0, Math.min((targetSheet?.colCount ?? 1) - 1, EMBED_MAX_COLS - 1)),
-			},
-		};
-		if (context.target.kind === "sheet-range" && targetSheet) {
-			targetRange = parseA1Range(context.target.range, targetSheet.rowCount, targetSheet.colCount) ?? targetRange;
-		}
-
-		const rootEl = targetSheet
-			? renderCompactRangeTable(context.containerEl, targetSheet, targetRange, context.themeMode)
-			: context.containerEl;
-		const markdown = targetSheet ? rangeToMarkdownTable(targetSheet, targetRange) : "";
-
-		return {
-			family: "excel",
-			sanitizationReport: workbook.sanitizationReport,
-			getOutline: () =>
-				targetSheet
-					? [
-							{
-								id: "sheet-embed",
-								title: targetSheet.name,
-								level: 1,
-								subpath: formatEmbedSubpath({
-									kind: "sheet-range",
-									sheet: targetSheet.name,
-									range: formatRangeAddress(targetRange),
-								}),
-							},
-						]
-					: [],
-			navigateTo: () => false,
-			search: () => [],
-			highlightMatch: () => {},
-			clearSearch: () => {},
-			setThemeMode: (mode) => rootEl.classList.toggle("ne-office-smart-dark", mode === "smart-dark"),
-			toMarkdown: () => markdown,
-			destroy: () => {
-				if (rootEl !== context.containerEl) rootEl.remove();
-			},
-		};
 	}
 
 	async extractIndexData(

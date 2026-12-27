@@ -8,7 +8,12 @@ import {
 } from "../../contracts/types";
 import { slugifyHeading } from "../../core/legacy-doc";
 import { ommlElementToLatex } from "../../core/math";
-import { preprocessOoxmlPackage, type TranscodedMediaEntry } from "../../core/ooxml";
+import {
+	extractWordEmbeddedFontFaces,
+	preprocessOoxmlPackage,
+	type EmbeddedOoxmlFontFace,
+	type TranscodedMediaEntry,
+} from "../../core/ooxml";
 import { DEFAULT_OFFICE_THEME_COLORS, parseOoxmlChart, parseThemeColors, type OfficeThemeColors } from "../../core/ooxml-charts";
 import { clamp, escapeMarkdownTableCell, toExactArrayBuffer, toUint8Array, utf8Decoder, utf8Encoder } from "../../utils/dom";
 import {
@@ -46,6 +51,7 @@ export interface PreparedDocxPackage {
 	arrayBuffer: ArrayBuffer;
 	sanitizationReport: SanitizationReport;
 	transcodedMedia: TranscodedMediaEntry[];
+	embeddedFontFaces: EmbeddedOoxmlFontFace[];
 	theme: OfficeThemeColors;
 	mathPlaceholders: Map<number, WordMathPlaceholder>;
 	chartPlaceholders: Map<number, WordChartPlaceholder>;
@@ -178,7 +184,15 @@ function extractInlineTextAndMarkdown(
 	let markdown = "";
 	const walk = (el: Element): void => {
 		const local = getLocalName(el);
-		if (local === "pPr" || local === "rPr" || local === "tblPr" || local === "tcPr") return;
+		if (
+			local === "pPr" ||
+			local === "rPr" ||
+			local === "tblPr" ||
+			local === "tcPr" ||
+			local === "del" ||
+			local === "moveFrom" ||
+			local === "delText"
+		) return;
 		if (local === "oMathPara" || local === "oMath") {
 			const res = ommlElementToLatex(el);
 			if (res.latex) {
@@ -195,7 +209,7 @@ function extractInlineTextAndMarkdown(
 			let runText = "";
 			for (const ch of getDirectChildren(el)) {
 				const cl = getLocalName(ch);
-				if (cl === "t" || cl === "delText") runText += ch.textContent ?? "";
+				if (cl === "t") runText += ch.textContent ?? "";
 				else if (cl === "tab") runText += "\t";
 				else if (cl === "br" || cl === "cr") runText += "\n";
 			}
@@ -343,6 +357,7 @@ export async function prepareDocxPackage(
 	if (!files || !lowerToPath) {
 		throw new CorruptedDocumentError("Failed to unpack preprocessed Word OOXML package.", options.extension);
 	}
+	const embeddedFontFaces = extractWordEmbeddedFontFaces(files, lowerToPath);
 	const themeXml = getZipText(files, lowerToPath, "word/theme/theme1.xml");
 	const theme = themeXml ? parseThemeColors(themeXml) : DEFAULT_OFFICE_THEME_COLORS;
 	const styleHeadingLevels = parseStyleHeadingLevels(getZipText(files, lowerToPath, "word/styles.xml"));
@@ -456,6 +471,7 @@ export async function prepareDocxPackage(
 		arrayBuffer,
 		sanitizationReport: preprocessed.sanitizationReport,
 		transcodedMedia: preprocessed.transcodedMedia,
+		embeddedFontFaces,
 		theme,
 		mathPlaceholders,
 		chartPlaceholders,
