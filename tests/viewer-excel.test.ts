@@ -1021,6 +1021,14 @@ describe("Excel & CSV Virtualized Viewer Suite (.xlsx / .xlsm / .csv)", () => {
 		expect(filterCount?.textContent).toBe("2 / 4");
 		expect(readCol0()).toEqual(["City", "Seoul", "Seoul-West"]);
 
+		// The two visible data rows are A2 and A5 in the source sheet.
+		session.selectRange({ s: { r: 1, c: 0 }, e: { r: 2, c: 0 } });
+		expect(session.getCurrentLocation()).toBeNull();
+		expect(session.getQuoteExcerpt()).toBeNull();
+		expect(hostEl.querySelector(".ne-excel-address-badge")?.textContent).toBe("—");
+		session.selectRange({ s: { r: 0, c: 0 }, e: { r: 1, c: 0 } });
+		expect(session.getCurrentLocation()?.target).toEqual({ kind: "sheet-range", sheet: "Regions", range: "A1:A2" });
+
 		// Combine with numeric ascending sort on Revenue (950 before 1200)
 		hostEl.querySelector<HTMLElement>('.ne-excel-col-header[data-col="2"]')?.click();
 		expect(readCol0()).toEqual(["City", "Seoul-West", "Seoul"]);

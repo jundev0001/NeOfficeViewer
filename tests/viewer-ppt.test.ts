@@ -18,7 +18,7 @@ import {
 	pptFormatAdapter,
 	PptRenderSession,
 } from "../src/formats/ppt";
-import { buildSlideForeignObjectSvg } from "../src/formats/ppt/ppt-session";
+import { buildSlideForeignObjectSvg, buildSlidePngSvg } from "../src/formats/ppt/ppt-session";
 import { clearAllSharedDocumentCaches } from "../src/utils/document-cache";
 
 const utf8Encoder = new TextEncoder();
@@ -2007,6 +2007,30 @@ describe("PowerPoint Viewer Suite (.pptx / .pptm)", () => {
 		expect(onPptEquationsBarToggle).toHaveBeenLastCalledWith(false);
 
 		session.destroy();
+	});
+
+	it("embeds shared blob images and CSS backgrounds in PNG snapshots without changing the slide", async () => {
+		const slide = createEl("div");
+		const img = createEl("img");
+		img.setAttribute("src", "blob:slide-picture");
+		slide.appendChild(img);
+		slide.setAttribute("style", 'background-image: url("blob:slide-picture")');
+		const fetchImage = vi.fn(async () => ({
+			ok: true,
+			blob: async () => ({ type: "image/png", arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer }),
+		}));
+		vi.stubGlobal("fetch", fetchImage);
+		try {
+			const svg = await buildSlidePngSvg(slide, 960, 540);
+			expect(fetchImage).toHaveBeenCalledTimes(1);
+			expect(fetchImage).toHaveBeenCalledWith("blob:slide-picture");
+			expect(svg.split("data:image/png;base64,AQID")).toHaveLength(3);
+			expect(svg).not.toContain("blob:slide-picture");
+			expect(img.getAttribute("src")).toBe("blob:slide-picture");
+			expect(slide.getAttribute("style")).toContain("blob:slide-picture");
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 
 	it("buildSlideForeignObjectSvg serializes HTML slides and legacy SVG slides into well-formed SVG while stripping scripts and event attributes", () => {

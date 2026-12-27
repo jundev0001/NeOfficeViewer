@@ -135,17 +135,21 @@ export class ExcelRenderSession implements FormatRenderSession {
 			this.figuresDrawerEl.classList.toggle("ne-excel-hidden", !this.figuresOpen);
 			this.figuresToggleBtnEl.classList.toggle("is-active", this.figuresOpen);
 		});
-		const copySel = (fn: (s: ParsedSheetModel, r: CellRange, rowMap: readonly number[] | null) => string, msg: string) => () => {
+		const copySel = (fn: (s: ParsedSheetModel, r: CellRange, rowMap: readonly number[] | null) => string | null, msg: string) => () => {
 			const sheet = this.getActiveSheet();
 			if (!sheet) return;
 			if (this.grid && this.grid.getVisibleRowCount() === 0) return;
-			void copyTextToClipboard(fn(sheet, this.currentSelection, this.grid?.getVisibleRows() ?? null), msg);
+			const text = fn(sheet, this.currentSelection, this.grid?.getVisibleRows() ?? null);
+			if (text !== null) void copyTextToClipboard(text, msg);
 		};
 		actionsGroup.append(
 			filterWrap,
 			makeBtn(doc, "ne-excel-btn ne-excel-copy-md-btn", "Copy as Markdown table", copySel(rangeToMarkdownTable, "Copied selection as Markdown table.")),
 			makeBtn(doc, "ne-excel-btn ne-excel-copy-tsv-btn", "Copy as TSV", copySel(rangeToTsv, "Copied selection as TSV.")),
-			makeBtn(doc, "ne-excel-btn ne-excel-copy-embed-btn", "Copy range embed link", copySel((s, r) => formatRangeEmbedLink(this.filePath, s.name, this.getProjectedSelectionRange(r)), "Copied range embed link.")),
+			makeBtn(doc, "ne-excel-btn ne-excel-copy-embed-btn", "Copy range embed link", copySel((s, r) => {
+				const projected = this.getProjectedSelectionRange(r);
+				return projected ? formatRangeEmbedLink(this.filePath, s.name, projected) : null;
+			}, "Copied range embed link.")),
 			this.figuresToggleBtnEl
 		);
 		topBar.append(this.addressBadgeEl, makeEl(doc, "span", "ne-excel-fx-label", "Fx"), this.formulaValueEl, actionsGroup);
@@ -226,21 +230,24 @@ export class ExcelRenderSession implements FormatRenderSession {
 		this.filterCountEl.classList.toggle("is-empty", counts.matched === 0);
 	}
 
-	private getProjectedSelectionRange(range: CellRange = this.currentSelection): CellRange {
+	private getProjectedSelectionRange(range: CellRange = this.currentSelection): CellRange | null {
 		const rowMap = this.grid?.getVisibleRows() ?? null;
 		if (!rowMap) return range;
 		const norm = normalizeRange(range);
-		if (rowMap.length === 0) return norm;
-		const startV = clamp(norm.s.r, 0, rowMap.length - 1);
-		const endV = clamp(norm.e.r, startV, rowMap.length - 1);
-		let minR = rowMap[startV] ?? startV;
+		const startV = norm.s.r;
+		const endV = norm.e.r;
+		if (startV < 0 || endV >= rowMap.length) return null;
+		let minR = rowMap[startV];
+		if (minR === undefined) return null;
 		let maxR = minR;
 		for (let vr = startV + 1; vr <= endV; vr += 1) {
 			const actual = rowMap[vr];
-			if (actual === undefined) continue;
+			if (actual === undefined) return null;
 			if (actual < minR) minR = actual;
 			if (actual > maxR) maxR = actual;
 		}
+		// The row map contains distinct source rows, possibly reordered by sorting.
+		if (maxR - minR !== endV - startV) return null;
 		return {
 			s: { r: minR, c: norm.s.c },
 			e: { r: maxR, c: norm.e.c },
@@ -271,7 +278,8 @@ export class ExcelRenderSession implements FormatRenderSession {
 		}
 		const rowMap = this.grid?.getVisibleRows() ?? null;
 		const actualAnchorR = rowMap ? (rowMap[anchor.r] ?? anchor.r) : anchor.r;
-		this.addressBadgeEl.textContent = formatRangeAddress(this.getProjectedSelectionRange(range));
+		const projected = this.getProjectedSelectionRange(range);
+		this.addressBadgeEl.textContent = projected ? formatRangeAddress(projected) : "—";
 		const cell = sheet.getCell(actualAnchorR, anchor.c);
 		if (cell?.formula) {
 			this.formulaValueEl.textContent = cell.text ? `${cell.formula}   →   ${cell.text}` : cell.formula;
@@ -325,7 +333,9 @@ export class ExcelRenderSession implements FormatRenderSession {
 		const sheet = this.getActiveSheet();
 		if (!sheet) return null;
 		if (this.grid && this.grid.getVisibleRowCount() > 0) {
-			const range = formatRangeAddress(this.getProjectedSelectionRange());
+			const projected = this.getProjectedSelectionRange();
+			if (!projected) return null;
+			const range = formatRangeAddress(projected);
 			return {
 				target: { kind: "sheet-range", sheet: sheet.name, range },
 				label: `${sheet.name}!${range}`,

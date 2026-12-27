@@ -13,6 +13,7 @@ import { createMathWidget, preloadMathJax } from "../../core/math";
 import { t } from "../../i18n";
 import {
 	buildSnippet,
+	bytesToBase64,
 	clamp,
 	clearElement,
 	copyTextToClipboard,
@@ -96,6 +97,46 @@ function ensureSvgRootNamespace(svgMarkup: string): string {
 		return `${openTag.replace(/\bxmlns\s*=\s*["'][^"']*["']/i, `xmlns="${SVG_NS}"`)}${rest}`;
 	}
 	return `${openTag.replace(/^<svg\b/i, `<svg xmlns="${SVG_NS}"`)}${rest}`;
+}
+
+export async function buildSlidePngSvg(slideEl: HTMLElement, width: number, height: number): Promise<string> {
+	const snapshot = slideEl.cloneNode(true) as HTMLElement;
+	stripUnsafeNodesAndAttributes(snapshot);
+	const resources = new Map<string, Promise<string>>();
+	const embed = (url: string): Promise<string> => {
+		const cached = resources.get(url);
+		if (cached) return cached;
+		const data = window.fetch(url).then(async (response) => {
+			if (!response.ok) throw new Error("Unable to read slide image");
+			const blob = await response.blob();
+			const bytes = new Uint8Array(await blob.arrayBuffer());
+			return `data:${blob.type || "application/octet-stream"};base64,${bytesToBase64(bytes)}`;
+		});
+		resources.set(url, data);
+		return data;
+	};
+	const pending: Promise<void>[] = [];
+	for (const el of [snapshot, ...Array.from(snapshot.querySelectorAll("*"))]) {
+		for (const attr of Array.from(el.attributes)) {
+			const value = attr.value;
+			if (!value.includes("blob:")) continue;
+			if ((el.localName === "img" && attr.name === "src") ||
+				(el.localName === "image" && attr.localName === "href")) {
+				if (value.startsWith("blob:")) {
+					pending.push(embed(value).then((data) => { attr.value = data; }));
+				}
+			} else if (attr.name === "style" || attr.name === "fill" || attr.name === "stroke") {
+				const pattern = /url\(\s*(["']?)(blob:[^\s"')]+)\1\s*\)/gi;
+				const urls = Array.from(value.matchAll(pattern), (match) => match[2]!);
+				pending.push(Promise.all(urls.map(embed)).then((data) => {
+					let index = 0;
+					attr.value = value.replace(pattern, () => `url("${data[index++]}")`);
+				}));
+			}
+		}
+	}
+	await Promise.all(pending);
+	return buildSlideForeignObjectSvg(snapshot, width, height);
 }
 
 export function buildSlideForeignObjectSvg(slideEl: HTMLElement, width: number, height: number): string {
@@ -1088,7 +1129,7 @@ export class PptRenderSession implements FormatRenderSession {
 		if (copyBtn) copyBtn.disabled = true;
 
 		try {
-			const svgMarkup = buildSlideForeignObjectSvg(this.slideCanvasEl, baseWidth, baseHeight);
+			const svgMarkup = await buildSlidePngSvg(this.slideCanvasEl, baseWidth, baseHeight);
 			const canvas = createEl("canvas");
 			canvas.width = targetWidth;
 			canvas.height = targetHeight;
