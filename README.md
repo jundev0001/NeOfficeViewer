@@ -8,13 +8,13 @@
 
 [한국어 문서 (Korean README)](README.ko.md) · [Obsidian Community Directory](https://community.obsidian.md/plugins/ne-office-viewer) · [GitHub Releases](https://github.com/jundev0001/NeOfficeViewer/releases)
 
-**Open Word, PowerPoint, Excel, CSV, TSV, Hangul (HWP/HWPX) and multi-page TIFF files in Obsidian.** NeOfficeViewer renders documents offline on desktop and mobile.
+**Bring the exact slide, spreadsheet range or page into your Obsidian note.** Search the files in your vault, embed what you need and jump back to the source. NeOfficeViewer works offline on desktop and mobile.
 
-[![Open the festival schedule, count 390 seats and paste the spreadsheet selection into an Obsidian note](./docs/media/overview.webp)](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/NeOfficeViewer.mp4)
+[![Search for Solar Tide, embed slide 2 alongside a ticket table and reopen the original slide](./docs/media/overview.webp)](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/NeOfficeViewer.mp4)
 
-[Download the 27-second demo · MP4, 1080p](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/NeOfficeViewer.mp4) · [Try the sample files · ZIP](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/Festival.zip)
+[English demo · 26 seconds · 1080p MP4](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/NeOfficeViewer.mp4) · [Sample vault files · ZIP](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/Festival.zip)
 
-How many seats are available on opening night? Drag from D2 to D4 in `Tickets.xlsx` to see the total of 390 in the status bar.
+To follow along, extract the sample files into the same folder in your vault. Open `Festival brief.md` and search for `Solar Tide` using **Search across Office and Hangul documents**.
 
 ---
 
@@ -46,22 +46,9 @@ How many seats are available on opening night? Drag from D2 to D4 in `Tickets.xl
 
 ## Key Features
 
-### PowerPoint, LaTeX Math Click-to-Copy & Focus Mode
-- Converts OOXML OMML equations (`.docx`, `.pptx`) and Hangul equation scripts (`.hwp`, `.hwpx`) into clean `$...$` / `$$...$$` LaTeX.
-- Click any rendered equation or equation chip to copy its LaTeX straight to your clipboard.
-- Jump directly to any slide number (`g`), toggle the thumbnail rail (`t`), open speaker notes, copy the active slide as PNG offline (**Copy PNG**), enter distraction-free **Focus Mode** (`f`/`Esc`) or **Fullscreen** (`Shift+F`), swipe or pinch-to-zoom on touch screens, or enable **Smart Dark Mode** without inverting diagrams and photos.
+### Search your vault and embed results in notes
+![Find the film in both the deck and the spreadsheet, then open the matching slide](./docs/media/search.webp)
 
-![Select slide 2 and view the screening schedule in Focus mode](./docs/media/slides.webp)
-
-### 60fps Virtualized Excel & CSV/TSV Grid
-- Smoothly scrolls spreadsheets with 50,000+ rows while rendering only visible viewport cells.
-- Preserves OOXML styles (fonts, colors, theme tints, fills, 4-side borders, alignment, text wrap), frozen panes, merged cells, and clickable `#Sheet!Cell` / external hyperlinks.
-- Sort columns in-place (ascending / descending / original order) and filter rows live without modifying the source file, inspect formulas in the formula bar, drag column edges to resize (or double-click to auto-fit), view live **Count / Sum / Avg / Min / Max** stats, and copy selections as **GFM Markdown tables** or TSV.
-- Automatically detects **UTF-8** and **EUC-KR (CP949)** CSV/TSV encodings without garbled Korean characters.
-
-![Select three cells to see the sum and average in the Excel status bar](./docs/media/seats.webp)
-
-### Inline Markdown Embeds & Vault-Wide Full-Text Search
 Embed specific slides, spreadsheet ranges, document sections, or pages directly inside your Markdown notes (Reading View & CodeMirror 6 Live Preview):
 
 ```markdown
@@ -79,9 +66,24 @@ Embed specific slides, spreadsheet ranges, document sections, or pages directly 
 - **One-click location links & cited quote callouts**: Copy a deep link (`[[deck.pptx#slide=3]]`, or `Shift`-click for an `![[...]]` embed) or a formatted `> [!quote]` callout with source citation from any open Word, PowerPoint, Excel, Hangul, or TIFF document.
 - **Vault-wide IndexedDB search**: Launch **Search across Office and Hangul documents** from the Command Palette or ribbon icon. Incremental, main-thread-yielding indexing (`path + mtime + size`) runs in browser **IndexedDB** with **zero cache files written to your vault**, jumping straight to the matching slide, sheet, heading, or page.
 
-Select A1:E4, click **Copy as Markdown table** and paste it into a note. In the sample note, **Open slide 2** takes you back to the schedule.
+In the viewer, hold **Shift** and click the link icon to copy an embed. Paste it into a note and move the cursor to the next line. Choose **Open at location** to return to the source.
 
-![Copy the seating table into a note and follow its link back to slide 2](./docs/media/notes.webp)
+![Paste a slide embed below the ticket table and jump back to slide 2](./docs/media/notes.webp)
+
+### PowerPoint, LaTeX Math Click-to-Copy & Focus Mode
+- Converts OOXML OMML equations (`.docx`, `.pptx`) and Hangul equation scripts (`.hwp`, `.hwpx`) into clean `$...$` / `$$...$$` LaTeX.
+- Click any rendered equation or equation chip to copy its LaTeX straight to your clipboard.
+- Jump directly to any slide number (`g`), toggle the thumbnail rail (`t`), open speaker notes, copy the active slide as PNG offline (**Copy PNG**), enter distraction-free **Focus Mode** (`f`/`Esc`) or **Fullscreen** (`Shift+F`), swipe or pinch-to-zoom on touch screens, or enable **Smart Dark Mode** without inverting diagrams and photos.
+
+![Select slide 2 and view the screening schedule in Focus mode](./docs/media/slides.webp)
+
+### 60fps Virtualized Excel & CSV/TSV Grid
+- Smoothly scrolls spreadsheets with 50,000+ rows while rendering only visible viewport cells.
+- Preserves OOXML styles (fonts, colors, theme tints, fills, 4-side borders, alignment, text wrap), frozen panes, merged cells, and clickable `#Sheet!Cell` / external hyperlinks.
+- Sort columns in-place (ascending / descending / original order) and filter rows live without modifying the source file, inspect formulas in the formula bar, drag column edges to resize (or double-click to auto-fit), view live **Count / Sum / Avg / Min / Max** stats, and copy selections as **GFM Markdown tables** or TSV.
+- Automatically detects **UTF-8** and **EUC-KR (CP949)** CSV/TSV encodings without garbled Korean characters.
+
+![Select three cells to see the sum and average in the Excel status bar](./docs/media/seats.webp)
 
 ### Legacy Media, Embedded Fonts & Active Content Sanitization
 - Decodes embedded **TIFF**, **EMF / EMF+ / EMZ** (including composite EMF+ vector paths, transforms, gradients, and multi-image layouts), **WMF / WMZ**, **DIB / BMP**, and **SVG** assets completely offline.
