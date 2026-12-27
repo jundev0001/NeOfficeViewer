@@ -263,6 +263,10 @@ export class NeOfficeFileView extends FileView {
 		initialPassword?: string
 	): Promise<void> {
 		if (!this.stageEl) return;
+		this.viewportEl?.classList.toggle("ne-office-viewport--ppt", adapter.family === "ppt");
+		this.stageEl.classList.toggle("ne-office-stage--ppt", adapter.family === "ppt");
+		this.stageEl.classList.toggle("ne-office-stage--hwp", adapter.family === "hwp");
+		this.stageEl.classList.toggle("ne-office-stage--tiff", adapter.family === "tiff");
 		let password = initialPassword;
 		let isRetry = false;
 

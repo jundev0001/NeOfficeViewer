@@ -67,8 +67,7 @@ export function createOleEquationFallbackWidget(options: OleEquationFallbackOpti
 		});
 	}
 
-	const doc = typeof activeDocument !== "undefined" ? activeDocument : window.document;
-	const el = doc.createElement(display ? "div" : "span");
+	const el = createEl(display ? "div" : "span");
 	el.classList.add("ne-math-widget", "ne-math-ole-fallback", display ? "ne-math-block" : "ne-math-inline");
 	el.setAttribute("data-display", display ? "true" : "false");
 	if (options.progId) el.setAttribute("data-ole-progid", options.progId);
@@ -78,17 +77,15 @@ export function createOleEquationFallbackWidget(options: OleEquationFallbackOpti
 	el.setAttribute("aria-label", label);
 
 	if (isSafePreviewImageUrl(options.previewImageUrl)) {
-		const img = doc.createElement("img");
-		img.classList.add("ne-math-ole-preview");
-		img.setAttribute("src", options.previewImageUrl?.trim() ?? "");
-		img.setAttribute("alt", label);
+		const img = createEl("img", {
+			cls: "ne-math-ole-preview",
+			attr: { src: options.previewImageUrl?.trim() ?? "", alt: label },
+		});
 		el.appendChild(img);
 		return el;
 	}
 
-	const ph = doc.createElement("span");
-	ph.classList.add("ne-math-ole-placeholder");
-	ph.textContent = label;
+	const ph = createSpan({ cls: "ne-math-ole-placeholder", text: label });
 	el.appendChild(ph);
 	return el;
 }

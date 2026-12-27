@@ -1,6 +1,9 @@
 /* NeOfficeViewer — Base Stylesheet */
 .ne-office-view { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; overflow: hidden; background-color: var(--background-primary); color: var(--text-normal); font-family: var(--font-interface); }
-.ne-office-hidden { display: none !important; }
+.ne-office-view .ne-office-hidden,
+.ne-office-toolbar .ne-office-hidden,
+.ne-office-body .ne-office-hidden,
+.ne-office-hidden { display: none; }
 
 /* Toolbar Chrome */
 .ne-office-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--background-modifier-border); background-color: var(--background-secondary); flex-shrink: 0; z-index: 2; }

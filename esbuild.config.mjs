@@ -109,6 +109,79 @@ const styleConcatPlugin = {
 	},
 };
 
+/**
+ * Strips dead IE8 polyfill fallbacks (createElement("script"), new Function) and unused
+ * browser network loaders (fetch / XMLHttpRequest / rhwp_bg.wasm URL) from third-party
+ * dependencies so the offline bundle stays free of dynamic script injection and network calls.
+ */
+const bundleHygienePlugin = {
+	name: "ne-office-viewer-bundle-hygiene",
+	setup(build) {
+		// Replace legacy IE8 setimmediate / immediate polyfills with native ES2022 microtasks/timers.
+		build.onResolve({ filter: /^(?:setimmediate|immediate)(?:\/.*)?$/ }, (args) => ({
+			path: args.path,
+			namespace: "ne-clean-immediate",
+		}));
+		build.onLoad({ filter: /.*/, namespace: "ne-clean-immediate" }, (args) => {
+			if (args.path.startsWith("immediate")) {
+				return {
+					contents: `export default function immediate(cb) { queueMicrotask(cb); }`,
+					loader: "js",
+				};
+			}
+			return {
+				contents: `if (typeof globalThis.setImmediate !== "function") {
+	globalThis.setImmediate = function(fn, ...args) { return setTimeout(fn, 0, ...args); };
+	globalThis.clearImmediate = function(id) { clearTimeout(id); };
+}`,
+				loader: "js",
+			};
+		});
+
+		// Strip dead IE8 script-tag/new-Function polyfill branches pre-bundled in jszip and @aiden0z/pptx-renderer.
+		build.onLoad({ filter: /(?:jszip[\\/]dist[\\/]jszip(?:\.min)?\.js|@aiden0z[\\/]pptx-renderer[\\/].*\.js)$/ }, (args) => {
+			let src = readFileSync(args.path, "utf8");
+			src = src.replace(
+				/"document"\s*in\s*[a-zA-Z_$][\w$]*\s*&&\s*"onreadystatechange"\s*in\s*[a-zA-Z_$][\w$]*\.document\.createElement\("script"\)\s*\?\s*function\(\)\s*\{[\s\S]*?appendChild\([a-zA-Z_$][\w$]*\)\s*;?\s*\}\s*:\s*/g,
+				""
+			);
+			src = src.replace(
+				/[a-zA-Z_$][\w$]*\s*&&\s*"onreadystatechange"\s*in\s*[a-zA-Z_$][\w$]*\.createElement\("script"\)\s*\?\s*\([\s\S]*?appendChild\([a-zA-Z_$][\w$]*\)\s*;?\s*\}\)\s*:\s*/g,
+				""
+			);
+			src = src.replace(
+				/(?:"function"\s*!=\s*typeof\s+([a-zA-Z_$][\w$]*)|typeof\s+([a-zA-Z_$][\w$]*)\s*!=\s*"function")\s*&&\s*\(\s*[a-zA-Z_$][\w$]*\s*=\s*new Function\(""\s*\+\s*[a-zA-Z_$][\w$]*\)\s*\);/g,
+				(_m, v1, v2) => `if (typeof ${v1 || v2} !== "function") return 0;`
+			);
+			return { contents: src, loader: "js" };
+		});
+
+		// Strip unused fetch(new URL('rhwp_bg.wasm')) fallback in @rhwp/core (we always pass Uint8Array bytes offline).
+		build.onLoad({ filter: /@rhwp[\\/]core[\\/]rhwp\.js$/ }, (args) => {
+			let src = readFileSync(args.path, "utf8");
+			src = src.replace(
+				/if \(module_or_path === undefined\) \{\s*module_or_path = new URL\('rhwp_bg\.wasm', import\.meta\.url\);\s*\}/,
+				`if (module_or_path === undefined) { throw new Error("WASM bytes required"); }`
+			);
+			src = src.replace(
+				/if \(typeof module_or_path === 'string' \|\| \(typeof Request === 'function' && module_or_path instanceof Request\) \|\| \(typeof URL === 'function' && module_or_path instanceof URL\)\) \{\s*module_or_path = fetch\(module_or_path\);\s*\}/,
+				""
+			);
+			return { contents: src, loader: "js" };
+		});
+
+		// Strip unused UTIF.replaceIMG (XMLHttpRequest) helper from utif2.
+		build.onLoad({ filter: /utif2[\\/]UTIF\.js$/ }, (args) => {
+			let src = readFileSync(args.path, "utf8");
+			src = src.replace(
+				/UTIF\.replaceIMG = function\(imgs\)\s*\{[\s\S]*?xhr\.send\(\);\s*\}\s*\}/,
+				`UTIF.replaceIMG = function() {};`
+			);
+			return { contents: src, loader: "js" };
+		});
+	},
+};
+
 const wasmDefines = loadRhwpWasmDefines();
 
 const context = await esbuild.context({
@@ -125,7 +198,7 @@ const context = await esbuild.context({
 	treeShaking: true,
 	minify: isProduction,
 	banner: isProduction ? { js: PRODUCTION_BANNER } : undefined,
-	plugins: [styleConcatPlugin],
+	plugins: [bundleHygienePlugin, styleConcatPlugin],
 });
 
 if (isProduction) {

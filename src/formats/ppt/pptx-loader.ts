@@ -1663,9 +1663,7 @@ export async function loadPptxDeck(input: ArrayBuffer | Uint8Array, options: Ppt
 		renderSlideElement: (slideIndex, doc, onNavigateSlide) => {
 			const slideData = presentation.slides[slideIndex];
 			if (!slideData) {
-				const empty = doc.createElement("div");
-				empty.className = "ne-ppt-empty-slide";
-				empty.textContent = "Slide not found.";
+				const empty = createDiv({ cls: "ne-ppt-empty-slide", text: "Slide not found." });
 				return { element: empty, ready: Promise.resolve(), dispose: () => {} };
 			}
 			let disposed = false;

@@ -419,8 +419,10 @@ describe("Historical Bugs 1–2: CSS Scaling & Paper Scope Invariants", () => {
 			expect(suffix).toContain(":not(.ne-ppt-slide-frame)");
 			expect(suffix).toContain(":not(.ne-ppt-thumb-preview)");
 		}
-		expect(pptCss).toMatch(/\.ne-office-stage:has\(>\s*\.ne-ppt-root\)\s*\{[^}]*height:\s*100%/);
-		expect(pptCss).toMatch(/\.ne-office-viewport:has\(>\s*\.ne-office-stage\s*>\s*\.ne-ppt-root\)/);
+		expect(pptCss).toMatch(/\.ne-office-stage\.ne-office-stage--ppt\s*\{[^}]*height:\s*100%/);
+		expect(pptCss).toMatch(/\.ne-office-viewport\.ne-office-viewport--ppt\s*\{/);
+		expect(pptCss).not.toContain(":has(");
+		expect(pptCss).not.toContain("!important");
 	});
 });
 

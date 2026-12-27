@@ -92,7 +92,6 @@ function scheduleMathJaxUpgrade(
 function renderMathContent(
 	latex: string,
 	display: boolean,
-	doc: Document,
 	widgetEl: HTMLElement,
 	custom?: MathRendererAdapter
 ): HTMLElement {
@@ -114,12 +113,8 @@ function renderMathContent(
 		} catch { /* fall back to semantic element */ }
 	}
 
-	const fallback = doc.createElement("span");
-	fallback.classList.add("ne-math-fallback");
-	fallback.setAttribute("data-latex", latex);
-	const code = doc.createElement("code");
-	code.classList.add("ne-math-fallback-code");
-	code.textContent = latex;
+	const fallback = createSpan({ cls: "ne-math-fallback", attr: { "data-latex": latex } });
+	const code = createEl("code", { cls: "ne-math-fallback-code", text: latex });
 	fallback.appendChild(code);
 
 	if (canLazyLoad && typeof runtime.renderMath === "function") {
@@ -129,16 +124,15 @@ function renderMathContent(
 }
 
 export function createMathWidget(options: MathWidgetOptions): HTMLElement {
-	const doc = typeof activeDocument !== "undefined" ? activeDocument : window.document;
 	const hostWin = typeof activeWindow !== "undefined" ? activeWindow : window;
 	const latex = options.latex.trim();
 	const display = options.display;
 
-	const widgetEl: HTMLElement = doc.createElement(display ? "div" : "span");
+	const widgetEl: HTMLElement = createEl(display ? "div" : "span");
 	widgetEl.classList.add("ne-math-widget", display ? "ne-math-block" : "ne-math-inline");
 	widgetEl.setAttribute("data-latex", latex);
 	widgetEl.setAttribute("data-display", display ? "true" : "false");
-	widgetEl.appendChild(renderMathContent(latex, display, doc, widgetEl, options.mathRenderer));
+	widgetEl.appendChild(renderMathContent(latex, display, widgetEl, options.mathRenderer));
 
 	if (options.enableClickCopy === false) {
 		widgetEl.setAttribute("role", "math");
@@ -157,10 +151,7 @@ export function createMathWidget(options: MathWidgetOptions): HTMLElement {
 		try { runtime.setTooltip(widgetEl, tooltip); } catch { /* ignore */ }
 	}
 
-	const badge = doc.createElement("span");
-	badge.classList.add("ne-math-copy-badge");
-	badge.setAttribute("aria-hidden", "true");
-	badge.textContent = "LaTeX";
+	const badge = createSpan({ cls: "ne-math-copy-badge", text: "LaTeX", attr: { "aria-hidden": "true" } });
 	widgetEl.appendChild(badge);
 
 	let timerId: number | null = null;

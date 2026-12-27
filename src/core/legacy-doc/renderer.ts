@@ -10,8 +10,8 @@ import type {
 	LegacyDocRun,
 } from "./types";
 
-function el<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
-	const node = doc.createElement(tag);
+function el<K extends keyof HTMLElementTagNameMap>(_doc: Document, tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
+	const node = createEl(tag);
 	if (className) node.className = className;
 	if (text !== undefined) node.textContent = text;
 	return node;

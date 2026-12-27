@@ -2,12 +2,12 @@
 .ne-word-root { display: flex; flex-direction: column; align-items: center; width: 100%; gap: 12px; box-sizing: border-box; }
 .ne-word-stage { width: 100%; display: flex; flex-direction: column; align-items: center; --ne-word-zoom: 1; transform: scale(var(--ne-word-zoom, 1)); transform-origin: top center; }
 .ne-word-content { width: 100%; display: flex; flex-direction: column; align-items: center; }
-.ne-word-content .ne-docx-wrapper { background: transparent !important; padding: 0 !important; display: flex; flex-direction: column; align-items: center; width: 100%; gap: 20px; }
+.ne-word-root .ne-word-content .ne-docx-wrapper { background: transparent; padding: 0; display: flex; flex-direction: column; align-items: center; width: 100%; gap: 20px; }
 .ne-word-layout-page .ne-word-content section.ne-docx,
 .ne-word-layout-page .ne-word-content .ne-legacy-doc { width: min(860px, 100%); max-width: 100%; margin-bottom: 16px; box-shadow: 0 2px 12px rgba(0, 0, 0, 0.14); border-radius: var(--radius-s, 4px); background-color: #ffffff; color: #111111; }
 .ne-word-layout-continuous .ne-word-content .ne-docx-wrapper { gap: 0; }
-.ne-word-layout-continuous .ne-word-content section.ne-docx,
-.ne-word-layout-continuous .ne-word-content .ne-legacy-doc { width: 100% !important; max-width: 1040px !important; min-height: 0 !important; margin: 0 !important; padding: 20px 32px !important; box-shadow: none !important; border-radius: 0 !important; border-bottom: 1px dashed rgba(0, 0, 0, 0.12); }
+.ne-word-root.ne-word-layout-continuous .ne-word-content section.ne-docx,
+.ne-word-root.ne-word-layout-continuous .ne-word-content .ne-legacy-doc { width: 100%; max-width: 1040px; min-height: 0; margin: 0; padding: 20px 32px; box-shadow: none; border-radius: 0; border-bottom: 1px dashed rgba(0, 0, 0, 0.12); }
 .ne-word-layout-continuous .ne-word-content section.ne-docx:last-child { border-bottom: none; }
 
 /* Inline TOC */

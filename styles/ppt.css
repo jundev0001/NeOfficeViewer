@@ -1,8 +1,9 @@
 /* NeOfficeViewer — PowerPoint Viewer Styles */
-.ne-office-viewport:has(> .ne-office-stage > .ne-ppt-root) { overflow: hidden; padding: 12px 16px; }
-.ne-office-stage:has(> .ne-ppt-root) { flex: 1 1 auto; height: 100%; min-height: 0; align-items: stretch; }
+.ne-office-viewport.ne-office-viewport--ppt { overflow: hidden; padding: 12px 16px; }
+.ne-office-stage.ne-office-stage--ppt { flex: 1 1 auto; height: 100%; min-height: 0; align-items: stretch; }
 .ne-ppt-root { display: flex; flex-direction: row; flex: 1 1 auto; position: relative; width: 100%; height: 100%; min-height: 0; gap: 12px; outline: none; box-sizing: border-box; }
-.ne-ppt-hidden { display: none !important; }
+.ne-ppt-root .ne-ppt-hidden,
+.ne-ppt-hidden { display: none; }
 
 /* Left virtualized thumbnail rail */
 .ne-ppt-rail { width: 184px; flex-shrink: 0; overflow-y: auto; overflow-x: hidden; padding: 8px; border-radius: var(--radius-s, 4px); border: 1px solid var(--background-modifier-border); background-color: var(--background-secondary); max-height: 100%; position: relative; }
@@ -32,7 +33,7 @@
 .ne-ppt-slide-canvas { position: absolute; top: 0; left: 0; width: var(--ne-ppt-width, 960px); height: var(--ne-ppt-height, 540px); transform: scale(var(--ne-ppt-effective-scale, 1)); transform-origin: top left; }
 .ne-ppt-slide-canvas math { line-height: 1; vertical-align: baseline; }
 .ne-ppt-slide-canvas .ne-math-widget { display: inline-block; vertical-align: baseline; line-height: 1; font-size: inherit; color: inherit; padding: 0; margin: 0; cursor: pointer; }
-.ne-ppt-slide-canvas .ne-math-widget mjx-container { display: inline-block; margin: 0; font-size: 1em; color: inherit; }
+.ne-ppt-slide-canvas .ne-math-widget .MathJax { display: inline-block; margin: 0; font-size: 1em; color: inherit; }
 .ne-ppt-slide-canvas .ne-math-copy-badge { display: none; }
 .ne-ppt-legacy-svg-host, .ne-ppt-legacy-svg { width: 100%; height: 100%; display: block; }
 
@@ -60,7 +61,7 @@
 .ne-ppt-root.ne-ppt-focus-mode .ne-ppt-rail,
 .ne-ppt-root.ne-ppt-focus-mode .ne-ppt-nav-bar,
 .ne-ppt-root.ne-ppt-focus-mode .ne-ppt-equations-bar,
-.ne-ppt-root.ne-ppt-focus-mode .ne-ppt-notes-drawer { display: none !important; }
+.ne-ppt-root.ne-ppt-focus-mode .ne-ppt-notes-drawer { display: none; }
 .ne-ppt-focus-mode .ne-office-viewport { padding: 6px; }
 .ne-ppt-focus-mode .ne-office-stage { height: 100%; flex: 1 1 auto; }
 .ne-ppt-root.ne-ppt-focus-mode { gap: 0; min-height: 0; height: 100%; }

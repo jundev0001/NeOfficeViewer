@@ -9,6 +9,7 @@ export default defineConfig({
 	},
 	test: {
 		environment: "jsdom",
+		setupFiles: ["./tests/mocks/obsidian.ts"],
 		include: ["tests/**/*.test.ts"],
 		testTimeout: 30000,
 		hookTimeout: 30000,

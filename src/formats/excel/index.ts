@@ -72,7 +72,7 @@ function renderCompactRangeTable(
 	const captionText = `${sheet.name}!${formatRangeAddress({ s: { r: startR, c: startC }, e: { r: Math.max(startR, endR), c: Math.max(startC, endC) } })}`;
 	const tableWrap = makeEl(doc, "div", "ne-excel-embed-table-wrap ne-office-paper");
 	const table = makeEl(doc, "table", "ne-excel-embed-table");
-	const tbody = doc.createElement("tbody");
+	const tbody = createEl("tbody");
 
 	const covered = new Set<string>();
 	const mergeMap = new Map<string, CellRange>();
@@ -92,7 +92,7 @@ function renderCompactRangeTable(
 	}
 
 	for (let r = startR; r <= endR; r += 1) {
-		const tr = doc.createElement("tr");
+		const tr = createEl("tr");
 		for (let c = startC; c <= endC; c += 1) {
 			const key = `${r}:${c}`;
 			if (covered.has(key)) continue;

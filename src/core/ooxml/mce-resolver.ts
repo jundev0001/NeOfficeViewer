@@ -143,9 +143,8 @@ export function resolveMceDocument(doc: Document, options?: MceResolverOptions):
 			const firstEl = promoted.find((n): n is Element => n.nodeType === 1);
 			if (firstEl) { doc.replaceChild(firstEl, ac); count++; }
 		} else {
-			const frag = doc.createDocumentFragment();
-			for (const n of promoted) frag.appendChild(n);
-			parent.replaceChild(frag, ac);
+			for (const n of promoted) parent.insertBefore(n, ac);
+			parent.removeChild(ac);
 			count++;
 		}
 	}
