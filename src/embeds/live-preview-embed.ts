@@ -114,6 +114,8 @@ export function buildLivePreviewEmbedDecorations(state: EditorState, host: Embed
 			span.from,
 			span.to,
 			Decoration.replace({
+				// Match the host's block widget on standalone lines without splitting inline prose.
+				block: span.isStandaloneLine,
 				widget: new NeOfficeEmbedWidget({
 					host,
 					file: targetFile,
@@ -128,7 +130,7 @@ export function buildLivePreviewEmbedDecorations(state: EditorState, host: Embed
 }
 
 export function createLivePreviewEmbedExtension(host: EmbedHostContext): Extension {
-	return Prec.high(
+	return Prec.highest(
 		StateField.define<DecorationSet>({
 			create: (state) => buildLivePreviewEmbedDecorations(state, host),
 			update(decorations: DecorationSet, tr: Transaction): DecorationSet {

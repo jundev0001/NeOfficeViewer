@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { EditorState } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
+import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 import * as XLSX from "@e965/xlsx";
 import { zipSync } from "fflate";
 import {
@@ -865,6 +865,10 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 			},
 		} as unknown as MarkdownPostProcessorContext;
 
+		const nativeTargets = readingRoot.querySelectorAll(".internal-embed");
+		await postProcessor(readingRoot, ctx);
+		// Simulate Obsidian completing its generic file previews after post-processing.
+		for (const target of nativeTargets) target.replaceChildren(document.createTextNode("File icon"));
 		await postProcessor(readingRoot, ctx);
 		expect(mountedChildren).toHaveLength(5);
 
@@ -945,6 +949,14 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 			hoverPopover: null,
 		} as unknown as MarkdownFileInfo;
 
+		// Obsidian also contributes a generic block widget for standalone files.
+		class FileIcon extends WidgetType {
+			toDOM(): HTMLElement {
+				return document.createElement("span");
+			}
+		}
+		const firstEmbed = parsedSpans[0]!;
+		const nativeEmbed = Decoration.replace({ block: true, widget: new FileIcon() });
 		const cmView = new EditorView({
 			parent: cmParent,
 			state: EditorState.create({
@@ -953,6 +965,11 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 				extensions: [
 					editorLivePreviewField.init(() => true),
 					editorInfoField.init(() => editorFileInfo),
+					EditorView.decorations.compute(["selection"], (state) =>
+						state.selection.main.head < firstEmbed.from
+							? Decoration.set([nativeEmbed.range(firstEmbed.from, firstEmbed.to)])
+							: Decoration.none
+					),
 					createLivePreviewEmbedExtension(plugin),
 				],
 			}),

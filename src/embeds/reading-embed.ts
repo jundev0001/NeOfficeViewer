@@ -39,9 +39,8 @@ export function createOfficeEmbedPostProcessor(host: EmbedHostContext): Markdown
 			if (!isOfficeExtension(ext) || !enabled.has(ext) || !host.registry.hasAdapterForExtension(ext)) continue;
 
 			const altAttr = embedEl.getAttribute("alt") ?? "";
-			const alias = parsed.alias || (altAttr && altAttr !== rawSrc && altAttr !== targetFile.name ? altAttr : "");
-			embedEl.setAttribute("data-ne-office-embed-mounted", "true");
-			embedEl.classList.add("ne-office-embed-host");
+			const defaultAlt = rawSrc.replace("#", " > ");
+			const alias = parsed.alias || (altAttr !== defaultAlt && altAttr !== rawSrc && altAttr !== targetFile.name ? altAttr : "");
 
 			const controller = new EmbedCardController({
 				host,
@@ -52,8 +51,14 @@ export function createOfficeEmbedPostProcessor(host: EmbedHostContext): Markdown
 				ownerDocument: embedEl.ownerDocument,
 				lazy: true,
 			});
-			embedEl.replaceChildren(controller.cardEl);
-			ctx.addChild(new OfficeEmbedRenderChild(embedEl, controller));
+			// Obsidian may still hold the original node for its generic file renderer.
+			const mount = embedEl === el ? embedEl : embedEl.ownerDocument.createElement("span");
+			mount.classList.remove("internal-embed");
+			mount.classList.add("ne-office-embed-host");
+			mount.setAttribute("data-ne-office-embed-mounted", "true");
+			mount.replaceChildren(controller.cardEl);
+			if (mount !== embedEl) embedEl.replaceWith(mount);
+			ctx.addChild(new OfficeEmbedRenderChild(mount, controller));
 		}
 	};
 }

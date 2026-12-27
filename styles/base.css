@@ -97,10 +97,12 @@
 .ne-vault-search-results { display: flex; flex-direction: column; gap: 6px; max-height: 420px; overflow-y: auto; padding-right: 2px; }
 .ne-vault-search-empty { padding: 28px 16px; text-align: center; font-size: var(--font-ui-small, 13px); color: var(--text-muted); }
 .ne-vault-search-item { display: flex; flex-direction: column; align-items: stretch; gap: 4px; width: 100%; padding: 8px 10px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s, 4px); background-color: var(--background-primary); color: var(--text-normal); text-align: left; cursor: pointer; box-shadow: none; transition: background-color 120ms ease, border-color 120ms ease; }
+/* Override the host's single-line button metrics and keep each hit intact when scrolling. */
+.ne-vault-search-results > button.ne-vault-search-item { height: auto; flex: none; white-space: normal; line-height: 1.4; }
 .ne-vault-search-item:hover, .ne-vault-search-item.is-selected { background-color: var(--background-modifier-hover); border-color: var(--interactive-accent); }
 .ne-vault-search-item-header { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .ne-vault-search-item-title { font-size: var(--font-ui-small, 13px); font-weight: 600; color: var(--text-normal); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; }
-.ne-vault-search-location-badge { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: var(--radius-s, 4px); background-color: var(--background-modifier-hover); border: 1px solid var(--background-modifier-border); color: var(--text-accent); font-size: var(--font-ui-smaller, 11px); font-weight: 500; white-space: nowrap; flex-shrink: 0; }
+.ne-vault-search-location-badge { display: block; max-width: 50%; overflow: hidden; text-overflow: ellipsis; padding: 1px 6px; border-radius: var(--radius-s, 4px); background-color: var(--background-modifier-hover); border: 1px solid var(--background-modifier-border); color: var(--text-accent); font-size: var(--font-ui-smaller, 11px); font-weight: 500; white-space: nowrap; flex-shrink: 0; }
 .ne-vault-search-item-path { font-size: var(--font-ui-smaller, 11px); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ne-vault-search-item-snippet { font-size: var(--font-ui-small, 12px); color: var(--text-normal); line-height: 1.45; word-break: break-word; }
 .ne-vault-search-highlight { background-color: rgba(250, 204, 21, 0.45); color: inherit; border-radius: 2px; padding: 0 1px; }
