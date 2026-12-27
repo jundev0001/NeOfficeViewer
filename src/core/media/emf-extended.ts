@@ -421,6 +421,8 @@ export function tryDecodeEmfPlusImage(bytes: Uint8Array): DetectedRasterImage | 
 		if (type === 5) {
 			imageSlots.set(id, data);
 			allImages.push({ id, data });
+		} else {
+			imageSlots.delete(id);
 		}
 	});
 
@@ -428,7 +430,7 @@ export function tryDecodeEmfPlusImage(bytes: Uint8Array): DetectedRasterImage | 
 	let pageUnit = 2, pageScale = 1;
 	let world: Affine = { ...ID_MAT };
 	const draws: Array<{
-		recType: number; flags: number; objId: number; slice: Uint8Array;
+		recType: number; flags: number; objId: number; rawImg: Uint8Array; slice: Uint8Array;
 		world: Affine; pageUnit: number; pageScale: number;
 	}> = [];
 
@@ -475,7 +477,10 @@ export function tryDecodeEmfPlusImage(bytes: Uint8Array): DetectedRasterImage | 
 			if (Number.isFinite(ang) && Math.abs(ang % 360) > 1e-3) return null;
 		} else if (recType === 0x401a || recType === 0x401b) {
 			if (draws.length >= 1) return null;
-			draws.push({ recType, flags, objId: flags & 0xff, slice, world: { ...world }, pageUnit, pageScale });
+			const objId = flags & 0xff;
+			const rawImg = imageSlots.get(objId);
+			if (!rawImg) return null;
+			draws.push({ recType, flags, objId, rawImg, slice, world: { ...world }, pageUnit, pageScale });
 		} else if (recType === 0x4008) {
 			assembler.feed(flags, slice);
 		}
@@ -489,9 +494,7 @@ export function tryDecodeEmfPlusImage(bytes: Uint8Array): DetectedRasterImage | 
 	}
 
 	const draw = draws[0]!;
-	const rawImg = imageSlots.get(draw.objId);
-	if (!rawImg) return null;
-	const dec = decodeEmfPlusImageObject(rawImg);
+	const dec = decodeEmfPlusImageObject(draw.rawImg);
 	if (!dec) return null;
 	if (Math.abs(draw.world.m12) > 1e-4 || Math.abs(draw.world.m21) > 1e-4 || draw.world.m11 <= 0 || draw.world.m22 <= 0) {
 		return null;

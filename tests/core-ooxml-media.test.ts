@@ -2574,6 +2574,21 @@ describe("Composite EMF+ Vector & Image Rendering Engine", () => {
 		expect(staleSlotSvg).not.toContain("#ff0000");
 		expect(staleSlotSvg).toContain("#00aa00");
 
+		// 1d) tryDecodeEmfPlusImage captures the drawn image at draw time even if the slot is later overwritten
+		const imgA = buildEmfPlusRecord(0x4008, (5 << 8) | 1, buildEmfPlusBitmapObjectData(1, 1, 4, 0x26200a, 0, new Uint8Array([0, 0, 255, 255])));
+		const imgB = buildEmfPlusRecord(0x4008, (5 << 8) | 1, buildEmfPlusBitmapObjectData(1, 1, 4, 0x26200a, 0, new Uint8Array([255, 0, 0, 255])));
+		const draw1 = buildEmfPlusRecord(0x401a, 1, concatBytes(u32Buf([0xffffffff, 2]), f32Buf([0, 0, 1, 1, 0, 0, 200, 100])));
+		const slotReuseEmf = buildEmfFromRecords(200, 100, 0, 0, [
+			buildEmrCommentEmfPlus([buildEmfPlusHeader(96, 96), imgA, draw1, imgB, buildEmfPlusEof()]),
+		]);
+		const fastImg = tryDecodeEmfPlusImage(slotReuseEmf);
+		const onlyImgA = tryDecodeEmfPlusImage(
+			buildEmfFromRecords(200, 100, 0, 0, [buildEmrCommentEmfPlus([buildEmfPlusHeader(96, 96), imgA, draw1, buildEmfPlusEof()])])
+		);
+		expect(fastImg).not.toBeNull();
+		expect(onlyImgA).not.toBeNull();
+		expect(Array.from(fastImg!.bytes)).toEqual(Array.from(onlyImgA!.bytes));
+
 		// 2) Transparent Clear erases prior shapes; translucent Clear replaces prior shapes
 		const clearTransparentEmf = buildEmfFromRecords(200, 100, 5080, 2540, [
 			buildEmrCommentEmfPlus([
