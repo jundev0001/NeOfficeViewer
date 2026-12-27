@@ -75,7 +75,18 @@ export class ViewerToolbar {
 	private readonly copyQuoteBtnEl: HTMLButtonElement;
 	private readonly copyMarkdownBtnEl: HTMLButtonElement;
 	private readonly companionNoteBtnEl: HTMLButtonElement;
+	private readonly overflowWrapEl: HTMLElement;
+	private readonly overflowBtnEl: HTMLButtonElement;
+	private readonly overflowMenuEl: HTMLElement;
+	private readonly overflowCopyLocationItemEl: HTMLButtonElement;
+	private readonly overflowCopyQuoteItemEl: HTMLButtonElement;
+	private readonly overflowCopyMarkdownItemEl: HTMLButtonElement;
+	private readonly overflowCompanionNoteItemEl: HTMLButtonElement;
+	private readonly onDocPointerDown: (evt: Event) => void;
+	private readonly onDocKeyDown: (evt: KeyboardEvent) => void;
+	private boundDoc: Document | null = null;
 	private searchOpen = false;
+	private overflowOpen = false;
 
 	constructor(parentEl: HTMLElement, callbacks: ViewerToolbarCallbacks) {
 		this.callbacks = callbacks;
@@ -131,18 +142,125 @@ export class ViewerToolbar {
 
 		const right = this.containerEl.createDiv({ cls: "ne-office-toolbar-group" });
 		this.themeBtnEl = this.btn(right, "moon", t("toolbar.smartDarkMode"), callbacks.onToggleThemeMode);
-		this.copyLocationLinkBtnEl = this.btn(right, "link", t("toolbar.copyLocationLink"), (evt) =>
+		const secondary = right.createDiv({ cls: "ne-office-toolbar-secondary" });
+		this.copyLocationLinkBtnEl = this.btn(secondary, "link", t("toolbar.copyLocationLink"), (evt) =>
 			callbacks.onCopyLocationLink?.(evt.shiftKey)
 		);
-		this.copyQuoteBtnEl = this.btn(right, "quote", t("toolbar.copyQuote"), () => callbacks.onCopyCitedQuote?.());
-		this.copyMarkdownBtnEl = this.btn(right, "clipboard-copy", t("toolbar.copyMarkdown"), callbacks.onCopyMarkdown);
+		this.copyQuoteBtnEl = this.btn(secondary, "quote", t("toolbar.copyQuote"), () => callbacks.onCopyCitedQuote?.());
+		this.copyMarkdownBtnEl = this.btn(secondary, "clipboard-copy", t("toolbar.copyMarkdown"), callbacks.onCopyMarkdown);
 		this.companionNoteBtnEl = this.btn(
-			right,
+			secondary,
 			"file-plus-2",
 			t("toolbar.createCompanionNote"),
 			callbacks.onCreateCompanionNote
 		);
-		this.btn(right, "external-link", t("toolbar.openInDefaultApp"), callbacks.onOpenDefaultApp);
+		this.btn(secondary, "external-link", t("toolbar.openInDefaultApp"), callbacks.onOpenDefaultApp);
+
+		this.overflowWrapEl = right.createDiv({ cls: "ne-office-overflow-wrap" });
+		this.overflowBtnEl = this.overflowWrapEl.createEl("button", {
+			cls: "ne-office-btn ne-office-overflow-btn",
+			attr: {
+				type: "button",
+				"aria-label": t("toolbar.moreActions"),
+				"aria-haspopup": "menu",
+				"aria-expanded": "false",
+			},
+		});
+		setIcon(this.overflowBtnEl, "more-vertical");
+		setTooltip(this.overflowBtnEl, t("toolbar.moreActions"));
+		this.overflowBtnEl.addEventListener("click", () => {
+			if (this.overflowOpen) this.closeOverflow();
+			else this.openOverflow();
+		});
+
+		this.overflowMenuEl = this.overflowWrapEl.createDiv({
+			cls: "ne-office-overflow-menu ne-office-hidden",
+			attr: { role: "menu" },
+		});
+		this.overflowCopyLocationItemEl = this.overflowItem("link", t("toolbar.copyLocationLink"), (evt) =>
+			callbacks.onCopyLocationLink?.(evt.shiftKey)
+		);
+		this.overflowCopyQuoteItemEl = this.overflowItem("quote", t("toolbar.copyQuote"), () =>
+			callbacks.onCopyCitedQuote?.()
+		);
+		this.overflowCopyMarkdownItemEl = this.overflowItem(
+			"clipboard-copy",
+			t("toolbar.copyMarkdown"),
+			callbacks.onCopyMarkdown
+		);
+		this.overflowCompanionNoteItemEl = this.overflowItem(
+			"file-plus-2",
+			t("toolbar.createCompanionNote"),
+			callbacks.onCreateCompanionNote
+		);
+		this.overflowItem("external-link", t("toolbar.openInDefaultApp"), callbacks.onOpenDefaultApp);
+
+		this.onDocPointerDown = (evt: Event) => {
+			if (!this.overflowOpen) return;
+			const target = evt.target as Node | null;
+			if (target && this.overflowWrapEl.contains(target)) return;
+			this.closeOverflow();
+		};
+		this.onDocKeyDown = (evt: KeyboardEvent) => {
+			if (!this.overflowOpen || evt.key !== "Escape") return;
+			evt.preventDefault();
+			this.closeOverflow();
+		};
+	}
+
+	private overflowItem(
+		iconId: string,
+		label: string,
+		onClick: (evt: MouseEvent) => void
+	): HTMLButtonElement {
+		const el = this.overflowMenuEl.createEl("button", {
+			cls: "ne-office-overflow-item",
+			attr: { type: "button", role: "menuitem" },
+		});
+		const iconEl = el.createSpan({ cls: "ne-office-overflow-icon" });
+		setIcon(iconEl, iconId);
+		el.createSpan({ cls: "ne-office-overflow-label", text: label });
+		el.addEventListener("click", (evt: MouseEvent) => {
+			this.closeOverflow();
+			onClick(evt);
+		});
+		return el;
+	}
+
+	private bindOverflowDocListeners(): void {
+		if (this.boundDoc) return;
+		const doc = this.containerEl.ownerDocument;
+		this.boundDoc = doc;
+		doc.addEventListener("pointerdown", this.onDocPointerDown);
+		doc.addEventListener("keydown", this.onDocKeyDown);
+	}
+
+	private unbindOverflowDocListeners(): void {
+		if (!this.boundDoc) return;
+		this.boundDoc.removeEventListener("pointerdown", this.onDocPointerDown);
+		this.boundDoc.removeEventListener("keydown", this.onDocKeyDown);
+		this.boundDoc = null;
+	}
+
+	private openOverflow(): void {
+		if (this.overflowOpen) return;
+		this.overflowOpen = true;
+		this.overflowMenuEl.removeClass("ne-office-hidden");
+		this.overflowBtnEl.addClass("is-active");
+		this.overflowBtnEl.setAttribute("aria-expanded", "true");
+		this.bindOverflowDocListeners();
+	}
+
+	closeOverflow(): void {
+		this.overflowOpen = false;
+		this.overflowMenuEl.addClass("ne-office-hidden");
+		this.overflowBtnEl.removeClass("is-active");
+		this.overflowBtnEl.setAttribute("aria-expanded", "false");
+		this.unbindOverflowDocListeners();
+	}
+
+	isOverflowOpen(): boolean {
+		return this.overflowOpen;
 	}
 
 	private btn(parentEl: HTMLElement, iconId: string, label: string, onClick: (evt: MouseEvent) => void): HTMLButtonElement {
@@ -206,10 +324,15 @@ export class ViewerToolbar {
 		setIcon(this.themeBtnEl, isSmartDark ? "sun" : "moon");
 		setTooltip(this.themeBtnEl, themeLabel);
 
-		this.copyLocationLinkBtnEl.toggleClass("ne-office-hidden", !state.showMarkdownActions);
-		this.copyQuoteBtnEl.toggleClass("ne-office-hidden", !state.showMarkdownActions);
-		this.copyMarkdownBtnEl.toggleClass("ne-office-hidden", !state.showMarkdownActions);
-		this.companionNoteBtnEl.toggleClass("ne-office-hidden", !state.showMarkdownActions);
+		const hideMarkdown = !state.showMarkdownActions;
+		this.copyLocationLinkBtnEl.toggleClass("ne-office-hidden", hideMarkdown);
+		this.copyQuoteBtnEl.toggleClass("ne-office-hidden", hideMarkdown);
+		this.copyMarkdownBtnEl.toggleClass("ne-office-hidden", hideMarkdown);
+		this.companionNoteBtnEl.toggleClass("ne-office-hidden", hideMarkdown);
+		this.overflowCopyLocationItemEl.toggleClass("ne-office-hidden", hideMarkdown);
+		this.overflowCopyQuoteItemEl.toggleClass("ne-office-hidden", hideMarkdown);
+		this.overflowCopyMarkdownItemEl.toggleClass("ne-office-hidden", hideMarkdown);
+		this.overflowCompanionNoteItemEl.toggleClass("ne-office-hidden", hideMarkdown);
 
 		const hasMatches = state.matchCount > 0;
 		this.searchCountEl.setText(hasMatches ? `${state.matchIndex + 1} / ${state.matchCount}` : t("toolbar.searchNoMatches"));
@@ -218,6 +341,7 @@ export class ViewerToolbar {
 	}
 
 	destroy(): void {
+		this.closeOverflow();
 		this.containerEl.remove();
 	}
 }

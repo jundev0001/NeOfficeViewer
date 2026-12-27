@@ -25,12 +25,29 @@ export function bytesToBase64(bytes: Uint8Array): string {
 	return btoa(parts.join(""));
 }
 
+const MAX_TRACKED_MEDIA_BLOB_BYTES = 16 * 1024 * 1024;
+const MAX_TRACKED_MEDIA_BLOBS = 256;
+const MEDIA_BLOB_REGISTRY = new Map<string, { bytes: Uint8Array; mimeType: string }>();
+
+export function resolveSafeMediaBlobDataUrl(url: string): string | null {
+	const entry = MEDIA_BLOB_REGISTRY.get(url);
+	if (!entry) return null;
+	return `data:${entry.mimeType};base64,${bytesToBase64(entry.bytes)}`;
+}
+
 export function createSafeMediaUrl(bytes: Uint8Array, mimeType: string, tracker?: string[] | Set<string>): string {
 	if (typeof Blob !== "undefined" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
 		try {
 			const url = URL.createObjectURL(new Blob([toExactArrayBuffer(bytes)], { type: mimeType }));
 			if (Array.isArray(tracker)) tracker.push(url);
 			else tracker?.add(url);
+			if (url.startsWith("blob:") && bytes.byteLength <= MAX_TRACKED_MEDIA_BLOB_BYTES) {
+				if (MEDIA_BLOB_REGISTRY.size >= MAX_TRACKED_MEDIA_BLOBS) {
+					const oldestKey = MEDIA_BLOB_REGISTRY.keys().next().value;
+					if (oldestKey !== undefined) MEDIA_BLOB_REGISTRY.delete(oldestKey);
+				}
+				MEDIA_BLOB_REGISTRY.set(url, { bytes, mimeType });
+			}
 			return url;
 		} catch {
 			// Fall back to data URL in restricted hosts.
@@ -40,9 +57,11 @@ export function createSafeMediaUrl(bytes: Uint8Array, mimeType: string, tracker?
 }
 
 export function revokeBlobUrls(urls: Iterable<string>): void {
-	if (typeof URL === "undefined" || typeof URL.revokeObjectURL !== "function") return;
+	const canRevoke = typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function";
 	for (const url of urls) {
 		if (!url.startsWith("blob:")) continue;
+		MEDIA_BLOB_REGISTRY.delete(url);
+		if (!canRevoke) continue;
 		try {
 			URL.revokeObjectURL(url);
 		} catch {

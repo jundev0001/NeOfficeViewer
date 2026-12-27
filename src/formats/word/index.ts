@@ -22,7 +22,11 @@ import { hydrateWordMarkers } from "./marker-hydrator";
 import { WordRenderSession } from "./word-session";
 
 const WORD_EXTENSIONS: readonly WordExtension[] = ["docx", "docm", "dotx", "dotm", "doc"];
-const wordPackageCache = new SharedDocumentCache<PreparedDocxPackage>({ maxIdleEntries: 3 });
+const wordPackageCache = new SharedDocumentCache<PreparedDocxPackage>({
+	maxIdleEntries: 3,
+	maxIdleBytes: 64 * 1024 * 1024,
+	estimateBytes: (pkg) => pkg.arrayBuffer.byteLength + pkg.zipBytes.byteLength + pkg.markdown.length * 2,
+});
 
 const getHeadingLevel = (el: HTMLElement, fallback: number): number =>
 	Number.parseInt(el.getAttribute("data-heading-level") ?? "", 10) || Number.parseInt(el.tagName.replace(/^H/i, ""), 10) || fallback;
@@ -197,7 +201,8 @@ export class WordFormatAdapter implements FormatRendererAdapter {
 			buildDocumentCacheKey(context.extension, context.filePath, context.data),
 			context.filePath,
 			() => prepareDocxPackage(context.data, context),
-			cacheable
+			cacheable,
+			context.data.byteLength
 		);
 		try {
 			const prepared = lease.value;

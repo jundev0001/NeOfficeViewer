@@ -34,7 +34,12 @@ const EMBED_MAX_ROWS = 50;
 const EMBED_MAX_COLS = 20;
 const INDEX_MAX_ROWS = 5000;
 
-const excelWorkbookCache = new SharedDocumentCache<ParsedWorkbookModel>({ maxIdleEntries: 3 });
+const excelWorkbookCache = new SharedDocumentCache<ParsedWorkbookModel>({
+	maxIdleEntries: 3,
+	maxIdleBytes: 64 * 1024 * 1024,
+	estimateBytes: (wb) =>
+		wb.sheets.reduce((sum, s) => sum + s.rowCount * Math.min(s.colCount, 64) * 32, 65_536),
+});
 
 function acquireExcelWorkbook(context: FormatRenderContext): Promise<CachedDocumentLease<ParsedWorkbookModel>> {
 	const cacheable =
@@ -45,7 +50,8 @@ function acquireExcelWorkbook(context: FormatRenderContext): Promise<CachedDocum
 		cacheKey,
 		context.filePath,
 		() => loadExcelWorkbook(context.data, context),
-		cacheable
+		cacheable,
+		context.data.byteLength
 	);
 }
 

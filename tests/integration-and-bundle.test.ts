@@ -42,11 +42,13 @@ import {
 	OfficeLinkHoverPreviewController,
 } from "../src/embeds";
 import { ensureRhwpInitialized, setRhwpWasmBytesForTest } from "../src/formats/hwp";
+import { t } from "../src/i18n";
 import NeOfficeViewerPlugin, { NeOfficeFileView } from "../src/main";
 import { VaultOfficeIndexer, VaultSearchModal } from "../src/search";
 import { DEFAULT_SETTINGS } from "../src/settings";
 import { NeOfficeCacheStore } from "../src/storage/indexeddb-cache";
 import * as passwordModal from "../src/ui/password-modal";
+import { ViewerToolbar, type ViewerToolbarCallbacks, type ViewerToolbarState } from "../src/ui/toolbar";
 
 const utf8Encoder = new TextEncoder();
 
@@ -1511,5 +1513,150 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 
 		controller.destroy();
 		pane.remove();
+	});
+
+	it("14. renders responsive ViewerToolbar overflow menu with callbacks, markdown visibility, dismiss handlers, and clean destroy", () => {
+		expect(t("toolbar.moreActions", undefined, "en")).toBe("More actions");
+		expect(t("toolbar.moreActions", undefined, "ko")).toBe("더 보기");
+
+		const host = enhanceObsidianElement(document.createElement("div"));
+		document.body.appendChild(host);
+
+		const callbacks: ViewerToolbarCallbacks = {
+			onToggleOutline: vi.fn(),
+			onChangeLayout: vi.fn(),
+			onToggleSpeakerNotes: vi.fn(),
+			onZoomIn: vi.fn(),
+			onZoomOut: vi.fn(),
+			onZoomFit: vi.fn(),
+			onSearchQuery: vi.fn(),
+			onSearchNext: vi.fn(),
+			onSearchPrev: vi.fn(),
+			onSearchClose: vi.fn(),
+			onToggleThemeMode: vi.fn(),
+			onCopyLocationLink: vi.fn(),
+			onCopyCitedQuote: vi.fn(),
+			onCopyMarkdown: vi.fn(),
+			onCreateCompanionNote: vi.fn(),
+			onOpenDefaultApp: vi.fn(),
+		};
+
+		const toolbar = new ViewerToolbar(host, callbacks);
+		const secondaryWrap = host.querySelector<HTMLElement>(".ne-office-toolbar-secondary");
+		const overflowWrap = host.querySelector<HTMLElement>(".ne-office-overflow-wrap");
+		const overflowBtn = host.querySelector<HTMLButtonElement>(".ne-office-overflow-btn");
+		const overflowMenu = host.querySelector<HTMLElement>(".ne-office-overflow-menu");
+		const overflowItems = Array.from(
+			host.querySelectorAll<HTMLButtonElement>(".ne-office-overflow-item[role='menuitem']")
+		);
+
+		expect(secondaryWrap).not.toBeNull();
+		expect(secondaryWrap?.querySelectorAll("button.ne-office-btn")).toHaveLength(5);
+		expect(overflowWrap).not.toBeNull();
+		expect(overflowBtn).not.toBeNull();
+		expect(overflowBtn?.getAttribute("aria-label")).toBe("More actions");
+		expect(overflowBtn?.getAttribute("aria-haspopup")).toBe("menu");
+		expect(overflowBtn?.getAttribute("aria-expanded")).toBe("false");
+		expect(overflowMenu?.getAttribute("role")).toBe("menu");
+		expect(overflowMenu?.classList.contains("ne-office-hidden")).toBe(true);
+		expect(toolbar.isOverflowOpen()).toBe(false);
+		expect(overflowItems).toHaveLength(5);
+
+		// Toggle button opens and closes the overflow menu
+		overflowBtn?.click();
+		expect(toolbar.isOverflowOpen()).toBe(true);
+		expect(overflowMenu?.classList.contains("ne-office-hidden")).toBe(false);
+		expect(overflowBtn?.getAttribute("aria-expanded")).toBe("true");
+
+		overflowBtn?.click();
+		expect(toolbar.isOverflowOpen()).toBe(false);
+		expect(overflowMenu?.classList.contains("ne-office-hidden")).toBe(true);
+		expect(overflowBtn?.getAttribute("aria-expanded")).toBe("false");
+
+		// Each overflow menu item invokes its callback (including shiftKey on location link) and closes the menu
+		overflowBtn?.click();
+		overflowItems[0]?.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: false }));
+		expect(callbacks.onCopyLocationLink).toHaveBeenLastCalledWith(false);
+		expect(toolbar.isOverflowOpen()).toBe(false);
+
+		overflowBtn?.click();
+		overflowItems[0]?.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
+		expect(callbacks.onCopyLocationLink).toHaveBeenLastCalledWith(true);
+		expect(toolbar.isOverflowOpen()).toBe(false);
+
+		overflowBtn?.click();
+		overflowItems[1]?.click();
+		expect(callbacks.onCopyCitedQuote).toHaveBeenCalledTimes(1);
+		expect(toolbar.isOverflowOpen()).toBe(false);
+
+		overflowBtn?.click();
+		overflowItems[2]?.click();
+		expect(callbacks.onCopyMarkdown).toHaveBeenCalledTimes(1);
+		expect(toolbar.isOverflowOpen()).toBe(false);
+
+		overflowBtn?.click();
+		overflowItems[3]?.click();
+		expect(callbacks.onCreateCompanionNote).toHaveBeenCalledTimes(1);
+		expect(toolbar.isOverflowOpen()).toBe(false);
+
+		overflowBtn?.click();
+		overflowItems[4]?.click();
+		expect(callbacks.onOpenDefaultApp).toHaveBeenCalledTimes(1);
+		expect(toolbar.isOverflowOpen()).toBe(false);
+
+		// showMarkdownActions: false hides the 4 markdown-dependent overflow items (matching desktop buttons)
+		const baseState: ViewerToolbarState = {
+			formatBadge: "TIFF",
+			themeMode: "original",
+			layoutMode: "page",
+			zoom: 1,
+			showLayoutToggle: false,
+			showOutlineToggle: false,
+			outlineVisible: false,
+			showSpeakerNotesToggle: false,
+			speakerNotesVisible: false,
+			showMarkdownActions: false,
+			matchIndex: 0,
+			matchCount: 0,
+		};
+		toolbar.updateState(baseState);
+		expect(overflowItems.slice(0, 4).every((el) => el.classList.contains("ne-office-hidden"))).toBe(true);
+		expect(overflowItems[4]?.classList.contains("ne-office-hidden")).toBe(false);
+
+		toolbar.updateState({ ...baseState, formatBadge: "PPTX", showMarkdownActions: true });
+		expect(overflowItems.every((el) => !el.classList.contains("ne-office-hidden"))).toBe(true);
+
+		// Escape key closes open overflow menu
+		overflowBtn?.click();
+		expect(toolbar.isOverflowOpen()).toBe(true);
+		document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+		expect(toolbar.isOverflowOpen()).toBe(false);
+		expect(overflowBtn?.getAttribute("aria-expanded")).toBe("false");
+
+		// Clicking inside overflow wrap keeps it open; pointerdown outside closes it
+		overflowBtn?.click();
+		expect(toolbar.isOverflowOpen()).toBe(true);
+		overflowMenu?.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+		expect(toolbar.isOverflowOpen()).toBe(true);
+		document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+		expect(toolbar.isOverflowOpen()).toBe(false);
+
+		// Programmatic closeOverflow() works cleanly
+		overflowBtn?.click();
+		expect(toolbar.isOverflowOpen()).toBe(true);
+		toolbar.closeOverflow();
+		expect(toolbar.isOverflowOpen()).toBe(false);
+
+		// destroy() unbinds document listeners and removes DOM cleanly even while open
+		const removeDocListenerSpy = vi.spyOn(document, "removeEventListener");
+		overflowBtn?.click();
+		expect(toolbar.isOverflowOpen()).toBe(true);
+		toolbar.destroy();
+		expect(toolbar.isOverflowOpen()).toBe(false);
+		expect(removeDocListenerSpy).toHaveBeenCalledWith("pointerdown", expect.any(Function));
+		expect(removeDocListenerSpy).toHaveBeenCalledWith("keydown", expect.any(Function));
+		expect(host.querySelector(".ne-office-toolbar")).toBeNull();
+
+		host.remove();
 	});
 });

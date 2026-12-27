@@ -4,6 +4,29 @@ import type { AdapterRegistry } from "../registry/adapter-registry";
 import { getEnabledExtensions, type NeOfficeViewerSettings } from "../settings";
 import type { NeOfficeCacheStore } from "../storage/indexeddb-cache";
 
+export const DEFAULT_INDEX_MAX_FILE_BYTES = 40 * 1024 * 1024;
+
+interface SchedulerHost {
+	scheduler?: {
+		yield?: () => Promise<void>;
+	};
+}
+
+export function yieldToMainThread(): Promise<void> {
+	const host = typeof window !== "undefined" ? (window as Window & SchedulerHost) : undefined;
+	const sched = host?.scheduler;
+	if (typeof sched?.yield === "function") {
+		return sched.yield();
+	}
+	return new Promise<void>((resolve) => {
+		if (typeof window !== "undefined" && typeof window.setTimeout === "function") {
+			window.setTimeout(resolve, 0);
+		} else {
+			resolve();
+		}
+	});
+}
+
 export interface VaultIndexerHost {
 	readonly app: App;
 	readonly registry: AdapterRegistry;
@@ -21,12 +44,14 @@ export interface VaultIndexSyncSummary {
 	indexedCount: number;
 	skippedCachedCount: number;
 	skippedFailedCount: number;
+	skippedOversizedCount?: number;
 	removedCount: number;
 }
 export interface VaultIndexSyncOptions {
 	onProgress?: (progress: VaultIndexProgress) => void;
 	forceReindex?: boolean;
 	yieldBetweenFiles?: boolean;
+	maxFileSizeBytes?: number;
 }
 
 const fileSig = (mtime: number, size: number): string => `${mtime}::${size}`;
@@ -44,7 +69,14 @@ export class VaultOfficeIndexer {
 
 	async syncVaultIndex(options: VaultIndexSyncOptions = {}): Promise<VaultIndexSyncSummary> {
 		if (this.disposed) {
-			return { totalFiles: 0, indexedCount: 0, skippedCachedCount: 0, skippedFailedCount: 0, removedCount: 0 };
+			return {
+				totalFiles: 0,
+				indexedCount: 0,
+				skippedCachedCount: 0,
+				skippedFailedCount: 0,
+				skippedOversizedCount: 0,
+				removedCount: 0,
+			};
 		}
 		if (this.activeSync && !options.forceReindex) return this.activeSync;
 		if (this.activeSync) await this.activeSync;
@@ -102,21 +134,47 @@ export class VaultOfficeIndexer {
 
 		let indexedCount = 0;
 		let skippedFailedCount = 0;
+		let skippedOversizedCount = 0;
 		const shouldYield = options.yieldBetweenFiles ?? true;
+		const rawMaxFileSize = options.maxFileSizeBytes;
+		const maxFileSizeBytes =
+			rawMaxFileSize !== undefined && !Number.isNaN(rawMaxFileSize)
+				? Math.max(0, rawMaxFileSize)
+				: DEFAULT_INDEX_MAX_FILE_BYTES;
 		if (pending.length > 0) options.onProgress?.({ done: 0, total: pending.length, indexedCount: 0 });
 
 		for (let i = 0; i < pending.length && !this.disposed; i += 1) {
-			const { file, extension } = pending[i]!;
+			const entry = pending[i];
+			if (!entry) continue;
+			const { file, extension } = entry;
 			const mtime = file.stat?.mtime ?? 0;
 			const size = file.stat?.size ?? 0;
 			const adapter = this.host.registry.getAdapterForExtension(extension);
 
-			const markFailed = async (): Promise<void> => {
+			const purgeExistingRecord = async (): Promise<void> => {
 				if (existingByPath.has(file.path)) {
 					await this.host.cache.deleteIndexRecord(file.path);
 					existingByPath.delete(file.path);
 					removedCount += 1;
 				}
+			};
+
+			if (size > maxFileSizeBytes) {
+				await purgeExistingRecord();
+				if (this.disposed) break;
+				this.skippedSignatures.set(file.path, fileSig(mtime, size));
+				skippedOversizedCount += 1;
+				options.onProgress?.({ done: i + 1, total: pending.length, indexedCount, currentPath: file.path });
+				if (shouldYield && i + 1 < pending.length) {
+					await yieldToMainThread();
+					if (this.disposed) break;
+				}
+				continue;
+			}
+
+			const markFailed = async (): Promise<void> => {
+				await purgeExistingRecord();
+				if (this.disposed) return;
 				this.skippedSignatures.set(file.path, fileSig(mtime, size));
 				skippedFailedCount += 1;
 			};
@@ -125,28 +183,43 @@ export class VaultOfficeIndexer {
 				try {
 					const data = await this.host.app.vault.readBinary(file);
 					if (this.disposed) break;
+					if (shouldYield) {
+						await yieldToMainThread();
+						if (this.disposed) break;
+					}
 					const record = await adapter.extractIndexData(data, file.path, extension, mtime, size);
 					if (this.disposed) break;
 					if (record) {
 						await this.host.cache.putIndexRecord(record);
 						this.skippedSignatures.delete(file.path);
 						indexedCount += 1;
+						if (this.disposed) break;
 					} else {
 						await markFailed();
+						if (this.disposed) break;
 					}
 				} catch {
 					if (this.disposed) break;
 					await markFailed();
+					if (this.disposed) break;
 				}
 			}
 
 			options.onProgress?.({ done: i + 1, total: pending.length, indexedCount, currentPath: file.path });
 			if (shouldYield && i + 1 < pending.length) {
-				await new Promise<void>((r) => window.setTimeout(r, 0));
+				await yieldToMainThread();
+				if (this.disposed) break;
 			}
 		}
 
-		return { totalFiles: supported.length, indexedCount, skippedCachedCount, skippedFailedCount, removedCount };
+		return {
+			totalFiles: supported.length,
+			indexedCount,
+			skippedCachedCount,
+			skippedFailedCount,
+			skippedOversizedCount,
+			removedCount,
+		};
 	}
 
 	async handleFileDeleted(path: string): Promise<void> {

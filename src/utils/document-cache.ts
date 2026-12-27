@@ -3,7 +3,7 @@
  *
  * - Deduplicates concurrent loads (e.g. 10 inline embeds referencing the same PPTX/DOCX/XLSX).
  * - Never disposes an entry while any view or embed holds a live reference (`refCount > 0`).
- * - Evicts and disposes the least-recently-used idle entries when `maxIdleEntries` is exceeded.
+ * - Evicts and disposes the least-recently-used idle entries when `maxIdleEntries` or `maxIdleBytes` is exceeded.
  * - Supports path-based invalidation (on vault modify/delete/rename) and full cleanup on unload.
  */
 
@@ -13,8 +13,12 @@ export interface CachedDocumentLease<T> {
 	release: () => void;
 }
 
+export const DEFAULT_MAX_IDLE_BYTES = 96 * 1024 * 1024;
+
 export interface SharedDocumentCacheOptions<T> {
 	maxIdleEntries?: number;
+	maxIdleBytes?: number;
+	estimateBytes?: (value: T) => number;
 	dispose?: (value: T) => void;
 }
 
@@ -22,6 +26,7 @@ interface CacheEntry<T> {
 	readonly key: string;
 	readonly filePath: string;
 	readonly value: T;
+	readonly estimatedBytes: number;
 	refCount: number;
 	stale: boolean;
 	lastReleasedAt: number;
@@ -90,6 +95,8 @@ export function buildDocumentCacheKey(
 
 export class SharedDocumentCache<T> {
 	private readonly maxIdleEntries: number;
+	private readonly maxIdleBytes: number;
+	private readonly estimateBytesFn?: (value: T) => number;
 	private readonly disposeFn?: (value: T) => void;
 	private readonly entries = new Map<string, CacheEntry<T>>();
 	private readonly inflight = new Map<string, InflightRecord<T>>();
@@ -98,12 +105,27 @@ export class SharedDocumentCache<T> {
 
 	constructor(options?: SharedDocumentCacheOptions<T>) {
 		this.maxIdleEntries = Math.max(0, options?.maxIdleEntries ?? 3);
+		const rawMaxBytes = options?.maxIdleBytes;
+		this.maxIdleBytes =
+			rawMaxBytes !== undefined && !Number.isNaN(rawMaxBytes)
+				? Math.max(0, rawMaxBytes)
+				: DEFAULT_MAX_IDLE_BYTES;
+		this.estimateBytesFn = options?.estimateBytes;
 		this.disposeFn = options?.dispose;
 		this.handle = {
 			invalidateByPath: (filePath: string) => this.invalidateByPath(filePath),
 			clear: () => this.clear(),
 		};
 		ALL_CACHES.add(this.handle);
+	}
+
+	private resolveEstimatedBytes(value: T, estimatedBytes?: number): number {
+		const computed = this.estimateBytesFn ? this.estimateBytesFn(value) : undefined;
+		return Math.max(
+			0,
+			computed !== undefined && Number.isFinite(computed) ? Math.round(computed) : 0,
+			estimatedBytes !== undefined && Number.isFinite(estimatedBytes) ? Math.round(estimatedBytes) : 0
+		);
 	}
 
 	private safeDispose(value: T): void {
@@ -119,14 +141,16 @@ export class SharedDocumentCache<T> {
 		for (const entry of this.entries.values()) {
 			if (entry.refCount <= 0) idle.push(entry);
 		}
-		if (idle.length <= this.maxIdleEntries) return;
 		idle.sort((a, b) => a.lastReleasedAt - b.lastReleasedAt);
-		const toRemove = idle.length - this.maxIdleEntries;
-		for (let i = 0; i < toRemove; i += 1) {
-			const victim = idle[i];
-			if (!victim) continue;
+		let idleBytes = idle.reduce((sum, entry) => sum + entry.estimatedBytes, 0);
+		let idleCount = idle.length;
+		if (idleCount <= this.maxIdleEntries && idleBytes <= this.maxIdleBytes) return;
+		for (const victim of idle) {
+			if (idleCount <= this.maxIdleEntries && idleBytes <= this.maxIdleBytes) break;
 			this.entries.delete(victim.key);
 			this.safeDispose(victim.value);
+			idleCount -= 1;
+			idleBytes -= victim.estimatedBytes;
 		}
 	}
 
@@ -147,7 +171,7 @@ export class SharedDocumentCache<T> {
 							this.entries.delete(entry.key);
 						}
 						this.safeDispose(entry.value);
-					} else if (this.maxIdleEntries === 0) {
+					} else if (this.maxIdleEntries === 0 || entry.estimatedBytes > this.maxIdleBytes) {
 						if (this.entries.get(entry.key) === entry) {
 							this.entries.delete(entry.key);
 						}
@@ -168,7 +192,8 @@ export class SharedDocumentCache<T> {
 		key: string,
 		filePath: string,
 		loader: () => Promise<T>,
-		cacheable = true
+		cacheable = true,
+		estimatedBytes?: number
 	): Promise<CachedDocumentLease<T>> {
 		if (!cacheable) {
 			const value = await loader();
@@ -215,6 +240,7 @@ export class SharedDocumentCache<T> {
 					key,
 					filePath,
 					value,
+					estimatedBytes: 0,
 					refCount: 0,
 					stale: true,
 					lastReleasedAt: ++this.seq,
@@ -233,6 +259,7 @@ export class SharedDocumentCache<T> {
 			key,
 			filePath,
 			value,
+			estimatedBytes: this.resolveEstimatedBytes(value, estimatedBytes),
 			refCount: 0,
 			stale: false,
 			lastReleasedAt: ++this.seq,
@@ -276,6 +303,22 @@ export class SharedDocumentCache<T> {
 
 	get size(): number {
 		return this.entries.size;
+	}
+
+	get idleBytes(): number {
+		let total = 0;
+		for (const entry of this.entries.values()) {
+			if (entry.refCount <= 0) total += entry.estimatedBytes;
+		}
+		return total;
+	}
+
+	get totalBytes(): number {
+		let total = 0;
+		for (const entry of this.entries.values()) {
+			total += entry.estimatedBytes;
+		}
+		return total;
 	}
 }
 

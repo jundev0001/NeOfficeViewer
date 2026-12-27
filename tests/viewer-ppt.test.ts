@@ -18,7 +18,8 @@ import {
 	pptFormatAdapter,
 	PptRenderSession,
 } from "../src/formats/ppt";
-import { buildSlideForeignObjectSvg } from "../src/formats/ppt/ppt-session";
+import { buildSlideForeignObjectSvg, buildSlidePngSvg, classifyPptTouchSwipe } from "../src/formats/ppt/ppt-session";
+import { createSafeMediaUrl, revokeBlobUrls } from "../src/utils/dom";
 import { clearAllSharedDocumentCaches } from "../src/utils/document-cache";
 
 const utf8Encoder = new TextEncoder();
@@ -2009,6 +2010,57 @@ describe("PowerPoint Viewer Suite (.pptx / .pptm)", () => {
 		session.destroy();
 	});
 
+	it("buildSlidePngSvg inlines shared blob images and CSS backgrounds completely offline without mutating the live slide", async () => {
+		// 1. Offline safe-media blob registry path (zero fetch, lossless original bytes)
+		const origCreate = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+		const origRevoke = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
+		const tracked: string[] = [];
+		Object.defineProperty(URL, "createObjectURL", {
+			value: vi.fn(() => "blob:neoffice-offline-media-1"),
+			configurable: true,
+			writable: true,
+		});
+		Object.defineProperty(URL, "revokeObjectURL", {
+			value: vi.fn(),
+			configurable: true,
+			writable: true,
+		});
+		try {
+			const blobUrl = createSafeMediaUrl(new Uint8Array([1, 2, 3]), "image/png", tracked);
+			expect(blobUrl).toBe("blob:neoffice-offline-media-1");
+
+			const slide = createEl("div");
+			const img = createEl("img");
+			img.setAttribute("src", blobUrl);
+			slide.appendChild(img);
+			slide.setAttribute("style", `background-image: url("${blobUrl}")`);
+
+			const svg = await buildSlidePngSvg(slide, 960, 540);
+			expect(svg.split("data:image/png;base64,AQID")).toHaveLength(3);
+			expect(svg).not.toContain(blobUrl);
+			// Live slide stays untouched
+			expect(img.getAttribute("src")).toBe(blobUrl);
+			expect(slide.getAttribute("style")).toContain(blobUrl);
+			revokeBlobUrls(tracked);
+		} finally {
+			if (origCreate) Object.defineProperty(URL, "createObjectURL", origCreate);
+			if (origRevoke) Object.defineProperty(URL, "revokeObjectURL", origRevoke);
+		}
+
+		// 2. Deduplicated resolver fallback path (covers external renderer blob URLs without fetch)
+		const slide2 = createEl("div");
+		const img2 = createEl("img");
+		img2.setAttribute("src", "blob:renderer-shared-img");
+		slide2.appendChild(img2);
+		slide2.setAttribute("style", 'background-image: url("blob:renderer-shared-img")');
+		const resolver = vi.fn(async () => "data:image/png;base64,AAAA");
+		const svg2 = await buildSlidePngSvg(slide2, 960, 540, resolver);
+		expect(resolver).toHaveBeenCalledTimes(1);
+		expect(resolver).toHaveBeenCalledWith("blob:renderer-shared-img");
+		expect(svg2.split("data:image/png;base64,AAAA")).toHaveLength(3);
+		expect(svg2).not.toContain("blob:renderer-shared-img");
+	});
+
 	it("buildSlideForeignObjectSvg serializes HTML slides and legacy SVG slides into well-formed SVG while stripping scripts and event attributes", () => {
 		const htmlSlide = createEl("div", { cls: "ne-ppt-slide-canvas" });
 		const heading = createEl("h1", { text: "Physics & optics" });
@@ -2351,5 +2403,172 @@ describe("PowerPoint Viewer Suite (.pptx / .pptm)", () => {
 				Reflect.deleteProperty(document, "exitFullscreen");
 			}
 		}
+	});
+
+	it("classifyPptTouchSwipe enforces distance, horizontal ratio, elapsed time, and zoom thresholds", () => {
+		// Valid left (next) and right (prev) swipes, including exact boundaries
+		expect(classifyPptTouchSwipe(-80, 10, 200, 1)).toBe(1);
+		expect(classifyPptTouchSwipe(80, -10, 200, 1)).toBe(-1);
+		expect(classifyPptTouchSwipe(-48, 0, 600, 1.05)).toBe(1);
+		expect(classifyPptTouchSwipe(48, 0, 0, 0.75)).toBe(-1);
+
+		// Short drag (< 48px)
+		expect(classifyPptTouchSwipe(-47, 0, 150, 1)).toBe(0);
+		expect(classifyPptTouchSwipe(47, 0, 150, 1)).toBe(0);
+
+		// Vertical or diagonal drag (|dx| <= |dy| * 1.5)
+		expect(classifyPptTouchSwipe(-60, 40, 150, 1)).toBe(0);
+		expect(classifyPptTouchSwipe(60, -40, 150, 1)).toBe(0);
+		expect(classifyPptTouchSwipe(-30, 100, 150, 1)).toBe(0);
+		expect(classifyPptTouchSwipe(-61, 40, 150, 1)).toBe(1);
+
+		// Slow drag (> 600ms) or negative elapsed time
+		expect(classifyPptTouchSwipe(-100, 0, 601, 1)).toBe(0);
+		expect(classifyPptTouchSwipe(-100, 0, -1, 1)).toBe(0);
+
+		// Zoomed in (> 1.05) lets user pan without changing slides
+		expect(classifyPptTouchSwipe(-100, 0, 150, 1.06)).toBe(0);
+		expect(classifyPptTouchSwipe(100, 0, 150, 1.5)).toBe(0);
+
+		// Non-finite inputs fail safely
+		expect(classifyPptTouchSwipe(Number.NaN, 0, 150, 1)).toBe(0);
+		expect(classifyPptTouchSwipe(-100, 0, Number.POSITIVE_INFINITY, 1)).toBe(0);
+	});
+
+	it("supports touch swipe navigation, two-finger pinch-to-zoom without post-pinch swipe, and cleans up listeners on destroy", async () => {
+		const deckBytes = buildSyntheticPptx([
+			{ title: "Touch Slide One", bodyShapesXml: buildSimpleBodyShapeXml("First touch slide") },
+			{ title: "Touch Slide Two", bodyShapesXml: buildSimpleBodyShapeXml("Second touch slide") },
+			{ title: "Touch Slide Three", bodyShapesXml: buildSimpleBodyShapeXml("Third touch slide") },
+		]);
+		vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1200);
+		vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(900);
+
+		const makeTouchEvent = (
+			type: "touchstart" | "touchmove" | "touchend" | "touchcancel",
+			touches: ReadonlyArray<{ clientX: number; clientY: number }>,
+			changedTouches: ReadonlyArray<{ clientX: number; clientY: number }> = touches
+		): TouchEvent => {
+			const evt = new Event(type, { bubbles: true, cancelable: true }) as unknown as TouchEvent;
+			Object.defineProperty(evt, "touches", { value: touches, configurable: true });
+			Object.defineProperty(evt, "changedTouches", { value: changedTouches, configurable: true });
+			return evt;
+		};
+
+		const session = (await pptFormatAdapter.render(
+			makePptContext(hostEl, deckBytes, { filePath: "slides/touch.pptx" })
+		)) as PptRenderSession;
+
+		const viewport = hostEl.querySelector<HTMLElement>(".ne-ppt-slide-viewport")!;
+		const frame = hostEl.querySelector<HTMLElement>(".ne-ppt-slide-frame")!;
+		const removeSpy = vi.spyOn(viewport, "removeEventListener");
+
+		const readScale = () => Number(frame.style.getPropertyValue("--ne-ppt-effective-scale"));
+		expect(session.getCurrentSlideIndex()).toBe(0);
+		expect(readScale()).toBeCloseTo(1, 4);
+
+		// Swipe left -> next slide (0 -> 1 -> 2)
+		viewport.dispatchEvent(makeTouchEvent("touchstart", [{ clientX: 240, clientY: 120 }]));
+		viewport.dispatchEvent(makeTouchEvent("touchend", [], [{ clientX: 120, clientY: 125 }]));
+		expect(session.getCurrentSlideIndex()).toBe(1);
+
+		viewport.dispatchEvent(makeTouchEvent("touchstart", [{ clientX: 240, clientY: 120 }]));
+		viewport.dispatchEvent(makeTouchEvent("touchend", [], [{ clientX: 140, clientY: 118 }]));
+		expect(session.getCurrentSlideIndex()).toBe(2);
+
+		// Swipe right -> previous slide (2 -> 1)
+		viewport.dispatchEvent(makeTouchEvent("touchstart", [{ clientX: 100, clientY: 120 }]));
+		viewport.dispatchEvent(makeTouchEvent("touchend", [], [{ clientX: 220, clientY: 130 }]));
+		expect(session.getCurrentSlideIndex()).toBe(1);
+
+		// Swipe is ignored while zoomed in (> 1.05)
+		session.setZoom(1.5);
+		expect(readScale()).toBeCloseTo(1.5, 4);
+		viewport.dispatchEvent(makeTouchEvent("touchstart", [{ clientX: 240, clientY: 120 }]));
+		viewport.dispatchEvent(makeTouchEvent("touchend", [], [{ clientX: 100, clientY: 120 }]));
+		expect(session.getCurrentSlideIndex()).toBe(1);
+
+		// touchcancel clears active swipe gesture
+		session.setZoom(1);
+		viewport.dispatchEvent(makeTouchEvent("touchstart", [{ clientX: 240, clientY: 120 }]));
+		viewport.dispatchEvent(makeTouchEvent("touchcancel", []));
+		viewport.dispatchEvent(makeTouchEvent("touchend", [], [{ clientX: 100, clientY: 120 }]));
+		expect(session.getCurrentSlideIndex()).toBe(1);
+
+		// Two-finger pinch-out zooms in (1.0 -> 1.8 -> clamped 3.0)
+		viewport.dispatchEvent(
+			makeTouchEvent("touchstart", [
+				{ clientX: 100, clientY: 100 },
+				{ clientX: 200, clientY: 100 },
+			])
+		);
+		const pinchOutMove = makeTouchEvent("touchmove", [
+			{ clientX: 60, clientY: 100 },
+			{ clientX: 240, clientY: 100 },
+		]);
+		viewport.dispatchEvent(pinchOutMove);
+		expect(pinchOutMove.defaultPrevented).toBe(true);
+		expect(readScale()).toBeCloseTo(1.8, 4);
+
+		const pinchMaxMove = makeTouchEvent("touchmove", [
+			{ clientX: 0, clientY: 100 },
+			{ clientX: 500, clientY: 100 },
+		]);
+		viewport.dispatchEvent(pinchMaxMove);
+		expect(pinchMaxMove.defaultPrevented).toBe(true);
+		expect(readScale()).toBeCloseTo(3, 4);
+
+		// Staggered finger lift after pinch-out does NOT trigger a swipe
+		viewport.dispatchEvent(makeTouchEvent("touchend", [{ clientX: 0, clientY: 100 }], [{ clientX: 500, clientY: 100 }]));
+		viewport.dispatchEvent(makeTouchEvent("touchend", [], [{ clientX: 250, clientY: 100 }]));
+		expect(session.getCurrentSlideIndex()).toBe(1);
+
+		// Two-finger pinch-in zooms out (from 1.0 -> clamped 0.5) and lifting fingers still does NOT swipe
+		session.setZoom(1);
+		viewport.dispatchEvent(makeTouchEvent("touchstart", [{ clientX: 300, clientY: 120 }]));
+		viewport.dispatchEvent(
+			makeTouchEvent("touchstart", [
+				{ clientX: 100, clientY: 120 },
+				{ clientX: 300, clientY: 120 },
+			])
+		);
+		const pinchInMove = makeTouchEvent("touchmove", [
+			{ clientX: 170, clientY: 120 },
+			{ clientX: 250, clientY: 120 },
+		]);
+		viewport.dispatchEvent(pinchInMove);
+		expect(pinchInMove.defaultPrevented).toBe(true);
+		expect(readScale()).toBeCloseTo(0.5, 4);
+
+		// Even though zoom (0.5) <= 1.05 and delta from first touch is huge, multi-touch flag blocks swipe
+		viewport.dispatchEvent(makeTouchEvent("touchend", [{ clientX: 170, clientY: 120 }], [{ clientX: 250, clientY: 120 }]));
+		viewport.dispatchEvent(makeTouchEvent("touchend", [], [{ clientX: 50, clientY: 120 }]));
+		expect(session.getCurrentSlideIndex()).toBe(1);
+
+		// Next single-finger swipe works cleanly after multi-touch state reset
+		viewport.dispatchEvent(makeTouchEvent("touchstart", [{ clientX: 100, clientY: 120 }]));
+		viewport.dispatchEvent(makeTouchEvent("touchend", [], [{ clientX: 220, clientY: 120 }]));
+		expect(session.getCurrentSlideIndex()).toBe(0);
+
+		// destroy() removes all touch listeners cleanly
+		session.destroy();
+		expect(removeSpy).toHaveBeenCalledWith("touchstart", expect.any(Function));
+		expect(removeSpy).toHaveBeenCalledWith("touchmove", expect.any(Function));
+		expect(removeSpy).toHaveBeenCalledWith("touchend", expect.any(Function));
+		expect(removeSpy).toHaveBeenCalledWith("touchcancel", expect.any(Function));
+
+		const postDestroyPinch = makeTouchEvent("touchmove", [
+			{ clientX: 100, clientY: 100 },
+			{ clientX: 300, clientY: 100 },
+		]);
+		viewport.dispatchEvent(
+			makeTouchEvent("touchstart", [
+				{ clientX: 100, clientY: 100 },
+				{ clientX: 200, clientY: 100 },
+			])
+		);
+		viewport.dispatchEvent(postDestroyPinch);
+		expect(postDestroyPinch.defaultPrevented).toBe(false);
+		expect(session.getCurrentSlideIndex()).toBe(0);
 	});
 });
