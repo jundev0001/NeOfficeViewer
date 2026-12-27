@@ -7,6 +7,7 @@ import {
 	tryDecodeEmfPlusImage, tryRenderExtendedGdiEmf,
 	type DecodedRasterExt, type DetectedRasterImage,
 } from "./emf-extended";
+import { tryRenderCompositeEmfPlusSvg } from "./emf-plus-renderer";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const DEFS_TAG_RE = /^(?:defs|clippath|mask|pattern)$/i;
@@ -174,17 +175,30 @@ export function decodeMetafileToSvg(bytes: Uint8Array, formatHint?: MetafileForm
 		const svg = tryRenderExtendedGdiEmf(payload, dims);
 		return svg ? makeLazyResult("emf", dims.width, dims.height, () => svg, false) : null;
 	};
+	let triedEmfPlusImg = false;
+	const tryEmfPlusImg = (): DecodedMetafileSvg | null => {
+		if (triedEmfPlusImg || !isEmf) return null;
+		triedEmfPlusImg = true;
+		const img = tryDecodeEmfPlusImage(payload);
+		return img ? makeRasterResult("emf", img) : null;
+	};
+	let triedEmfPlusSvg = false;
+	const tryEmfPlusSvg = (): DecodedMetafileSvg | null => {
+		if (triedEmfPlusSvg || !isEmf) return null;
+		triedEmfPlusSvg = true;
+		const svg = tryRenderCompositeEmfPlusSvg(payload, dims);
+		return svg ? makeLazyResult("emf", dims.width, dims.height, () => svg, false) : null;
+	};
 	const rescueEmf = (): DecodedMetafileSvg | null => {
 		if (!isEmf) return null;
-		const img = tryDecodeEmfPlusImage(payload);
-		return img ? makeRasterResult("emf", img) : tryExtended();
+		return tryEmfPlusImg() ?? tryEmfPlusSvg() ?? tryExtended();
 	};
 
 	if (isEmf) {
 		const info = analyzeEmfRecords(payload);
 		if (info.hasEmfPlus && !info.hasGdiDrawRecords) {
-			const img = tryDecodeEmfPlusImage(payload);
-			if (img) return makeRasterResult("emf", img);
+			const emfPlusRes = tryEmfPlusImg() ?? tryEmfPlusSvg();
+			if (emfPlusRes) return emfPlusRes;
 		}
 		if (info.hasExtendedGdiRecords) {
 			const extRes = tryExtended();
@@ -200,8 +214,7 @@ export function decodeMetafileToSvg(bytes: Uint8Array, formatHint?: MetafileForm
 			: new WMFJS.Renderer(buf).render(settings);
 		const sanitized = sanitizeSvg((xmlSerializer ??= new XMLSerializer()).serializeToString(rendered));
 		if (detected === "emf" && !hasDrawableSvgMarkup(sanitized)) {
-			const rescued = rescueEmf();
-			if (rescued) return rescued;
+			return rescueEmf() ?? makeFallback(detected, dims.width, dims.height);
 		}
 		return makeLazyResult(detected, dims.width, dims.height, () => sanitized, false);
 	} catch {

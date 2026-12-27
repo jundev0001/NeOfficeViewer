@@ -1,5 +1,4 @@
 import * as XLSX from "@e965/xlsx";
-import { VirtualExcelGrid } from "../src/formats/excel/virtual-grid";
 import { unzipSync, zipSync, type Zippable } from "fflate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -7,12 +6,19 @@ import {
 	type FormatRenderContext,
 	type SanitizationReport,
 } from "../src/contracts/types";
+import { DEFAULT_OFFICE_THEME_COLORS } from "../src/core/ooxml-charts";
 import {
 	excelFormatAdapter,
 	ExcelRenderSession,
 	loadExcelWorkbook,
 	rangeToMarkdownTable,
 } from "../src/formats/excel";
+import {
+	applyOoxmlTint,
+	parseOoxmlStylesXml,
+	scanWorksheetStyleIndices,
+} from "../src/formats/excel/excel-styles";
+import { VirtualExcelGrid } from "../src/formats/excel/virtual-grid";
 
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder("utf-8");
@@ -479,5 +485,382 @@ describe("Excel & CSV Virtualized Viewer Suite (.xlsx / .xlsm / .csv)", () => {
 		expect(addressBadge?.textContent).toBe("D6:E7");
 
 		session.destroy();
+	});
+
+	it("parses xl/styles.xml (theme+tint, indexed, fonts, borders, valign, wrapText) and renders visual fidelity classes & CSS vars", async () => {
+		// Build a real .xlsx and inject rich OOXML styles.xml + theme1.xml + cell style indices
+		const wb = XLSX.utils.book_new();
+		const ws = XLSX.utils.aoa_to_sheet([
+			["Theme Banner", "Indexed Warn", "Wrapped Top"],
+			["Bordered Cell", "Strike & Under", "Bottom Right"],
+		]);
+		XLSX.utils.book_append_sheet(wb, ws, "Styled");
+		const rawXlsx = new Uint8Array(XLSX.write(wb, { bookType: "xlsx", type: "array" }) as ArrayBuffer);
+		const entries = unzipSync(rawXlsx);
+
+		// Patch xl/theme/theme1.xml with custom accent1 = #2e75b6, accent2 = #c55a11
+		const origThemeXml = utf8Decoder.decode(entries["xl/theme/theme1.xml"]);
+		entries["xl/theme/theme1.xml"] = utf8Encoder.encode(
+			origThemeXml
+				.replace(/<a:accent1>[\s\S]*?<\/a:accent1>/, '<a:accent1><a:srgbClr val="2E75B6"/></a:accent1>')
+				.replace(/<a:accent2>[\s\S]*?<\/a:accent2>/, '<a:accent2><a:srgbClr val="C55A11"/></a:accent2>')
+		);
+
+		const richStylesXml = `<?xml version="1.0" encoding="UTF-8"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <fonts count="4">
+    <font><sz val="11"/><name val="Calibri"/></font>
+    <font><b/><i/><color theme="4" tint="-0.25"/></font>
+    <font><u val="single"/><strike/><color indexed="10"/></font>
+    <font><u val="none"/><strike val="0"/><color indexed="64"/></font>
+  </fonts>
+  <fills count="5">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor theme="4" tint="0.8"/><bgColor indexed="65"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor indexed="43"/></patternFill></fill>
+    <fill><patternFill patternType="lightGray"><bgColor rgb="FFE2EFDA"/></patternFill></fill>
+  </fills>
+  <borders count="2">
+    <border><left/><right/><top/><bottom/></border>
+    <border>
+      <top style="thin"><color rgb="FF1F4E79"/></top>
+      <right style="dashed"><color indexed="23"/></right>
+      <bottom style="double"><color theme="5"/></bottom>
+      <left style="medium"/>
+    </border>
+  </borders>
+  <cellXfs count="6">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
+    <xf numFmtId="0" fontId="1" fillId="2" borderId="0"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="3" fillId="3" borderId="0"/>
+    <xf numFmtId="0" fontId="0" fillId="4" borderId="0"><alignment vertical="top" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="1"/>
+    <xf numFmtId="0" fontId="2" fillId="0" borderId="0"><alignment horizontal="right" vertical="bottom"/></xf>
+  </cellXfs>
+</styleSheet>`;
+		entries["xl/styles.xml"] = utf8Encoder.encode(richStylesXml);
+
+		// Assign explicit s="1..5" to A1, B1, C1, A2, B2, C2 in sheet1.xml
+		const sheet1Xml = utf8Decoder.decode(entries["xl/worksheets/sheet1.xml"]);
+		const patchedSheet1 = sheet1Xml
+			.replace('<c r="A1"', '<c r="A1" s="1"')
+			.replace('<c r="B1"', '<c r="B1" s="2"')
+			.replace('<c r="C1"', '<c r="C1" s="3"')
+			.replace('<c r="A2"', '<c r="A2" s="4"')
+			.replace('<c r="B2"', '<c r="B2" s="5"')
+			.replace('<c r="C2"', '<c r="C2" s="5"');
+		entries["xl/worksheets/sheet1.xml"] = utf8Encoder.encode(patchedSheet1);
+
+		const styledBytes = zipSync(entries, { level: 1 });
+		const parsed = await loadExcelWorkbook(styledBytes, {
+			extension: "xlsx",
+			fileName: "styled.xlsx",
+		});
+		const sheet = parsed.sheets[0]!;
+
+		// A1: bold + italic + theme 4 (accent1 #2e75b6) tint -0.25 fg + theme 4 tint 0.8 bg + center/middle
+		const expectedLightBg = applyOoxmlTint("#2e75b6", 0.8);
+		const expectedDarkFg = applyOoxmlTint("#2e75b6", -0.25);
+		const a1 = sheet.getCell(0, 0);
+		expect(a1?.style?.bold).toBe(true);
+		expect(a1?.style?.italic).toBe(true);
+		expect(a1?.style?.textColor).toBe(expectedDarkFg);
+		expect(a1?.style?.bgColor).toBe(expectedLightBg);
+		expect(a1?.style?.align).toBe("center");
+		expect(a1?.style?.valign).toBe("middle");
+
+		// B1: indexed="43" (#ffff99) bg, indexed="64" auto fg ignored, u="none" & strike="0" ignored
+		const b1 = sheet.getCell(0, 1);
+		expect(b1?.style?.bgColor).toBe("#ffff99");
+		expect(b1?.style?.textColor).toBeUndefined();
+		expect(b1?.style?.underline).toBeUndefined();
+		expect(b1?.style?.strike).toBeUndefined();
+
+		// C1: non-solid pattern fallback bgColor #e2efda, valign="top", wrapText=true
+		const c1 = sheet.getCell(0, 2);
+		expect(c1?.style?.bgColor).toBe("#e2efda");
+		expect(c1?.style?.valign).toBe("top");
+		expect(c1?.style?.wrapText).toBe(true);
+
+		// A2: per-side borders (thin #1f4e79, dashed #808080, double #c55a11, medium auto)
+		const a2 = sheet.getCell(1, 0);
+		expect(a2?.style?.borders).toEqual({
+			top: { style: "thin", color: "#1f4e79" },
+			right: { style: "dashed", color: "#808080" },
+			bottom: { style: "double", color: "#c55a11" },
+			left: { style: "medium" },
+		});
+
+		// B2: underline + strike + indexed="10" (#ff0000) + right + bottom
+		const b2 = sheet.getCell(1, 1);
+		expect(b2?.style?.underline).toBe(true);
+		expect(b2?.style?.strike).toBe(true);
+		expect(b2?.style?.textColor).toBe("#ff0000");
+		expect(b2?.style?.align).toBe("right");
+		expect(b2?.style?.valign).toBe("bottom");
+
+		// Render in ExcelRenderSession and verify DOM classes & CSS custom properties
+		const session = new ExcelRenderSession({
+			containerEl: hostEl,
+			filePath: "sheets/styled.xlsx",
+			workbook: parsed,
+			themeMode: "original",
+		});
+
+		const cellEl = (r: number, c: number) =>
+			hostEl.querySelector<HTMLElement>(`.ne-excel-cell[data-r="${r}"][data-c="${c}"]`);
+
+		const elA1 = cellEl(0, 0)!;
+		expect(elA1.classList.contains("ne-excel-cell--bold")).toBe(true);
+		expect(elA1.classList.contains("ne-excel-cell--italic")).toBe(true);
+		expect(elA1.classList.contains("ne-excel-cell--center")).toBe(true);
+		expect(elA1.classList.contains("ne-excel-cell--valign-middle")).toBe(true);
+		expect(elA1.classList.contains("ne-excel-cell--has-bg")).toBe(true);
+		expect(elA1.classList.contains("ne-excel-cell--has-fg")).toBe(true);
+		expect(elA1.style.getPropertyValue("--ne-cell-bg")).toBe(expectedLightBg);
+		expect(elA1.style.getPropertyValue("--ne-cell-fg")).toBe(expectedDarkFg);
+
+		const elC1 = cellEl(0, 2)!;
+		expect(elC1.classList.contains("ne-excel-cell--wrap")).toBe(true);
+		expect(elC1.classList.contains("ne-excel-cell--valign-top")).toBe(true);
+
+		const elA2 = cellEl(1, 0)!;
+		expect(elA2.classList.contains("ne-excel-cell--border-top")).toBe(true);
+		expect(elA2.classList.contains("ne-excel-cell--border-right")).toBe(true);
+		expect(elA2.classList.contains("ne-excel-cell--border-bottom")).toBe(true);
+		expect(elA2.classList.contains("ne-excel-cell--border-left")).toBe(true);
+		expect(elA2.style.getPropertyValue("--ne-border-top")).toBe("1px solid #1f4e79");
+		expect(elA2.style.getPropertyValue("--ne-border-right")).toBe("1px dashed #808080");
+		expect(elA2.style.getPropertyValue("--ne-border-bottom")).toBe("3px double #c55a11");
+		expect(elA2.style.getPropertyValue("--ne-border-left")).toBe("2px solid #1f2937");
+
+		const elB2 = cellEl(1, 1)!;
+		expect(elB2.classList.contains("ne-excel-cell--underline")).toBe(true);
+		expect(elB2.classList.contains("ne-excel-cell--strike")).toBe(true);
+		expect(elB2.classList.contains("ne-excel-cell--right")).toBe(true);
+		expect(elB2.classList.contains("ne-excel-cell--valign-bottom")).toBe(true);
+		expect(elB2.style.getPropertyValue("--ne-cell-fg")).toBe("#ff0000");
+
+		// Verify zero-DOM scanner skips plain styles, <row s="1">, and s="0"
+		const plainStyles = parseOoxmlStylesXml(
+			`<styleSheet><fonts><font/></fonts><fills><fill><patternFill patternType="none"/></fill></fills><borders><border/></borders><cellXfs><xf fontId="0" fillId="0" borderId="0"/><xf fontId="0" fillId="0" borderId="0"/></cellXfs></styleSheet>`,
+			DEFAULT_OFFICE_THEME_COLORS
+		);
+		expect(
+			scanWorksheetStyleIndices(
+				utf8Encoder.encode(`<worksheet><sheetData><row r="1" s="1"><c r="A1" s="1"><v>1</v></c></row></sheetData></worksheet>`),
+				plainStyles
+			).size
+		).toBe(0);
+
+		const scannedMixed = scanWorksheetStyleIndices(
+			utf8Encoder.encode(
+				`<worksheet><sheetData><row r="1" s="1"><c r="A1" s="0"><v>0</v></c><c r="b2" s="1"><v>foo s="1"</v></c></row></sheetData></worksheet>`
+			),
+			[{}, { bold: true }]
+		);
+		expect(Array.from(scannedMixed.entries())).toEqual([["B2", 1]]);
+
+		// Single-entry style table with non-empty style at index 0 is preserved for s="0",
+		// and explicit empty s="1" is also recorded so it overrides non-empty default style 0
+		const scannedZero = scanWorksheetStyleIndices(
+			utf8Encoder.encode(`<worksheet><sheetData><row r="1"><c r="A1" s="0"><v>1</v></c><c r="B1" s="1"><v>2</v></c></row></sheetData></worksheet>`),
+			[{ bold: true, textColor: "#112233" }, {}]
+		);
+		expect(Array.from(scannedZero.entries())).toEqual([["A1", 0], ["B1", 1]]);
+
+		session.destroy();
+	});
+
+	it("renders safe external & internal hyperlinks, navigates sheets on internal click, and strictly rejects javascript:/data:/vbscript:/file: links", async () => {
+		const wb = XLSX.utils.book_new();
+		const ws1 = XLSX.utils.aoa_to_sheet([
+			["Docs Link", "Mail Link", "Jump Sheet2", "Jump Quoted"],
+			["Bad JS", "Bad Data", "Bad VBS", "Bad File"],
+		]);
+		const setLinkCell = (addr: string, v: string, l: XLSX.Hyperlink): void => {
+			ws1[addr] = { t: "s", v, l };
+		};
+		setLinkCell("A1", "Docs Link", { Target: "https://example.com/guide", Tooltip: "External docs" });
+		setLinkCell("B1", "Mail Link", { Target: "mailto:hello@example.com" });
+		setLinkCell("C1", "Jump Sheet2", { Target: "#Sheet2!B2", Tooltip: "Go to Sheet2 B2" });
+		setLinkCell("D1", "Jump Quoted", { Target: "#'Summary Sheet'!A2" });
+		setLinkCell("E1", "Jump Local", { Target: "#$B$3" });
+		ws1["B3"] = { t: "s", v: "LocalTarget" };
+		ws1["!ref"] = "A1:E3";
+		setLinkCell("A2", "Bad JS", { Target: "javascript:alert(1)" });
+		setLinkCell("B2", "Bad Data", { Target: "data:text/html,<script>alert(1)</script>" });
+		setLinkCell("C2", "Bad VBS", { Target: "vbscript:msgbox(1)" });
+		setLinkCell("D2", "Bad File", { Target: "file:///C:/Windows/win.ini" });
+		XLSX.utils.book_append_sheet(wb, ws1, "Main");
+
+		const ws2 = XLSX.utils.aoa_to_sheet([
+			["ColA", "ColB"],
+			["Row2A", "TargetValue"],
+		]);
+		XLSX.utils.book_append_sheet(wb, ws2, "Sheet2");
+
+		const ws3 = XLSX.utils.aoa_to_sheet([
+			["Header"],
+			["QuotedTarget"],
+		]);
+		XLSX.utils.book_append_sheet(wb, ws3, "Summary Sheet");
+
+		const bytes = new Uint8Array(XLSX.write(wb, { bookType: "xlsx", type: "array" }) as ArrayBuffer);
+		const parsed = await loadExcelWorkbook(bytes, {
+			extension: "xlsx",
+			fileName: "links.xlsx",
+		});
+
+		const mainSheet = parsed.sheets[0]!;
+		expect(mainSheet.getCell(0, 0)?.hyperlink).toEqual({
+			target: "https://example.com/guide",
+			tooltip: "External docs",
+			internal: false,
+		});
+		expect(mainSheet.getCell(0, 1)?.hyperlink).toEqual({
+			target: "mailto:hello@example.com",
+			internal: false,
+		});
+		expect(mainSheet.getCell(0, 2)?.hyperlink).toEqual({
+			target: "#Sheet2!B2",
+			tooltip: "Go to Sheet2 B2",
+			internal: true,
+		});
+		expect(mainSheet.getCell(0, 3)?.hyperlink).toEqual({
+			target: "#'Summary Sheet'!A2",
+			internal: true,
+		});
+		// All dangerous schemes strictly stripped
+		expect(mainSheet.getCell(1, 0)?.hyperlink).toBeUndefined();
+		expect(mainSheet.getCell(1, 1)?.hyperlink).toBeUndefined();
+		expect(mainSheet.getCell(1, 2)?.hyperlink).toBeUndefined();
+		expect(mainSheet.getCell(1, 3)?.hyperlink).toBeUndefined();
+
+		const session = new ExcelRenderSession({
+			containerEl: hostEl,
+			filePath: "sheets/links.xlsx",
+			workbook: parsed,
+			themeMode: "original",
+		});
+
+		const extLink = hostEl.querySelector<HTMLAnchorElement>('.ne-excel-cell[data-r="0"][data-c="0"] a.ne-excel-link');
+		expect(extLink).not.toBeNull();
+		expect(extLink?.getAttribute("href")).toBe("https://example.com/guide");
+		expect(extLink?.getAttribute("target")).toBe("_blank");
+		expect(extLink?.getAttribute("rel")).toBe("noopener noreferrer");
+		expect(extLink?.getAttribute("title")).toBe("External docs");
+
+		const mailLink = hostEl.querySelector<HTMLAnchorElement>('.ne-excel-cell[data-r="0"][data-c="1"] a.ne-excel-link');
+		expect(mailLink?.getAttribute("href")).toBe("mailto:hello@example.com");
+
+		// Dangerous cells must NOT render any anchor elements
+		for (let c = 0; c < 4; c += 1) {
+			expect(hostEl.querySelector(`.ne-excel-cell[data-r="1"][data-c="${c}"] a`)).toBeNull();
+		}
+
+		// Clicking internal link #Sheet2!B2 switches sheet and selects B2
+		const internalLink = hostEl.querySelector<HTMLAnchorElement>('.ne-excel-cell[data-r="0"][data-c="2"] a.ne-excel-link');
+		expect(internalLink).not.toBeNull();
+		internalLink?.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }));
+		internalLink?.click();
+		expect(session.getActiveSheetIndex()).toBe(1);
+		expect(session.getActiveSheet()?.name).toBe("Sheet2");
+		expect(hostEl.querySelector(".ne-excel-address-badge")?.textContent).toBe("B2");
+		expect(hostEl.querySelector(".ne-excel-formula-value")?.textContent).toBe("TargetValue");
+
+		// Switch back to Main and click quoted-sheet internal link #'Summary Sheet'!A2
+		session.switchSheet(0);
+		const quotedLink = hostEl.querySelector<HTMLAnchorElement>('.ne-excel-cell[data-r="0"][data-c="3"] a.ne-excel-link');
+		quotedLink?.click();
+		expect(session.getActiveSheetIndex()).toBe(2);
+		expect(session.getActiveSheet()?.name).toBe("Summary Sheet");
+		expect(hostEl.querySelector(".ne-excel-address-badge")?.textContent).toBe("A2");
+
+		// Switch back to Main and click sheet-local range link #$B$3 -> stays on Main and selects B3
+		session.switchSheet(0);
+		const localLink = hostEl.querySelector<HTMLAnchorElement>('.ne-excel-cell[data-r="0"][data-c="4"] a.ne-excel-link');
+		expect(localLink).not.toBeNull();
+		localLink?.click();
+		expect(session.getActiveSheetIndex()).toBe(0);
+		expect(session.getActiveSheet()?.name).toBe("Main");
+		expect(hostEl.querySelector(".ne-excel-address-badge")?.textContent).toBe("B3");
+		expect(hostEl.querySelector(".ne-excel-formula-value")?.textContent).toBe("LocalTarget");
+
+		session.destroy();
+	});
+
+	it("supports interactive column drag-resize, clamping [36, 640], double-click auto-fit, and cleans up drag listeners on destroy", async () => {
+		const wb = XLSX.utils.book_new();
+		const ws = XLSX.utils.aoa_to_sheet([
+			["ID", "Short", "Long Column Header Description Text"],
+			[1, "Val", "A considerably wider cell value for auto-fit testing"],
+		]);
+		XLSX.utils.book_append_sheet(wb, ws, "Resize");
+		const bytes = new Uint8Array(XLSX.write(wb, { bookType: "xlsx", type: "array" }) as ArrayBuffer);
+		const parsed = await loadExcelWorkbook(bytes, {
+			extension: "xlsx",
+			fileName: "resize.xlsx",
+		});
+
+		const session = new ExcelRenderSession({
+			containerEl: hostEl,
+			filePath: "sheets/resize.xlsx",
+			workbook: parsed,
+			themeMode: "original",
+		});
+
+		const sheet = session.getActiveSheet()!;
+		const initialCol1W = sheet.colWidths[1]!;
+		const initialCol2Offset = sheet.colOffsets[2]!;
+
+		const resizer1 = hostEl.querySelector<HTMLElement>('.ne-excel-col-resizer[data-col="1"]');
+		expect(resizer1).not.toBeNull();
+		expect(resizer1?.getAttribute("role")).toBe("separator");
+		expect(resizer1?.getAttribute("aria-orientation")).toBe("vertical");
+
+		// Drag column 1 wider by +80px
+		resizer1?.dispatchEvent(new MouseEvent("mousedown", { button: 0, clientX: 200, bubbles: true }));
+		expect(hostEl.querySelector(".ne-excel-grid-shell")?.classList.contains("is-resizing-col")).toBe(true);
+		document.dispatchEvent(new MouseEvent("mousemove", { clientX: 280, bubbles: true }));
+		document.dispatchEvent(new MouseEvent("mouseup", { clientX: 280, bubbles: true }));
+
+		expect(hostEl.querySelector(".ne-excel-grid-shell")?.classList.contains("is-resizing-col")).toBe(false);
+		expect(parsed.sheets[0]!.colWidths[1]).toBe(initialCol1W);
+		expect(parsed.sheets[0]!.colOffsets[2]).toBe(initialCol2Offset);
+		expect(sheet.colWidths[1]).toBe(initialCol1W + 80);
+		expect(sheet.colOffsets[2]).toBe(initialCol2Offset + 80);
+		expect(
+			hostEl.querySelector<HTMLElement>('.ne-excel-cell[data-r="0"][data-c="1"]')?.style.getPropertyValue("--ne-w")
+		).toBe(`${initialCol1W + 80}px`);
+		expect(
+			hostEl.querySelector<HTMLElement>('.ne-excel-cell[data-r="0"][data-c="2"]')?.style.getPropertyValue("--ne-x")
+		).toBe(`${52 + initialCol2Offset + 80}px`);
+
+		// Drag below minimum clamps to 36px, above maximum clamps to 640px
+		const resizer1Again = hostEl.querySelector<HTMLElement>('.ne-excel-col-resizer[data-col="1"]');
+		resizer1Again?.dispatchEvent(new MouseEvent("mousedown", { button: 0, clientX: 300, bubbles: true }));
+		document.dispatchEvent(new MouseEvent("mousemove", { clientX: -500, bubbles: true }));
+		expect(sheet.colWidths[1]).toBe(36);
+		document.dispatchEvent(new MouseEvent("mousemove", { clientX: 2500, bubbles: true }));
+		expect(sheet.colWidths[1]).toBe(640);
+		document.dispatchEvent(new MouseEvent("mouseup", { clientX: 2500, bubbles: true }));
+
+		// Double-click auto-fit on column 2 expands from default 104px to fit the wide text
+		const initialCol2W = sheet.colWidths[2]!;
+		const resizer2 = hostEl.querySelector<HTMLElement>('.ne-excel-col-resizer[data-col="2"]');
+		resizer2?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+		expect(sheet.colWidths[2]!).toBeGreaterThan(initialCol2W);
+		expect(sheet.colWidths[2]!).toBeLessThanOrEqual(640);
+
+		// Destroy mid-drag cleans up document listeners
+		const resizer0 = hostEl.querySelector<HTMLElement>('.ne-excel-col-resizer[data-col="0"]');
+		const widthBeforeDestroy = sheet.colWidths[0]!;
+		resizer0?.dispatchEvent(new MouseEvent("mousedown", { button: 0, clientX: 100, bubbles: true }));
+		session.destroy();
+		document.dispatchEvent(new MouseEvent("mousemove", { clientX: 250, bubbles: true }));
+		document.dispatchEvent(new MouseEvent("mouseup", { clientX: 250, bubbles: true }));
+		expect(sheet.colWidths[0]).toBe(widthBeforeDestroy);
 	});
 });

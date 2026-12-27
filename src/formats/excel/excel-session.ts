@@ -1,5 +1,6 @@
 import {
 	formatEmbedSubpath,
+	parseEmbedSubpath,
 	type DocumentOutlineItem,
 	type DocumentSearchMatch,
 	type EmbedSubpathTarget,
@@ -29,6 +30,8 @@ import type { ParsedWorkbookModel } from "./workbook-loader";
 const MAX_MD_ROWS = 200;
 const MAX_MD_COLS = 30;
 const MAX_SEARCH_MATCHES = 2000;
+
+const SHEET_LOCAL_RANGE_RE = /^(?:\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d+)?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?\d+:\$?\d+)$/;
 
 export interface ExcelSessionInit {
 	containerEl: HTMLElement;
@@ -64,7 +67,14 @@ export class ExcelRenderSession implements FormatRenderSession {
 
 	constructor(init: ExcelSessionInit) {
 		this.filePath = init.filePath;
-		this.workbook = init.workbook;
+		this.workbook = {
+			...init.workbook,
+			sheets: init.workbook.sheets.map(sheet => ({
+				...sheet,
+				colWidths: sheet.colWidths.slice(),
+				colOffsets: sheet.colOffsets.slice(),
+			})),
+		};
 		this.sanitizationReport = init.workbook.sanitizationReport;
 		this.outline = init.workbook.sheets.map((sheet, idx) => ({
 			id: `sheet-${idx}`, title: sheet.name, level: 1,
@@ -104,9 +114,25 @@ export class ExcelRenderSession implements FormatRenderSession {
 		footerBar.append(this.tabsBarEl, this.statusStatsEl);
 
 		const mainArea = makeEl(doc, "div", "ne-excel-main-area");
-		const firstSheet = init.workbook.sheets[0];
+		const firstSheet = this.workbook.sheets[0];
 		if (firstSheet) {
-			this.grid = new VirtualExcelGrid(mainArea, firstSheet, { onSelectionChange: (a, r) => this.handleSelectionChange(a, r) });
+			this.grid = new VirtualExcelGrid(mainArea, firstSheet, {
+				onSelectionChange: (a, r) => this.handleSelectionChange(a, r),
+				onNavigateHyperlink: (target) => {
+					const stripped = target.trim().replace(/^#/, "").trim();
+					const activeSheet = this.getActiveSheet();
+					if (
+						activeSheet &&
+						!stripped.includes("!") &&
+						SHEET_LOCAL_RANGE_RE.test(stripped) &&
+						!this.workbook.sheets.some((s) => s.name.toLowerCase() === stripped.toLowerCase())
+					) {
+						this.navigateTo({ kind: "sheet-range", sheet: activeSheet.name, range: stripped, raw: target });
+						return;
+					}
+					this.navigateTo(parseEmbedSubpath(target, "excel"));
+				},
+			});
 		} else {
 			this.grid = null;
 			mainArea.appendChild(makeEl(doc, "div", "ne-excel-empty", "No worksheets found in this workbook."));
@@ -204,8 +230,13 @@ export class ExcelRenderSession implements FormatRenderSession {
 
 	navigateTo(target: EmbedSubpathTarget): boolean {
 		if (this.destroyed || (target.kind !== "sheet" && target.kind !== "sheet-range")) return false;
-		const exact = this.workbook.sheets.findIndex((s) => s.name === target.sheet);
-		const idx = exact >= 0 ? exact : this.workbook.sheets.findIndex((s) => s.name.trim().toLowerCase() === target.sheet.trim().toLowerCase());
+		const rawSheet = target.sheet.trim();
+		const unquotedSheet =
+			rawSheet.startsWith("'") && rawSheet.endsWith("'") && rawSheet.length >= 2
+				? rawSheet.slice(1, -1).replace(/''/g, "'").trim()
+				: rawSheet;
+		const exact = this.workbook.sheets.findIndex((s) => s.name === unquotedSheet);
+		const idx = exact >= 0 ? exact : this.workbook.sheets.findIndex((s) => s.name.trim().toLowerCase() === unquotedSheet.toLowerCase());
 		if (idx < 0 || !this.switchSheet(idx)) return false;
 		if (target.kind === "sheet-range") {
 			const sheet = this.workbook.sheets[idx];

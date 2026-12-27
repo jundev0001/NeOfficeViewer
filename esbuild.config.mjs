@@ -1,9 +1,47 @@
 import esbuild from "esbuild";
+import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import process from "node:process";
 import { gzipSync } from "node:zlib";
+
+// 91 printable ASCII chars (0x21..0x7E minus '"', "'", and '\') so JSON.stringify emits zero escapes.
+const BASE91_ALPHABET =
+	"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&()*+,-./:;<=>?@[]^_`{|}~";
+const BASE91_CODES = Buffer.from(BASE91_ALPHABET, "ascii");
+
+function encodeBase91(bytes) {
+	if (bytes.length === 0) return "";
+	const out = Buffer.allocUnsafe(Math.ceil((bytes.length * 16) / 13) + 2);
+	let pos = 0;
+	let b = 0;
+	let n = 0;
+	for (let i = 0; i < bytes.length; i += 1) {
+		b |= bytes[i] << n;
+		n += 8;
+		if (n > 13) {
+			let v = b & 8191;
+			if (v > 88) {
+				b >>>= 13;
+				n -= 13;
+			} else {
+				v = b & 16383;
+				b >>>= 14;
+				n -= 14;
+			}
+			out[pos++] = BASE91_CODES[v % 91];
+			out[pos++] = BASE91_CODES[(v / 91) | 0];
+		}
+	}
+	if (n > 0) {
+		out[pos++] = BASE91_CODES[b % 91];
+		if (n > 7 || b > 90) {
+			out[pos++] = BASE91_CODES[(b / 91) | 0];
+		}
+	}
+	return out.subarray(0, pos).toString("ascii");
+}
 
 const isProduction = process.argv[2] === "production";
 
@@ -43,7 +81,7 @@ function loadRhwpWasmDefines() {
 	wasmGzip[7] = 0;
 	wasmGzip[9] = 3;
 	return {
-		__RHWP_WASM_GZIP__: JSON.stringify(wasmGzip.toString("base64")),
+		__RHWP_WASM_GZIP__: JSON.stringify(`b91:${encodeBase91(wasmGzip)}`),
 		__RHWP_WASM_SHA256__: JSON.stringify(sha256),
 	};
 }

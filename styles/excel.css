@@ -30,6 +30,12 @@
 .ne-excel-row-header { width: 52px; height: var(--ne-h, 26px); transform: translate3d(0, var(--ne-y, 0px), 0); font-variant-numeric: tabular-nums; }
 .ne-excel-col-header.is-frozen, .ne-excel-row-header.is-frozen, .ne-excel-cell--merged { z-index: 2; }
 .ne-excel-col-header.is-selected, .ne-excel-row-header.is-selected { background-color: #dbeafe; color: #1d4ed8; }
+.ne-excel-grid-shell.is-resizing-col,
+.ne-excel-grid-shell.is-resizing-col * { cursor: col-resize !important; user-select: none !important; }
+.ne-excel-col-resizer { position: absolute; top: 0; right: -3px; width: 7px; height: 100%; cursor: col-resize; pointer-events: auto; z-index: 3; }
+.ne-excel-col-resizer::after { content: ""; position: absolute; top: 4px; bottom: 4px; left: 3px; width: 2px; border-radius: 1px; background-color: transparent; transition: background-color 120ms ease; }
+.ne-excel-col-resizer:hover::after,
+.ne-excel-grid-shell.is-resizing-col .ne-excel-col-resizer:hover::after { background-color: var(--interactive-accent, #2563eb); }
 
 /* Virtualized 2D Cells */
 .ne-excel-cell { position: absolute; top: 0; left: 0; width: var(--ne-w, 104px); height: var(--ne-h, 26px); transform: translate3d(var(--ne-x, 0px), var(--ne-y, 0px), 0); padding: 0 6px; display: flex; align-items: center; justify-content: flex-start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-right: 1px solid #e5e7eb; border-bottom: 1px solid #e5e7eb; background-color: #ffffff; color: #111827; box-sizing: border-box; user-select: none; cursor: cell; }
@@ -37,9 +43,25 @@
 .ne-excel-cell--has-fg { color: var(--ne-cell-fg, #111827); }
 .ne-excel-cell--bold { font-weight: 700; }
 .ne-excel-cell--italic { font-style: italic; }
+.ne-excel-cell--underline { text-decoration-line: underline; }
+.ne-excel-cell--strike { text-decoration-line: line-through; }
+.ne-excel-cell--underline.ne-excel-cell--strike { text-decoration-line: underline line-through; }
 .ne-excel-cell--right { justify-content: flex-end; text-align: right; font-variant-numeric: tabular-nums; }
 .ne-excel-cell--center { justify-content: center; text-align: center; }
+.ne-excel-cell--valign-top { align-items: flex-start; }
+.ne-excel-cell--valign-middle { align-items: center; }
+.ne-excel-cell--valign-bottom { align-items: flex-end; }
+.ne-excel-cell--wrap { white-space: pre-wrap; overflow-wrap: break-word; text-overflow: clip; line-height: 1.25; padding-top: 2px; padding-bottom: 2px; }
+.ne-excel-cell--border-top { border-top: var(--ne-border-top); }
+.ne-excel-cell--border-right { border-right: var(--ne-border-right); }
+.ne-excel-cell--border-bottom { border-bottom: var(--ne-border-bottom); }
+.ne-excel-cell--border-left { border-left: var(--ne-border-left); }
+.ne-excel-link { color: #1d4ed8; text-decoration: underline; cursor: pointer; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.ne-excel-link:hover { color: #1e40af; }
+.ne-excel-cell--has-fg .ne-excel-link { color: var(--ne-cell-fg, #1d4ed8); }
+.ne-excel-cell--wrap .ne-excel-link { white-space: pre-wrap; overflow-wrap: break-word; text-overflow: clip; }
 .ne-excel-cell.is-selected { background-color: rgba(59, 130, 246, 0.14); }
+.ne-excel-cell--has-bg.is-selected { background-color: var(--ne-cell-bg, #ffffff); box-shadow: inset 0 0 0 9999px rgba(59, 130, 246, 0.16); }
 .ne-excel-cell.is-anchor { outline: 2px solid #2563eb; outline-offset: -2px; z-index: 3; }
 .ne-excel-cell.is-search-hit { background-color: #fde047; color: #111111; }
 

@@ -9,12 +9,33 @@ export interface CellRange {
 	s: CellCoord;
 	e: CellCoord;
 }
+export type CellBorderStyle = "thin" | "medium" | "thick" | "dashed" | "dotted" | "double";
+export interface CellBorderEdge {
+	style: CellBorderStyle;
+	color?: string;
+}
+export interface CellBorders {
+	top?: CellBorderEdge;
+	right?: CellBorderEdge;
+	bottom?: CellBorderEdge;
+	left?: CellBorderEdge;
+}
 export interface CellStyleMeta {
 	bold?: boolean;
 	italic?: boolean;
+	underline?: boolean;
+	strike?: boolean;
 	textColor?: string;
 	bgColor?: string;
 	align?: "left" | "center" | "right";
+	valign?: "top" | "middle" | "bottom";
+	wrapText?: boolean;
+	borders?: CellBorders;
+}
+export interface CellHyperlink {
+	target: string;
+	tooltip?: string;
+	internal?: boolean;
 }
 export interface SheetCellData {
 	raw?: string | number | boolean | Date;
@@ -23,6 +44,7 @@ export interface SheetCellData {
 	formula?: string;
 	numFmt?: string;
 	style?: CellStyleMeta;
+	hyperlink?: CellHyperlink;
 }
 export interface SheetChartAsset {
 	id: string;
