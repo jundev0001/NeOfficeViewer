@@ -1201,19 +1201,80 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 								const anchorAttr = align === 1 ? ' text-anchor="middle"' : align === 2 ? ' text-anchor="end"' : "";
 								const baseAttr = lineAlign === 1 ? ' dominant-baseline="central"' : lineAlign === 2 ? ' dominant-baseline="text-after-edge"' : ' dominant-baseline="text-before-edge"';
 								const xfAttr = buildTextTransformAttr(t, sx, sy);
-								const lines = clean.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
-								if (lines.length === 1) {
-									const styled = formatTextStyleAttrs(font, lines[0]!);
+								const noWrap = ((sf?.flags ?? 0) & 0x00001000) !== 0;
+								const maxLineW = !noWrap && lw > 0 ? lw * (Math.hypot(t.m11, t.m12) || 1) : 0;
+								const charW = (ch: string): number => {
+									const cp = ch.codePointAt(0) ?? 32;
+									if (cp >= 0x1100) return fs * 0.95;
+									if ("iIl1.,;:'!| ".includes(ch)) return fs * 0.32;
+									if ("MWm@#%".includes(ch)) return fs * 0.78;
+									return fs * 0.56;
+								};
+								const measureW = (s: string): number => {
+									let w = 0;
+									for (const ch of s) w += charW(ch);
+									return w;
+								};
+								const rawLines = clean.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+								const lines: string[] = [];
+								if (maxLineW > 0) {
+									for (const para of rawLines) {
+										if (!para || measureW(para) <= maxLineW) {
+											lines.push(para);
+											continue;
+										}
+										const words = para.split(/(\s+)/).filter((tok) => tok.length > 0);
+										let cur = "";
+										let curW = 0;
+										for (const tok of words) {
+											const isSpace = /^\s+$/.test(tok);
+											const tokW = measureW(tok);
+											if (cur && curW + tokW > maxLineW) {
+												lines.push(cur.trimEnd());
+												cur = "";
+												curW = 0;
+												if (isSpace) continue;
+											}
+											if (!cur && !isSpace && tokW > maxLineW) {
+												for (const ch of tok) {
+													const cw = charW(ch);
+													if (cur && curW + cw > maxLineW) {
+														lines.push(cur);
+														cur = ch;
+														curW = cw;
+													} else {
+														cur += ch;
+														curW += cw;
+													}
+												}
+											} else {
+												cur += tok;
+												curW += tokW;
+											}
+										}
+										if (cur) lines.push(cur.trimEnd());
+									}
+								} else {
+									lines.push(...rawLines);
+								}
+								if (lines.length <= 1) {
+									const styled = formatTextStyleAttrs(font, lines[0] ?? "");
 									emit(`<text x="${fmtNum(sx)}" y="${fmtNum(sy)}"${fill} font-family="${escXml(styled.fontFamily, true)}" font-size="${fmtNum(fs)}"${styled.extraAttrs}${anchorAttr}${baseAttr}${xfAttr}>${styled.innerMarkup}</text>`);
 								} else {
+									const lineStep = fs * 1.2;
+									const startY = lineAlign === 1
+										? sy - ((lines.length - 1) * lineStep) / 2
+										: lineAlign === 2
+											? sy - (lines.length - 1) * lineStep
+											: sy;
 									const firstStyled = formatTextStyleAttrs(font, lines[0] ?? "");
 									const tspans = lines.map((ln, idx) => {
 										const s = idx === 0 ? firstStyled : formatTextStyleAttrs(font, ln);
 										return idx === 0
 											? `<tspan x="${fmtNum(sx)}" dy="0">${s.innerMarkup}</tspan>`
-											: `<tspan x="${fmtNum(sx)}" dy="${fmtNum(fs * 1.2)}">${s.innerMarkup}</tspan>`;
+											: `<tspan x="${fmtNum(sx)}" dy="${fmtNum(lineStep)}">${s.innerMarkup}</tspan>`;
 									}).join("");
-									emit(`<text x="${fmtNum(sx)}" y="${fmtNum(sy)}"${fill} font-family="${escXml(firstStyled.fontFamily, true)}" font-size="${fmtNum(fs)}"${firstStyled.extraAttrs}${anchorAttr}${baseAttr}${xfAttr}>${tspans}</text>`);
+									emit(`<text x="${fmtNum(sx)}" y="${fmtNum(startY)}"${fill} font-family="${escXml(firstStyled.fontFamily, true)}" font-size="${fmtNum(fs)}"${firstStyled.extraAttrs}${anchorAttr}${baseAttr}${xfAttr}>${tspans}</text>`);
 								}
 							}
 						}
