@@ -494,6 +494,121 @@ describe("OMML to LaTeX converter", () => {
 			expect(ommlElementToLatex(a14Node)).toEqual({ latex: "E=mc^{2}", display: true });
 		}
 	});
+
+	it("renders upright roman sty='p' runs with \\mathrm only for Latin identifiers while keeping digits, operators, symbols, and standard functions clean", () => {
+		const romanIdsXml = `
+			<m:oMath>
+				<m:sSup>
+					<m:e><m:r><m:t>x</m:t></m:r></m:e>
+					<m:sup><m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>T</m:t></m:r></m:sup>
+				</m:sSup>
+				<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>+</m:t></m:r>
+				<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>2 + 3</m:t></m:r>
+				<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>⋅</m:t></m:r>
+				<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>RGB</m:t></m:r>
+				<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>±α</m:t></m:r>
+				<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>dx</m:t></m:r>
+			</m:oMath>
+		`;
+		expect(ommlToLatex(romanIdsXml)).toBe("x^{\\mathrm{T}}+2 + 3\\cdot\\mathrm{RGB}\\pm\\alpha\\mathrm{dx}");
+
+		const stdFnWithPlainStyXml = `
+			<m:oMath>
+				<m:func>
+					<m:fName><m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>sin</m:t></m:r></m:fName>
+					<m:e><m:r><m:t>x</m:t></m:r></m:e>
+				</m:func>
+				<m:r><m:t>+</m:t></m:r>
+				<m:limLow>
+					<m:e><m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>min</m:t></m:r></m:e>
+					<m:lim><m:r><m:t>k</m:t></m:r></m:lim>
+				</m:limLow>
+			</m:oMath>
+		`;
+		expect(ommlToLatex(stdFnWithPlainStyXml)).toBe("\\sin\\,x+\\min_{k}");
+
+		const explicitRomanScrXml = `
+			<m:oMath>
+				<m:r><m:rPr><m:scr m:val="roman"/><m:sty m:val="p"/></m:rPr><m:t>max</m:t></m:r>
+				<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>ℝ</m:t></m:r>
+			</m:oMath>
+		`;
+		expect(ommlToLatex(explicitRomanScrXml)).toBe("\\mathrm{max}\\mathbb{R}");
+	});
+
+	it("combines scr and sty run properties cleanly without duplicating redundant bold on double-struck", () => {
+		const combinedStylesXml = `
+			<m:oMath>
+				<m:r><m:rPr><m:scr m:val="sans-serif"/><m:sty m:val="b"/></m:rPr><m:t>A</m:t></m:r>
+				<m:r><m:t>+</m:t></m:r>
+				<m:r><m:rPr><m:scr m:val="script"/><m:sty m:val="bi"/></m:rPr><m:t>F</m:t></m:r>
+				<m:r><m:t>+</m:t></m:r>
+				<m:r><m:rPr><m:scr m:val="double-struck"/><m:sty m:val="b"/></m:rPr><m:t>R</m:t></m:r>
+				<m:r><m:t>+</m:t></m:r>
+				<m:r><m:rPr><m:scr m:val="double-struck"/><m:sty m:val="p"/></m:rPr><m:t>N</m:t></m:r>
+				<m:r><m:t>+</m:t></m:r>
+				<m:r><m:rPr><m:scr m:val="fraktur"/></m:rPr><m:t>g</m:t></m:r>
+				<m:r><m:t>+</m:t></m:r>
+				<m:r><m:rPr><m:sty m:val="b"/></m:rPr><m:t>v</m:t></m:r>
+			</m:oMath>
+		`;
+		expect(ommlToLatex(combinedStylesXml)).toBe(
+			"\\mathbf{\\mathsf{A}}+\\boldsymbol{\\mathcal{F}}+\\mathbb{R}+\\mathbb{N}+\\mathfrak{g}+\\mathbf{v}"
+		);
+	});
+
+	it("emits \\limits and \\nolimits for explicit naryPr limLoc only when limits are present", () => {
+		const undOvrSumXml = `
+			<m:oMath>
+				<m:nary>
+					<m:naryPr><m:chr m:val="∑"/><m:limLoc m:val="undOvr"/></m:naryPr>
+					<m:sub><m:r><m:t>i=1</m:t></m:r></m:sub>
+					<m:sup><m:r><m:t>n</m:t></m:r></m:sup>
+					<m:e><m:sSub><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sub><m:r><m:t>i</m:t></m:r></m:sub></m:sSub></m:e>
+				</m:nary>
+			</m:oMath>
+		`;
+		expect(ommlToLatex(undOvrSumXml)).toBe("\\sum\\limits_{i=1}^{n} x_{i}");
+
+		const subSupIntXml = `
+			<m:oMath>
+				<m:nary>
+					<m:naryPr><m:chr m:val="∫"/><m:limLoc m:val="subSup"/></m:naryPr>
+					<m:sub><m:r><m:t>0</m:t></m:r></m:sub>
+					<m:sup><m:r><m:t>1</m:t></m:r></m:sup>
+					<m:e><m:r><m:t>f(x)dx</m:t></m:r></m:e>
+				</m:nary>
+			</m:oMath>
+		`;
+		expect(ommlToLatex(subSupIntXml)).toBe("\\int\\nolimits_{0}^{1} f(x)dx");
+
+		const hiddenLimitsXml = `
+			<m:oMath>
+				<m:nary>
+					<m:naryPr>
+						<m:chr m:val="∑"/>
+						<m:limLoc m:val="undOvr"/>
+						<m:subHide m:val="1"/>
+						<m:supHide m:val="1"/>
+					</m:naryPr>
+					<m:sub><m:r><m:t>i=1</m:t></m:r></m:sub>
+					<m:sup><m:r><m:t>n</m:t></m:r></m:sup>
+					<m:e><m:r><m:t>a</m:t></m:r></m:e>
+				</m:nary>
+			</m:oMath>
+		`;
+		expect(ommlToLatex(hiddenLimitsXml)).toBe("\\sum a");
+
+		const absentLimitsXml = `
+			<m:oMath>
+				<m:nary>
+					<m:naryPr><m:chr m:val="∫"/><m:limLoc m:val="subSup"/></m:naryPr>
+					<m:e><m:r><m:t>f(x)dx</m:t></m:r></m:e>
+				</m:nary>
+			</m:oMath>
+		`;
+		expect(ommlToLatex(absentLimitsXml)).toBe("\\int f(x)dx");
+	});
 });
 
 describe("Hancom HWP / HWPX Equation to LaTeX converter", () => {

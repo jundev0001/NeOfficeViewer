@@ -2,6 +2,7 @@ import {
 	endsWithLatexCommand,
 	escapeLatexTextMode,
 	isAlnumCode,
+	isLetterCode,
 	LIMIT_BASE_COMMANDS,
 	normalizeMathTextToLatex,
 	STANDARD_MATH_FUNCTIONS,
@@ -51,7 +52,9 @@ const ACCENT_MAP: Readonly<Record<string, string>> = nullMap({
 	"\u00B4": "\\acute", "\u0300": "\\grave", "`": "\\grave",
 });
 const GROUP_CHR: Readonly<Record<string, string>> = nullMap({ "\u23DE": "\\overbrace", "\u23DF": "\\underbrace", "\u2192": "\\overrightarrow", "\u2190": "\\overleftarrow" });
-const RUN_STYLE: Readonly<Record<string, string>> = nullMap({ "double-struck": "\\mathbb", script: "\\mathcal", fraktur: "\\mathfrak", monospace: "\\mathtt", "sans-serif": "\\mathsf", b: "\\mathbf", bi: "\\boldsymbol" });
+const SCR_STYLE: Readonly<Record<string, string>> = nullMap({ "double-struck": "\\mathbb", script: "\\mathcal", fraktur: "\\mathfrak", monospace: "\\mathtt", "sans-serif": "\\mathsf" });
+const STY_STYLE: Readonly<Record<string, string>> = nullMap({ b: "\\mathbf", bi: "\\boldsymbol" });
+const STYLED_LATEX_CMDS = new Set("\\mathbb \\mathcal \\mathfrak \\mathbf \\mathsf \\mathtt \\boldsymbol \\mathrm \\text".split(" "));
 const PROP_TAGS = new Set("oMathParaPr fPr radPr sSupPr sSubPr sSubSupPr sPrePr naryPr dPr mPr mrPr eqArrPr accPr barPr groupChrPr limLowPr limUppPr funcPr boxPr borderBoxPr phantPr rPr ctrlPr argPr pPr".split(" "));
 const XML_ENT: Readonly<Record<string, string>> = nullMap({ lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" });
 
@@ -230,7 +233,7 @@ const isPptWrapper = (el: XNode): boolean =>
 function unwrapStdFn(raw: string): string {
 	const t = raw.trim();
 	if (!t) return "";
-	const m = /^(?:\\(?:text|mathrm)\{([A-Za-z]+)\}|([A-Za-z]+))(.*)$/.exec(t);
+	const m = /^(?:\\(?:text|mathrm)\{\s*([A-Za-z]+)\s*\}|([A-Za-z]+))(.*)$/.exec(t);
 	const name = m?.[1] ?? m?.[2] ?? "";
 	return name && STANDARD_MATH_FUNCTIONS.has(name) ? `\\${name}${m?.[3] ?? ""}` : t;
 }
@@ -320,6 +323,39 @@ function convertDelimiter(el: XNode): string {
 	return `\\left${mapD(begRaw)} ${eList.map((e) => convertChildren(e, false).trim()).join(sep)} \\right${mapD(endRaw)}`;
 }
 
+function hasBareLatinLetter(latex: string): boolean {
+	for (let i = 0; i < latex.length; i += 1) {
+		const c = latex.charCodeAt(i);
+		if (c === 92) {
+			const start = i;
+			i += 1;
+			if (i < latex.length && isLetterCode(latex.charCodeAt(i))) {
+				while (i + 1 < latex.length && isLetterCode(latex.charCodeAt(i + 1))) i += 1;
+				if (i + 1 < latex.length && latex.charCodeAt(i + 1) === 123 && STYLED_LATEX_CMDS.has(latex.slice(start, i + 1))) {
+					let depth = 0;
+					for (i += 1; i < latex.length; i += 1) {
+						const bc = latex.charCodeAt(i);
+						if (bc === 92) i += 1;
+						else if (bc === 123) depth += 1;
+						else if (bc === 125) {
+							depth -= 1;
+							if (depth === 0) break;
+						}
+					}
+				}
+			}
+			continue;
+		}
+		if (isLetterCode(c)) return true;
+	}
+	return false;
+}
+
+function wrapRunStyle(latex: string, cmd: string): string {
+	const trimmed = latex.trim();
+	return !trimmed || (trimmed.startsWith(`${cmd}{`) && trimmed.endsWith("}")) ? latex : `${cmd}{${latex}}`;
+}
+
 function convertRun(el: XNode, allowAmp: boolean): string {
 	let raw = "";
 	const list = el.children;
@@ -335,10 +371,17 @@ function convertRun(el: XNode, allowAmp: boolean): string {
 	if (isOnOff(findChild(rPr, "nor"))) return `\\text{${escapeLatexTextMode(raw)}}`;
 	const norm = normalizeMathTextToLatex(raw, { allowRawAmpersand: allowAmp });
 	if (!rPr) return norm;
-	const cmd = RUN_STYLE[getVal(findChild(rPr, "scr"))?.trim() || getVal(findChild(rPr, "sty"))?.trim() || ""];
-	if (!cmd) return norm;
-	const trimmed = norm.trim();
-	return !trimmed || (trimmed.startsWith(`${cmd}{`) && trimmed.endsWith("}")) ? norm : `${cmd}{${norm}}`;
+	const scr = getVal(findChild(rPr, "scr"))?.trim() || "";
+	const sty = getVal(findChild(rPr, "sty"))?.trim() || "";
+	const scrCmd = SCR_STYLE[scr];
+	const styCmd = STY_STYLE[sty];
+	if (scrCmd) {
+		const styled = wrapRunStyle(norm, scrCmd);
+		return styCmd && scr !== "double-struck" ? wrapRunStyle(styled, styCmd) : styled;
+	}
+	if (styCmd) return wrapRunStyle(norm, styCmd);
+	if (sty === "p" && hasBareLatinLetter(norm)) return wrapRunStyle(norm, "\\mathrm");
+	return norm;
 }
 
 function convertOMathPara(el: XNode): string {
@@ -373,9 +416,15 @@ function convertNode(el: XNode, allowAmp: boolean): string {
 		case "nary": {
 			const pr = findChild(el, "naryPr");
 			const rawOp = getVal(findChild(pr, "chr")) || "\u222B";
-			let head = NARY_MAP[rawOp] ?? normalizeMathTextToLatex(rawOp);
+			const mappedOp = NARY_MAP[rawOp];
+			let head = mappedOp ?? normalizeMathTextToLatex(rawOp);
 			const sub = isOnOff(findChild(pr, "subHide")) ? "" : childTex(el, "sub");
 			const sup = isOnOff(findChild(pr, "supHide")) ? "" : childTex(el, "sup");
+			if (mappedOp && (sub || sup)) {
+				const limLoc = getVal(findChild(pr, "limLoc"))?.trim();
+				if (limLoc === "undOvr") head += "\\limits";
+				else if (limLoc === "subSup") head += "\\nolimits";
+			}
 			if (sub) head += `_{${sub}}`;
 			if (sup) head += `^{${sup}}`;
 			const body = childTex(el, "e");

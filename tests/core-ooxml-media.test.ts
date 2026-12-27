@@ -1616,7 +1616,9 @@ describe("Metafile Decoder (.emf/.wmf/.emz/.wmz) & Raw DIB-to-BMP Header Restora
 		expect(texts).toHaveLength(1); // ETO_GLYPH_INDEX skipped
 		expect(texts[0]?.textContent).toBe("CV Lecture");
 		expect(texts[0]?.getAttribute("fill")).toBe("#1133cc");
-		expect(texts[0]?.getAttribute("font-family")).toBe("Arial");
+		expect(texts[0]?.getAttribute("font-family")).toBe(
+			"Arial, 'Helvetica Neue', Helvetica, 'Liberation Sans', sans-serif"
+		);
 		expect(texts[0]?.getAttribute("font-weight")).toBe("700");
 		expect(texts[0]?.getAttribute("font-style")).toBe("italic");
 		expect(texts[0]?.getAttribute("text-anchor")).toBe("middle");
@@ -1693,6 +1695,289 @@ describe("Metafile Decoder (.emf/.wmf/.emz/.wmz) & Raw DIB-to-BMP Header Restora
 		expect(doc.getElementsByTagName("polygon")).toHaveLength(1);
 		// Deduplicated linearGradients: at most 16 unique color pairs across 4,056 strips
 		expect(doc.getElementsByTagName("linearGradient").length).toBeLessThanOrEqual(16);
+	});
+
+	it("normalizes legacy symbol fonts (Symbol, Wingdings, Webdings) to Unicode inside EMF text records", () => {
+		const buildFontRec = (handle: number, faceName: string, charSet = 2): Uint8Array => {
+			const rec = new Uint8Array(104);
+			const v = new DataView(rec.buffer);
+			v.setUint32(0, 82, true); // EMR_EXTCREATEFONTINDIRECTW
+			v.setUint32(4, 104, true);
+			v.setUint32(8, handle, true);
+			v.setInt32(12, -20, true); // lfHeight
+			v.setInt32(28, 400, true); // lfWeight
+			rec[35] = charSet; // lfCharSet
+			rec.set(encodeUtf16Le(`${faceName}\0`), 40);
+			return rec;
+		};
+		const buildSelectRec = (handle: number): Uint8Array => {
+			const rec = new Uint8Array(12);
+			const v = new DataView(rec.buffer);
+			v.setUint32(0, 37, true);
+			v.setUint32(4, 12, true);
+			v.setUint32(8, handle, true);
+			return rec;
+		};
+		const buildTextW = (x: number, y: number, text: string): Uint8Array => {
+			const utf16 = pad4(encodeUtf16Le(text));
+			const recSize = 76 + utf16.byteLength;
+			const rec = new Uint8Array(recSize);
+			const v = new DataView(rec.buffer);
+			v.setUint32(0, 84, true); // EMR_EXTTEXTOUTW
+			v.setUint32(4, recSize, true);
+			v.setInt32(36, x, true);
+			v.setInt32(40, y, true);
+			v.setUint32(44, text.length, true);
+			v.setUint32(48, 76, true);
+			rec.set(utf16, 76);
+			return rec;
+		};
+		const buildTextA = (x: number, y: number, rawBytes: Uint8Array): Uint8Array => {
+			const padded = pad4(rawBytes);
+			const recSize = 76 + padded.byteLength;
+			const rec = new Uint8Array(recSize);
+			const v = new DataView(rec.buffer);
+			v.setUint32(0, 83, true); // EMR_EXTTEXTOUTA
+			v.setUint32(4, recSize, true);
+			v.setInt32(36, x, true);
+			v.setInt32(40, y, true);
+			v.setUint32(44, rawBytes.byteLength, true);
+			v.setUint32(48, 76, true);
+			rec.set(padded, 76);
+			return rec;
+		};
+
+		const emf = buildEmfFromRecords(300, 160, 7620, 4064, [
+			buildFontRec(1, "Symbol"),
+			buildSelectRec(1),
+			buildTextW(10, 20, "a"),
+			buildFontRec(2, "Wingdings"),
+			buildSelectRec(2),
+			buildTextW(10, 50, "\uF0F3"),
+			buildTextA(10, 80, new Uint8Array([0x81])), // 0x81 in Wingdings -> ① (U+2460)
+			buildFontRec(3, "Webdings"),
+			buildSelectRec(3),
+			buildTextW(10, 110, "\uF061\uF050\uF061"), // mixed: \uF061 -> ✓, \uF050 unmapped
+		]);
+
+		const decoded = decodeMetafileToSvg(emf, "emf");
+		expect(decoded.isFallback).toBe(false);
+		expect(sanitizeSvgWithReport(decoded.svgString).externalRefsBlocked).toBe(0);
+
+		const doc = new DOMParser().parseFromString(decoded.svgString, "image/svg+xml");
+		expect(doc.getElementsByTagName("parsererror")).toHaveLength(0);
+
+		const texts = doc.getElementsByTagName("text");
+		expect(texts).toHaveLength(4);
+
+		// 1) Symbol "a" -> Unicode α with serif math Unicode stack (not font-family="Symbol")
+		expect(texts[0]?.textContent).toBe("α");
+		const symFont = texts[0]?.getAttribute("font-family") ?? "";
+		expect(symFont).not.toBe("Symbol");
+		expect(symFont).toContain("Cambria Math");
+		expect(symFont).toContain("serif");
+
+		// 2) Wingdings "\uF0F3" -> Unicode ⇔ without font-family="Wingdings"
+		expect(texts[1]?.textContent).toBe("⇔");
+		const wingFont = texts[1]?.getAttribute("font-family") ?? "";
+		expect(wingFont).not.toContain("Wingdings");
+		expect(wingFont).toContain("Segoe UI Symbol");
+
+		// 3) Wingdings EMR_EXTTEXTOUTA raw 0x81 -> Unicode ①
+		expect(texts[2]?.textContent).toBe("①");
+		expect(texts[2]?.getAttribute("font-family")).not.toContain("Wingdings");
+
+		// 4) Mixed Webdings run: converted chars use Unicode stack, unmapped \uF050 stays in <tspan font-family="Webdings">
+		expect(texts[3]?.textContent).toBe("✓\uF050✓");
+		expect(texts[3]?.getAttribute("font-family")).not.toContain("Webdings");
+		const tspans = texts[3]?.getElementsByTagName("tspan");
+		expect(tspans).toHaveLength(1);
+		expect(tspans?.[0]?.getAttribute("font-family")).toBe("Webdings");
+		expect(tspans?.[0]?.textContent).toBe("\uF050");
+	});
+
+	it("emits cross-platform font fallback stacks and inferred weight/style for TeX, macOS, and Korean EMF fonts", () => {
+		const buildFontRec = (
+			handle: number,
+			faceName: string,
+			weight = 400,
+			italic = false
+		): Uint8Array => {
+			const rec = new Uint8Array(104);
+			const v = new DataView(rec.buffer);
+			v.setUint32(0, 82, true);
+			v.setUint32(4, 104, true);
+			v.setUint32(8, handle, true);
+			v.setInt32(12, -18, true);
+			v.setInt32(28, weight, true);
+			rec[32] = italic ? 1 : 0;
+			rec.set(encodeUtf16Le(`${faceName}\0`), 40);
+			return rec;
+		};
+		const buildSelectRec = (handle: number): Uint8Array => {
+			const rec = new Uint8Array(12);
+			const v = new DataView(rec.buffer);
+			v.setUint32(0, 37, true);
+			v.setUint32(4, 12, true);
+			v.setUint32(8, handle, true);
+			return rec;
+		};
+		const buildTextW = (y: number, text: string): Uint8Array => {
+			const utf16 = pad4(encodeUtf16Le(text));
+			const recSize = 76 + utf16.byteLength;
+			const rec = new Uint8Array(recSize);
+			const v = new DataView(rec.buffer);
+			v.setUint32(0, 84, true);
+			v.setUint32(4, recSize, true);
+			v.setInt32(36, 10, true);
+			v.setInt32(40, y, true);
+			v.setUint32(44, text.length, true);
+			v.setUint32(48, 76, true);
+			rec.set(utf16, 76);
+			return rec;
+		};
+
+		const cases: ReadonlyArray<{ face: string; weight: number; italic: boolean; sample: string }> = [
+			{ face: "CMMI10", weight: 400, italic: false, sample: "x" },
+			{ face: "CMBX10", weight: 400, italic: false, sample: "v" },
+			{ face: "Helvetica Bold", weight: 400, italic: false, sample: "Bold" },
+			{ face: "Helvetica Light Oblique", weight: 0, italic: false, sample: "LightObl" },
+			{ face: "Apple SD 산돌고딕 Neo 세미볼드체", weight: 400, italic: false, sample: "제목" },
+			{ face: "Arial-ItalicMT", weight: 400, italic: false, sample: "ItalicMT" },
+			{ face: "Consolas", weight: 400, italic: false, sample: "code()" },
+			{ face: "Helvetica Light", weight: 700, italic: false, sample: "ExplicitBold" },
+			{ face: "Arial Rounded MT Bold", weight: 400, italic: false, sample: "Rounded" },
+		];
+
+		const records: Uint8Array[] = [];
+		cases.forEach((c, idx) => {
+			records.push(buildFontRec(idx + 1, c.face, c.weight, c.italic));
+			records.push(buildSelectRec(idx + 1));
+			records.push(buildTextW(20 + idx * 20, c.sample));
+		});
+
+		const emf = buildEmfFromRecords(320, 220, 8128, 5588, records);
+		const decoded = decodeMetafileToSvg(emf, "emf");
+		expect(decoded.isFallback).toBe(false);
+		const doc = new DOMParser().parseFromString(decoded.svgString, "image/svg+xml");
+		expect(doc.getElementsByTagName("parsererror")).toHaveLength(0);
+
+		const texts = doc.getElementsByTagName("text");
+		expect(texts).toHaveLength(cases.length);
+
+		// CMMI10 -> preserves exact name first, math serif fallbacks, inferred italic
+		expect(texts[0]?.getAttribute("font-family")).toBe(
+			"'CMMI10', 'Latin Modern Math', 'Cambria Math', 'STIX Two Math', 'Times New Roman', serif"
+		);
+		expect(texts[0]?.getAttribute("font-style")).toBe("italic");
+		expect(texts[0]?.getAttribute("font-weight")).toBeNull();
+
+		// CMBX10 -> preserves exact name first, Latin Modern Roman fallback, inferred bold 700
+		expect(texts[1]?.getAttribute("font-family")).toBe(
+			"'CMBX10', 'Latin Modern Roman', 'Cambria Math', 'Times New Roman', serif"
+		);
+		expect(texts[1]?.getAttribute("font-weight")).toBe("700");
+
+		// Helvetica Bold -> cross-platform sans stack + weight 700
+		expect(texts[2]?.getAttribute("font-family")).toBe(
+			"'Helvetica Neue', Helvetica, Arial, 'Liberation Sans', sans-serif"
+		);
+		expect(texts[2]?.getAttribute("font-weight")).toBe("700");
+		expect(texts[2]?.getAttribute("font-style")).toBeNull();
+
+		// Helvetica Light Oblique -> cross-platform sans stack + weight 300 + italic
+		expect(texts[3]?.getAttribute("font-family")).toBe(
+			"'Helvetica Neue', Helvetica, Arial, 'Liberation Sans', sans-serif"
+		);
+		expect(texts[3]?.getAttribute("font-weight")).toBe("300");
+		expect(texts[3]?.getAttribute("font-style")).toBe("italic");
+
+		// Apple SD 산돌고딕 Neo 세미볼드체 -> Korean sans stack + weight 600
+		const koFont = texts[4]?.getAttribute("font-family") ?? "";
+		expect(koFont).toContain("'Apple SD Gothic Neo'");
+		expect(koFont).toContain("Pretendard");
+		expect(koFont).toContain("'Malgun Gothic'");
+		expect(koFont).toContain("'Noto Sans KR'");
+		expect(koFont).toContain("sans-serif");
+		expect(texts[4]?.getAttribute("font-weight")).toBe("600");
+
+		// Arial-ItalicMT -> Arial cross-platform stack + italic
+		expect(texts[5]?.getAttribute("font-family")).toBe(
+			"Arial, 'Helvetica Neue', Helvetica, 'Liberation Sans', sans-serif"
+		);
+		expect(texts[5]?.getAttribute("font-style")).toBe("italic");
+
+		// Consolas -> original family first + monospace fallback
+		expect(texts[6]?.getAttribute("font-family")).toBe(
+			"Consolas, 'Courier New', Menlo, Monaco, monospace"
+		);
+
+		// Explicit LOGFONT.weight=700 is NOT overwritten by Light suffix
+		expect(texts[7]?.getAttribute("font-weight")).toBe("700");
+
+		// Unknown family with weight suffix preserves exact requested family first
+		expect(texts[8]?.getAttribute("font-family")).toBe(
+			"'Arial Rounded MT Bold', 'Arial Rounded MT'"
+		);
+		expect(texts[8]?.getAttribute("font-weight")).toBe("700");
+	});
+
+	it("decodes EMR_EXTTEXTOUTA Korean EUC-KR bytes using LOGFONT lfCharSet (HANGEUL_CHARSET = 129)", () => {
+		const buildFontRec = (handle: number, faceName: string, charSet: number): Uint8Array => {
+			const rec = new Uint8Array(104);
+			const v = new DataView(rec.buffer);
+			v.setUint32(0, 82, true);
+			v.setUint32(4, 104, true);
+			v.setUint32(8, handle, true);
+			v.setInt32(12, -20, true);
+			v.setInt32(28, 400, true);
+			rec[35] = charSet;
+			rec.set(encodeUtf16Le(`${faceName}\0`), 40);
+			return rec;
+		};
+		const buildSelectRec = (handle: number): Uint8Array => {
+			const rec = new Uint8Array(12);
+			const v = new DataView(rec.buffer);
+			v.setUint32(0, 37, true);
+			v.setUint32(4, 12, true);
+			v.setUint32(8, handle, true);
+			return rec;
+		};
+		const buildTextA = (y: number, rawBytes: Uint8Array): Uint8Array => {
+			const padded = pad4(rawBytes);
+			const recSize = 76 + padded.byteLength;
+			const rec = new Uint8Array(recSize);
+			const v = new DataView(rec.buffer);
+			v.setUint32(0, 83, true); // EMR_EXTTEXTOUTA
+			v.setUint32(4, recSize, true);
+			v.setInt32(36, 10, true);
+			v.setInt32(40, y, true);
+			v.setUint32(44, rawBytes.byteLength, true);
+			v.setUint32(48, 76, true);
+			rec.set(padded, 76);
+			return rec;
+		};
+
+		const emf = buildEmfFromRecords(240, 120, 6096, 3048, [
+			buildFontRec(1, "맑은 고딕", 129), // HANGEUL_CHARSET -> euc-kr
+			buildSelectRec(1),
+			buildTextA(24, new Uint8Array([0xc7, 0xd1, 0xb1, 0xdb])), // "한글"
+			buildFontRec(2, "Arial", 0), // ANSI_CHARSET -> windows-1252
+			buildSelectRec(2),
+			buildTextA(64, new Uint8Array([0x43, 0x61, 0x66, 0xe9])), // "Café"
+		]);
+
+		const decoded = decodeMetafileToSvg(emf, "emf");
+		expect(decoded.isFallback).toBe(false);
+		const doc = new DOMParser().parseFromString(decoded.svgString, "image/svg+xml");
+		expect(doc.getElementsByTagName("parsererror")).toHaveLength(0);
+
+		const texts = doc.getElementsByTagName("text");
+		expect(texts).toHaveLength(2);
+		expect(texts[0]?.textContent).toBe("한글");
+		expect(texts[0]?.getAttribute("font-family")).toContain("'Malgun Gothic'");
+		expect(texts[0]?.getAttribute("font-family")).toContain("'Noto Sans KR'");
+		expect(texts[1]?.textContent).toBe("Café");
 	});
 });
 

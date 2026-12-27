@@ -28,7 +28,8 @@ export interface PreprocessOoxmlOptions {
 	format?: OfficeFormatFamily | OfficeExtension; password?: string;
 	resolveMce?: boolean; mceOptions?: MceResolverOptions;
 	upgradeSvgBlips?: boolean; normalizeSymbolFonts?: boolean;
-	transcodeUnsupportedMedia?: boolean; skipRepack?: boolean;
+	transcodeUnsupportedMedia?: boolean; skipTranscodeExtensions?: ReadonlySet<string>;
+	skipRepack?: boolean;
 }
 export interface TranscodedMediaEntry {
 	originalPath: string; newPath: string;
@@ -183,12 +184,14 @@ export async function preprocessOoxmlPackage(
 			addedExts.add(targetFormat);
 			transcodedMedia.push({ originalPath: orig, newPath, sourceFormat, targetFormat });
 		};
+		const skipExts = options?.skipTranscodeExtensions;
 		for (const path of mediaPaths) {
 			const data = files.get(path);
 			if (!data) continue;
 			const name = path.slice(path.lastIndexOf("/") + 1);
 			const dot = name.lastIndexOf(".");
 			const ext = dot >= 0 ? name.slice(dot + 1).toLowerCase() : "";
+			if (skipExts?.has(ext)) continue;
 			if (ext === "tif" || ext === "tiff") {
 				try { replaceMedia(path, "tiff", "png", tiffFirstPageToPng(data)); } catch { /* preserve malformed TIFF */ }
 			} else if (ext === "emf" || ext === "wmf" || ext === "emz" || ext === "wmz") {
