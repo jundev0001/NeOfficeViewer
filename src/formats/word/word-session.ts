@@ -251,10 +251,32 @@ export class WordRenderSession implements FormatRenderSession {
 	}
 	clearSearch(): void { unwrapMarks(this.searchHighlights); this.searchHighlights = []; }
 	setZoom(scale: number): void { this.stageEl.style.setProperty("--ne-word-zoom", String(clamp(Number(scale.toFixed(2)), 0.5, 3))); }
+	private readonly savedSectionInlineStyles = new Map<HTMLElement, { width: string; minHeight: string; padding: string }>();
+
 	setLayoutMode(mode: WordLayoutMode): void {
 		this.rootEl.classList.toggle("ne-word-layout-page", mode === "page");
 		this.rootEl.classList.toggle("ne-word-layout-continuous", mode === "continuous");
 		this.rootEl.setAttribute("data-word-layout", mode);
+		const sections = this.contentEl.querySelectorAll<HTMLElement>("section.ne-docx, section.docx");
+		for (const sec of Array.from(sections)) {
+			if (!this.savedSectionInlineStyles.has(sec)) {
+				this.savedSectionInlineStyles.set(sec, {
+					width: sec.style.width,
+					minHeight: sec.style.minHeight,
+					padding: sec.style.padding,
+				});
+			}
+			const saved = this.savedSectionInlineStyles.get(sec);
+			if (mode === "continuous") {
+				sec.style.width = "";
+				sec.style.minHeight = "";
+				sec.style.padding = "";
+			} else if (saved) {
+				sec.style.width = saved.width;
+				sec.style.minHeight = saved.minHeight;
+				sec.style.padding = saved.padding;
+			}
+		}
 	}
 	setThemeMode(mode: ViewerThemeMode): void {
 		this.rootEl.classList.toggle("ne-office-smart-dark", mode === "smart-dark");
