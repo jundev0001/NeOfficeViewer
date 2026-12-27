@@ -8,11 +8,13 @@
 
 [English Documentation (README)](README.md) · [Obsidian 커뮤니티 디렉터리](https://community.obsidian.md/plugins/ne-office-viewer) · [GitHub Releases](https://github.com/jundev0001/NeOfficeViewer/releases)
 
-**Microsoft Word, PowerPoint, Excel / CSV / TSV, 아래한글(HWP / HWPX), 다중 페이지 TIFF 문서를 Obsidian 안에서 바로 열어보는 100% 오프라인 크로스플랫폼(`isDesktopOnly: false`) 통합 뷰어 플러그인입니다.**
+**Obsidian에서 Word, PowerPoint, Excel, CSV, TSV, 한글(HWP·HWPX), 다중 페이지 TIFF 파일을 열어 보세요.** 데스크톱과 모바일 모두 인터넷 연결 없이 사용할 수 있습니다.
 
-구형 오피스 뷰어의 고질적인 수식 깨짐, TIFF/EMF 이미지 누락, 외부 서버 의존, 불필요한 `.md` 자동 생성 문제를 근본적으로 해결했습니다.
+[![영화제 시간표를 열고 좌석 390석을 확인한 뒤 표를 노트에 붙여넣는 과정](./docs/media/overview.webp)](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/NeOfficeViewer.mp4)
 
-![NeOfficeViewer 전체 데모: PowerPoint OMML LaTeX 수식 및 스마트 다크 모드, 스타일 적용 Excel 가상화 그리드, @rhwp/core WASM 한글 HWPX 뷰어, Word 목차 및 차트](./docs/media/demo-hero-overview.gif)
+[27초 소개 영상 다운로드 · MP4, 1080p](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/NeOfficeViewer.mp4) · [예제 파일 받기 · ZIP](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/Festival.zip)
+
+영화제 개막일에 관객을 몇 명까지 받을 수 있을까요? `Tickets.xlsx`에서 D2부터 D4까지 드래그하면 하단에 합계 390이 표시됩니다.
 
 ---
 
@@ -49,7 +51,7 @@
 - 문서 내 수식이나 하단 수식 칩을 클릭하면 즉시 클립보드에 LaTeX 코드가 복사되어 Obsidian 노트에 바로 붙여넣을 수 있습니다.
 - 슬라이드 번호 직접 점프(`g`), 썸네일 레일 토글(`t`), 발표자 노트, 오프라인 슬라이드 **Copy PNG** 복사, **집중 모드**(`f`/`Esc`) 및 **전체 화면**(`Shift+F`), 모바일 터치 스와이프·핀치 줌, 사진과 도표 색상을 보존하는 **스마트 다크 모드**를 지원합니다.
 
-![PowerPoint 슬라이드 점프, OMML 수식 LaTeX 클릭 복사, 발표자 노트, 집중 모드, 스마트 다크 모드 데모](./docs/media/demo-ppt-math.gif)
+![두 번째 슬라이드를 선택하고 집중 모드로 상영 시간표 보기](./docs/media/slides.webp)
 
 ### 2. 60fps 가상화 Excel 그리드 & 한국어 CSV 자동 감지
 - 50,000행 이상의 대형 스프레드시트도 뷰포트에 보이는 셀만 가상 렌더링해 60fps로 부드럽게 스크롤됩니다.
@@ -57,7 +59,7 @@
 - 원본 파일을 건드리지 않는 열 헤더 정렬(오름차순/내림차순/원본)과 실시간 행 필터, 수식 입력줄 확인, 열 경계 드래그 리사이즈(더블클릭 자동 맞춤), 실시간 **개수/합계/평균/최소/최대** 계산, 선택 영역 **GFM 마크다운 표 / TSV** 복사를 지원합니다.
 - 국내 환경에서 자주 쓰이는 **EUC-KR(CP949) 인코딩 CSV/TSV**도 한글 깨짐 없이 자동 인식합니다.
 
-![Excel 60fps 가상화 그리드: OOXML 셀 서식, 수식 입력줄, 실시간 합계/평균 상태바, 열 너비 조절, 시트 전환 데모](./docs/media/demo-excel-grid.gif)
+![엑셀에서 세 상영관의 좌석 수를 선택해 합계와 평균 확인하기](./docs/media/seats.webp)
 
 ### 3. 인라인 마크다운 임베드 & IndexedDB 볼트 전체 검색
 마크다운 노트 안에 문서의 특정 슬라이드, 셀 범위, 제목 섹션, 페이지를 바로 임베드할 수 있습니다(읽기 뷰 + CodeMirror 6 라이브 프리뷰).
@@ -77,7 +79,9 @@
 - **원클릭 위치 링크 & 출처 포함 인용 복사**: 열람 중인 문서에서 현재 위치 링크(`[[deck.pptx#slide=3]]`, `Shift` 클릭 시 임베드)나 출처가 포함된 `> [!quote]` 콜아웃을 클릭 한 번으로 복사합니다.
 - **IndexedDB 볼트 전체 검색**: 볼트에 캐시 파일이나 숨김 폴더를 남기지 않고 브라우저 **IndexedDB**에 메인 스레드 비차단 증분 색인(`path + mtime + size`)을 유지하며, 검색 결과 클릭 한 번으로 해당 슬라이드·시트·제목·페이지로 바로 점프합니다.
 
-![인라인 마크다운 임베드(PPT 슬라이드, Excel 범위) 및 IndexedDB 기반 볼트 전체 검색과 즉시 이동 데모](./docs/media/demo-embeds-search.gif)
+A1:E4를 선택하고 **Copy as Markdown table**을 누른 뒤 노트에 붙여넣으세요. 예제 노트에서 **Open slide 2**를 누르면 상영 시간표로 돌아갑니다.
+
+![좌석표를 마크다운으로 복사하고 노트 링크로 두 번째 슬라이드 열기](./docs/media/notes.webp)
 
 ### 4. 레거시 미디어·폰트 처리 및 보안 무해화(Sanitization)
 - 문서 내부의 **TIFF, EMF/EMF+/EMZ**(복합 EMF+ 벡터 도형·변환·그래디언트·다중 이미지 포함), **WMF/WMZ, DIB/BMP, SVG** 이미지를 오프라인으로 직접 디코딩해 깨짐 없이 표시합니다.

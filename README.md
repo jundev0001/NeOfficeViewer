@@ -8,11 +8,13 @@
 
 [한국어 문서 (Korean README)](README.ko.md) · [Obsidian Community Directory](https://community.obsidian.md/plugins/ne-office-viewer) · [GitHub Releases](https://github.com/jundev0001/NeOfficeViewer/releases)
 
-**View Microsoft Word, PowerPoint, Excel / CSV / TSV, Korean Hangul (HWP / HWPX), and multi-page TIFF files directly inside Obsidian — fast, cross-platform (`isDesktopOnly: false`), and 100% offline.**
+**Open Word, PowerPoint, Excel, CSV, TSV, Hangul (HWP/HWPX) and multi-page TIFF files in Obsidian.** NeOfficeViewer renders documents offline on desktop and mobile.
 
-Built to replace fragile legacy viewers: zero broken OMML equations, zero missing TIFF/EMF diagrams, zero external servers, and zero auto-generated `.md` clutter in your vault.
+[![Open the festival schedule, count 390 seats and paste the spreadsheet selection into an Obsidian note](./docs/media/overview.webp)](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/NeOfficeViewer.mp4)
 
-![NeOfficeViewer overview showing PowerPoint with OMML LaTeX equations and Smart Dark Mode, styled Excel virtualized grid, offline Hangul HWPX via @rhwp/core WASM, and Word with outline and OOXML charts](./docs/media/demo-hero-overview.gif)
+[Download the 27-second demo · MP4, 1080p](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/NeOfficeViewer.mp4) · [Try the sample files · ZIP](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/Festival.zip)
+
+How many seats are available on opening night? Drag from D2 to D4 in `Tickets.xlsx` to see the total of 390 in the status bar.
 
 ---
 
@@ -49,7 +51,7 @@ Built to replace fragile legacy viewers: zero broken OMML equations, zero missin
 - Click any rendered equation or equation chip to copy its LaTeX straight to your clipboard.
 - Jump directly to any slide number (`g`), toggle the thumbnail rail (`t`), open speaker notes, copy the active slide as PNG offline (**Copy PNG**), enter distraction-free **Focus Mode** (`f`/`Esc`) or **Fullscreen** (`Shift+F`), swipe or pinch-to-zoom on touch screens, or enable **Smart Dark Mode** without inverting diagrams and photos.
 
-![PowerPoint slide jump, OMML LaTeX click-to-copy, speaker notes, Focus Mode, and Smart Dark Mode](./docs/media/demo-ppt-math.gif)
+![Select slide 2 and view the screening schedule in Focus mode](./docs/media/slides.webp)
 
 ### 60fps Virtualized Excel & CSV/TSV Grid
 - Smoothly scrolls spreadsheets with 50,000+ rows while rendering only visible viewport cells.
@@ -57,7 +59,7 @@ Built to replace fragile legacy viewers: zero broken OMML equations, zero missin
 - Sort columns in-place (ascending / descending / original order) and filter rows live without modifying the source file, inspect formulas in the formula bar, drag column edges to resize (or double-click to auto-fit), view live **Count / Sum / Avg / Min / Max** stats, and copy selections as **GFM Markdown tables** or TSV.
 - Automatically detects **UTF-8** and **EUC-KR (CP949)** CSV/TSV encodings without garbled Korean characters.
 
-![Excel 60fps virtualized grid with OOXML styles, formula inspection, live Sum/Avg/Count status bar, column drag-resize, and sheet switching](./docs/media/demo-excel-grid.gif)
+![Select three cells to see the sum and average in the Excel status bar](./docs/media/seats.webp)
 
 ### Inline Markdown Embeds & Vault-Wide Full-Text Search
 Embed specific slides, spreadsheet ranges, document sections, or pages directly inside your Markdown notes (Reading View & CodeMirror 6 Live Preview):
@@ -77,7 +79,9 @@ Embed specific slides, spreadsheet ranges, document sections, or pages directly 
 - **One-click location links & cited quote callouts**: Copy a deep link (`[[deck.pptx#slide=3]]`, or `Shift`-click for an `![[...]]` embed) or a formatted `> [!quote]` callout with source citation from any open Word, PowerPoint, Excel, Hangul, or TIFF document.
 - **Vault-wide IndexedDB search**: Launch **Search across Office and Hangul documents** from the Command Palette or ribbon icon. Incremental, main-thread-yielding indexing (`path + mtime + size`) runs in browser **IndexedDB** with **zero cache files written to your vault**, jumping straight to the matching slide, sheet, heading, or page.
 
-![Inline Markdown embeds for PowerPoint and Excel ranges plus instant IndexedDB vault-wide search jumping directly to a matching slide](./docs/media/demo-embeds-search.gif)
+Select A1:E4, click **Copy as Markdown table** and paste it into a note. In the sample note, **Open slide 2** takes you back to the schedule.
+
+![Copy the seating table into a note and follow its link back to slide 2](./docs/media/notes.webp)
 
 ### Legacy Media, Embedded Fonts & Active Content Sanitization
 - Decodes embedded **TIFF**, **EMF / EMF+ / EMZ** (including composite EMF+ vector paths, transforms, gradients, and multi-image layouts), **WMF / WMZ**, **DIB / BMP**, and **SVG** assets completely offline.
