@@ -2618,6 +2618,20 @@ describe("Composite EMF+ Vector & Image Rendering Engine", () => {
 		expect(wrapTexts[1]?.parentElement?.tagName).toBe("svg"); // NoClip -> not wrapped in clip <g>
 		expect(wrapTexts[2]?.textContent).toBe("one"); // LineLimit fits only 1 line inside 20px height at 14px*1.2=16.8px lineStep
 
+		// 1f) Reflected text transform preserves signed affine matrix (m11=-1, m22=1)
+		const reflectedEmf = buildEmfFromRecords(200, 100, 0, 0, [
+			buildEmrCommentEmfPlus([
+				buildEmfPlusHeader(96, 96),
+				buildFontObj(2, 14, "Arial", { sizeUnit: 2, styleFlags: 0 }),
+				buildEmfPlusRecord(0x402a, 0, f32Buf([-1, 0, 0, 1, 100, 0])),
+				buildDrawStringRec(2, 0xff000000, true, 0xffffffff, [10, 20, 60, 30], "Hi"),
+				buildEmfPlusEof(),
+			]),
+		]);
+		const reflectedDoc = new DOMParser().parseFromString(decodeMetafileToSvg(reflectedEmf, "emf").svgString, "image/svg+xml");
+		const reflectedText = reflectedDoc.getElementsByTagName("text")[0];
+		expect(reflectedText?.getAttribute("transform")).toBe("matrix(-1 0 0 1 180 0)");
+
 		// 2) Transparent Clear erases prior shapes; translucent Clear replaces prior shapes
 		const clearTransparentEmf = buildEmfFromRecords(200, 100, 5080, 2540, [
 			buildEmrCommentEmfPlus([

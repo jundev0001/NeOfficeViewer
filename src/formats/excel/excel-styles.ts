@@ -416,9 +416,10 @@ export function scanWorksheetStyleIndices(
 	const styleAttrRe = /\ss=["'](\d+)["']/g;
 	styleAttrRe.lastIndex = scanStart;
 
+	const defaultStyled = nonEmpty[0] === 1;
 	for (let m = styleAttrRe.exec(xml); m !== null && m.index < scanEnd; m = styleAttrRe.exec(xml)) {
 		const styleIdx = Number.parseInt(m[1] ?? "0", 10);
-		if (styleIdx < 0 || styleIdx >= nonEmpty.length || nonEmpty[styleIdx] === 0) continue;
+		if (styleIdx < 0 || styleIdx >= nonEmpty.length || (!defaultStyled && nonEmpty[styleIdx] === 0)) continue;
 
 		const tagStart = xml.lastIndexOf("<", m.index);
 		if (tagStart < scanStart) continue;

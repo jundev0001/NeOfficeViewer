@@ -850,15 +850,18 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 	};
 
 	const buildTextTransformAttr = (t: EmfAffine, sx: number, sy: number): string => {
-		const scX = Math.hypot(t.m11, t.m12);
 		const scY = Math.hypot(t.m21, t.m22);
-		const rot = Math.abs(t.m12) > 1e-6 || Math.abs(t.m21) > 1e-6 ? (Math.atan2(t.m12, t.m11) * 180) / Math.PI : 0;
-		const xfs: string[] = [];
-		if (Math.abs(rot) > 0.05) xfs.push(`rotate(${fmtNum(rot)} ${fmtNum(sx)} ${fmtNum(sy)})`);
-		if (scY > 0 && Math.abs(scX / scY - 1) > 0.05) {
-			xfs.push(`translate(${fmtNum(sx)} ${fmtNum(sy)}) scale(${fmtNum(scX / scY)} 1) translate(${fmtNum(-sx)} ${fmtNum(-sy)})`);
+		if (scY <= 1e-6) return "";
+		const a = t.m11 / scY;
+		const b = t.m12 / scY;
+		const c = t.m21 / scY;
+		const d = t.m22 / scY;
+		if (Math.abs(a - 1) <= 1e-3 && Math.abs(b) <= 1e-3 && Math.abs(c) <= 1e-3 && Math.abs(d - 1) <= 1e-3) {
+			return "";
 		}
-		return xfs.length ? ` transform="${xfs.join(" ")}"` : "";
+		const e = sx - a * sx - c * sy;
+		const f = sy - b * sx - d * sy;
+		return ` transform="matrix(${fmtNum(a)} ${fmtNum(b)} ${fmtNum(c)} ${fmtNum(d)} ${fmtNum(e)} ${fmtNum(f)})"`;
 	};
 
 	const registerObject = (id: number, type: number, data: Uint8Array): void => {
