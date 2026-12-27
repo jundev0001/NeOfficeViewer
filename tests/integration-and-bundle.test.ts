@@ -1226,12 +1226,17 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 			expect(allowedExternals.has(modName)).toBe(true);
 		}
 
-		// Explicitly guard against forbidden Node / Electron runtime calls and remote script fetches.
+		// Explicitly guard against forbidden Node / Electron runtime calls, dynamic execution, and network/bundle regressions.
 		expect(bundle).not.toMatch(/module\.require\s*\(\s*["']electron["']\s*\)/);
 		expect(bundle).not.toMatch(/\brequire\s*\(\s*["']electron["']\s*\)/);
 		expect(bundle).not.toMatch(/\brequire\s*\(\s*["'](?:node:)?(?:fs|child_process|path|os|crypto|net|http|https)["']\s*\)/);
 		expect(bundle).not.toMatch(/<script[^>]+src\s*=\s*["']https?:\/\//i);
-		expect(bundle).not.toMatch(/\bfetch\s*\(\s*["']https?:\/\//i);
+		expect(bundle).not.toMatch(/createElement\s*\(\s*["']script["']\s*\)/);
+		expect(bundle).not.toMatch(/\bnew\s+Function\s*\(/);
+		expect(bundle).not.toMatch(/(?:^|[^\w$.])eval\s*\(/);
+		expect(bundle).not.toMatch(/\bfetch\s*\(/);
+		expect(bundle).not.toMatch(/\bXMLHttpRequest\b/);
+		expect(bundle).not.toMatch(/rhwp_bg\.wasm/);
 		expect(bundle).not.toMatch(/\bimportScripts\s*\(\s*["']https?:\/\//i);
 
 		const stylesCss = readFileSync(stylesCssPath, "utf8");
@@ -1239,6 +1244,16 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 		expect(stylesCss).toContain(".ne-vault-search-modal");
 		expect(stylesCss).toContain(".ne-hwp-root");
 		expect(stylesCss).toContain(".ne-excel-root");
+
+		// Obsidian Scorecard CSS compatibility guards (0 warnings on community.obsidian.md).
+		expect(stylesCss).not.toMatch(/!important/i);
+		expect(stylesCss).not.toMatch(/:has\s*\(/i);
+		expect(stylesCss).not.toMatch(/text-decoration-line\s*:/i);
+		expect(stylesCss).not.toMatch(/text-decoration\s*:[^;]*(?:\bunderline\b[^;]*\bline-through\b|\bline-through\b[^;]*\bunderline\b)/i);
+		expect(stylesCss).not.toMatch(/\bmjx-container\b/i);
+
+		// Repository health hygiene: contributor guide exists.
+		expect(existsSync(resolve("CONTRIBUTING.md"))).toBe(true);
 	});
 
 	it("6. removes stale search records on failed re-extraction, disambiguates colliding companion notes by frontmatter source, and ignores multiline inline code spans", async () => {
