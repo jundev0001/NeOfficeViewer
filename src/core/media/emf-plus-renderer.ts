@@ -382,7 +382,7 @@ function parsePath(data: Uint8Array): EmfPlusPath | null {
 	const ptCount = res.points.length;
 	const types = new Uint8Array(ptCount);
 	let tPos = res.nextOff;
-	if ((pathFlags & 0x1000) !== 0) {
+	if ((pathFlags & 0x0800) !== 0) {
 		let idx = 0;
 		while (idx < ptCount && tPos + 2 <= data.byteLength) {
 			const runByte = data[tPos] ?? 0;

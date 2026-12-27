@@ -2713,6 +2713,30 @@ describe("Composite EMF+ Vector & Image Rendering Engine", () => {
 		expect(polyPaths[0]?.getAttribute("fill-rule")).toBe("nonzero");
 		expect(polyPaths[1]?.getAttribute("fill-rule")).toBe("evenodd");
 
+		// 1k) EmfPlusPath with R flag (0x0800) decodes relative coordinates AND RLE path point types
+		const rlePathData = concatBytes(
+			u32Buf([0xdbc01002, 4, 0x0800]),
+			new Uint8Array([
+				10, 10, // (10, 10)
+				20, 0, // (30, 10)
+				0, 20, // (30, 30)
+				0x6c, 0, // (-20, 0) -> (10, 30)
+				1, 0x00, // RLE: 1x Start
+				2, 0x01, // RLE: 2x Line
+				1, 0x81, // RLE: 1x Line|CloseSubpath
+			])
+		);
+		const rleEmf = buildEmfFromRecords(200, 100, 0, 0, [
+			buildEmrCommentEmfPlus([
+				buildEmfPlusHeader(96, 96),
+				buildEmfPlusRecord(0x4008, (3 << 8) | 1, rlePathData),
+				buildEmfPlusRecord(0x4014, 0x8001, u32Buf([0xff22aa44])),
+				buildEmfPlusEof(),
+			]),
+		]);
+		const rleDoc = new DOMParser().parseFromString(decodeMetafileToSvg(rleEmf, "emf").svgString, "image/svg+xml");
+		expect(rleDoc.getElementsByTagName("path")[0]?.getAttribute("d")).toBe("M10 10L30 10L30 30L10 30Z");
+
 		// 2) Transparent Clear erases prior shapes; translucent Clear replaces prior shapes
 		const clearTransparentEmf = buildEmfFromRecords(200, 100, 5080, 2540, [
 			buildEmrCommentEmfPlus([
