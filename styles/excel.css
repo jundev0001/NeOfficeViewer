@@ -94,7 +94,7 @@
 .ne-excel-embed-table-wrap { width: 100%; overflow-x: auto; padding: 8px; }
 .ne-excel-embed-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .ne-excel-embed-cell { border: 1px solid #d1d5db; padding: 5px 8px; color: #111827; }
-.ne-excel-embed-table th.ne-excel-embed-cell { background-color: #f3f4f6; font-weight: 600; }
+.ne-excel-embed-table th.ne-excel-embed-cell { background-color: #f3f4f6; color: #111827; font-weight: 600; }
 .ne-excel-root.ne-office-smart-dark .ne-office-paper,
 .ne-excel-embed-root.ne-office-smart-dark .ne-office-paper { filter: invert(0.92) hue-rotate(180deg); }
 .ne-excel-root.ne-office-smart-dark .ne-office-paper img,

@@ -8,13 +8,13 @@
 
 [English Documentation (README)](README.md) · [Obsidian 커뮤니티 디렉터리](https://community.obsidian.md/plugins/ne-office-viewer) · [GitHub Releases](https://github.com/jundev0001/NeOfficeViewer/releases)
 
-**Obsidian에서 Word, PowerPoint, Excel, CSV, TSV, 한글(HWP·HWPX), 다중 페이지 TIFF 파일을 열어 보세요.** 데스크톱과 모바일 모두 인터넷 연결 없이 사용할 수 있습니다.
+**옵시디언 노트에 필요한 슬라이드 한 장이나 엑셀 표의 일부만 넣어 보세요.** 보관함에서 문서 내용을 검색하고 노트에서 원본의 해당 위치로 돌아갈 수 있습니다. 데스크톱과 모바일 모두 오프라인으로 작동합니다.
 
-[![영화제 시간표를 열고 좌석 390석을 확인한 뒤 표를 노트에 붙여넣는 과정](./docs/media/overview.webp)](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/NeOfficeViewer.mp4)
+[![보관함에서 Solar Tide를 검색해 예매 현황표 아래에 슬라이드를 넣고 원본으로 돌아가는 과정](./docs/media/overview.ko.webp)](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/NeOfficeViewer.ko.mp4)
 
-[27초 소개 영상 다운로드 · MP4, 1080p](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/NeOfficeViewer.mp4) · [예제 파일 받기 · ZIP](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/Festival.zip)
+[한국어 소개 영상 · 26초 · 1080p MP4](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/NeOfficeViewer.ko.mp4) · [예제 파일 · ZIP](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/Festival.ko.zip)
 
-영화제 개막일에 관객을 몇 명까지 받을 수 있을까요? `Tickets.xlsx`에서 D2부터 D4까지 드래그하면 하단에 합계 390이 표시됩니다.
+예제 파일을 보관함 안의 같은 폴더에 풀고 `개막일 준비.md`를 여세요. **오피스 및 한글 문서 전체 검색**에서 `Solar Tide`를 입력하면 상영 시간표와 예매 현황표를 함께 찾을 수 있습니다.
 
 ---
 
@@ -46,22 +46,9 @@
 
 ## 핵심 기능
 
-### 1. PowerPoint, LaTeX 수식 클릭 복사 & 집중 모드
-- Word/PowerPoint의 **OMML 수식**과 한글(HWP/HWPX)의 **한글 수식 스크립트**를 깔끔한 `$...$` / `$$...$$` LaTeX 코드로 자동 변환합니다.
-- 문서 내 수식이나 하단 수식 칩을 클릭하면 즉시 클립보드에 LaTeX 코드가 복사되어 Obsidian 노트에 바로 붙여넣을 수 있습니다.
-- 슬라이드 번호 직접 점프(`g`), 썸네일 레일 토글(`t`), 발표자 노트, 오프라인 슬라이드 **Copy PNG** 복사, **집중 모드**(`f`/`Esc`) 및 **전체 화면**(`Shift+F`), 모바일 터치 스와이프·핀치 줌, 사진과 도표 색상을 보존하는 **스마트 다크 모드**를 지원합니다.
+### 1. 보관함에서 검색하고 노트에 넣기
+![영화 제목으로 발표 자료와 엑셀 파일을 검색하고 해당 슬라이드 열기](./docs/media/search.ko.webp)
 
-![두 번째 슬라이드를 선택하고 집중 모드로 상영 시간표 보기](./docs/media/slides.webp)
-
-### 2. 60fps 가상화 Excel 그리드 & 한국어 CSV 자동 감지
-- 50,000행 이상의 대형 스프레드시트도 뷰포트에 보이는 셀만 가상 렌더링해 60fps로 부드럽게 스크롤됩니다.
-- OOXML 셀 서식(폰트, 테마 색상, 배경 채우기, 4면 테두리, 정렬, 줄바꿈), 틀 고정, 병합 셀, 클릭 가능한 외부·내부 `#Sheet!Cell` 하이퍼링크를 그대로 유지합니다.
-- 원본 파일을 건드리지 않는 열 헤더 정렬(오름차순/내림차순/원본)과 실시간 행 필터, 수식 입력줄 확인, 열 경계 드래그 리사이즈(더블클릭 자동 맞춤), 실시간 **개수/합계/평균/최소/최대** 계산, 선택 영역 **GFM 마크다운 표 / TSV** 복사를 지원합니다.
-- 국내 환경에서 자주 쓰이는 **EUC-KR(CP949) 인코딩 CSV/TSV**도 한글 깨짐 없이 자동 인식합니다.
-
-![엑셀에서 세 상영관의 좌석 수를 선택해 합계와 평균 확인하기](./docs/media/seats.webp)
-
-### 3. 인라인 마크다운 임베드 & IndexedDB 볼트 전체 검색
 마크다운 노트 안에 문서의 특정 슬라이드, 셀 범위, 제목 섹션, 페이지를 바로 임베드할 수 있습니다(읽기 뷰 + CodeMirror 6 라이브 프리뷰).
 
 ```markdown
@@ -79,9 +66,24 @@
 - **원클릭 위치 링크 & 출처 포함 인용 복사**: 열람 중인 문서에서 현재 위치 링크(`[[deck.pptx#slide=3]]`, `Shift` 클릭 시 임베드)나 출처가 포함된 `> [!quote]` 콜아웃을 클릭 한 번으로 복사합니다.
 - **IndexedDB 볼트 전체 검색**: 볼트에 캐시 파일이나 숨김 폴더를 남기지 않고 브라우저 **IndexedDB**에 메인 스레드 비차단 증분 색인(`path + mtime + size`)을 유지하며, 검색 결과 클릭 한 번으로 해당 슬라이드·시트·제목·페이지로 바로 점프합니다.
 
-A1:E4를 선택하고 **Copy as Markdown table**을 누른 뒤 노트에 붙여넣으세요. 예제 노트에서 **Open slide 2**를 누르면 상영 시간표로 돌아갑니다.
+뷰어에서 **Shift** 키를 누른 채 링크 아이콘을 클릭하면 임베드 링크가 복사됩니다. 노트에 붙여넣고 커서를 다음 줄로 옮기면 미리보기가 나타납니다. **해당 위치로 열기**를 누르면 원본으로 돌아갑니다.
 
-![좌석표를 마크다운으로 복사하고 노트 링크로 두 번째 슬라이드 열기](./docs/media/notes.webp)
+![예매 현황표 아래에 슬라이드를 넣고 2번 슬라이드로 돌아가는 과정](./docs/media/notes.ko.webp)
+
+### 2. PowerPoint, LaTeX 수식 클릭 복사 & 집중 모드
+- Word/PowerPoint의 **OMML 수식**과 한글(HWP/HWPX)의 **한글 수식 스크립트**를 깔끔한 `$...$` / `$$...$$` LaTeX 코드로 자동 변환합니다.
+- 문서 내 수식이나 하단 수식 칩을 클릭하면 즉시 클립보드에 LaTeX 코드가 복사되어 Obsidian 노트에 바로 붙여넣을 수 있습니다.
+- 슬라이드 번호 직접 점프(`g`), 썸네일 레일 토글(`t`), 발표자 노트, 오프라인 슬라이드 **Copy PNG** 복사, **집중 모드**(`f`/`Esc`) 및 **전체 화면**(`Shift+F`), 모바일 터치 스와이프·핀치 줌, 사진과 도표 색상을 보존하는 **스마트 다크 모드**를 지원합니다.
+
+![두 번째 슬라이드를 선택하고 집중 모드로 상영 시간표 보기](./docs/media/slides.webp)
+
+### 3. 60fps 가상화 Excel 그리드 & 한국어 CSV 자동 감지
+- 50,000행 이상의 대형 스프레드시트도 뷰포트에 보이는 셀만 가상 렌더링해 60fps로 부드럽게 스크롤됩니다.
+- OOXML 셀 서식(폰트, 테마 색상, 배경 채우기, 4면 테두리, 정렬, 줄바꿈), 틀 고정, 병합 셀, 클릭 가능한 외부·내부 `#Sheet!Cell` 하이퍼링크를 그대로 유지합니다.
+- 원본 파일을 건드리지 않는 열 헤더 정렬(오름차순/내림차순/원본)과 실시간 행 필터, 수식 입력줄 확인, 열 경계 드래그 리사이즈(더블클릭 자동 맞춤), 실시간 **개수/합계/평균/최소/최대** 계산, 선택 영역 **GFM 마크다운 표 / TSV** 복사를 지원합니다.
+- 국내 환경에서 자주 쓰이는 **EUC-KR(CP949) 인코딩 CSV/TSV**도 한글 깨짐 없이 자동 인식합니다.
+
+![엑셀에서 세 상영관의 좌석 수를 선택해 합계와 평균 확인하기](./docs/media/seats.webp)
 
 ### 4. 레거시 미디어·폰트 처리 및 보안 무해화(Sanitization)
 - 문서 내부의 **TIFF, EMF/EMF+/EMZ**(복합 EMF+ 벡터 도형·변환·그래디언트·다중 이미지 포함), **WMF/WMZ, DIB/BMP, SVG** 이미지를 오프라인으로 직접 디코딩해 깨짐 없이 표시합니다.
