@@ -406,6 +406,12 @@ describe("Word Viewer Suite (.docx / .docm)", () => {
 		tocItems[1]?.click();
 		expect((session as WordRenderSession).getActiveHeadingId()).toBe("methods");
 
+		const paragraph = document.createElement("p");
+		paragraph.append("First line", document.createElement("br"), "Second line");
+		headingAnchors[1]?.after(paragraph);
+		expect((session as WordRenderSession).getQuoteExcerpt()?.text).toMatch(/^First line Second line/);
+		paragraph.remove();
+
 		// Table rendered
 		const renderedTable = hostEl.querySelector("table");
 		expect(renderedTable).not.toBeNull();
