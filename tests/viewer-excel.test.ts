@@ -790,7 +790,7 @@ describe("Excel & CSV Virtualized Viewer Suite (.xlsx / .xlsm / .csv)", () => {
 			themeMode: "original",
 		});
 
-		const sheet = parsed.sheets[0]!;
+		const sheet = session.getActiveSheet()!;
 		const initialCol1W = sheet.colWidths[1]!;
 		const initialCol2Offset = sheet.colOffsets[2]!;
 
@@ -806,6 +806,8 @@ describe("Excel & CSV Virtualized Viewer Suite (.xlsx / .xlsm / .csv)", () => {
 		document.dispatchEvent(new MouseEvent("mouseup", { clientX: 280, bubbles: true }));
 
 		expect(hostEl.querySelector(".ne-excel-grid-shell")?.classList.contains("is-resizing-col")).toBe(false);
+		expect(parsed.sheets[0]!.colWidths[1]).toBe(initialCol1W);
+		expect(parsed.sheets[0]!.colOffsets[2]).toBe(initialCol2Offset);
 		expect(sheet.colWidths[1]).toBe(initialCol1W + 80);
 		expect(sheet.colOffsets[2]).toBe(initialCol2Offset + 80);
 		expect(

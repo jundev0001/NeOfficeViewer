@@ -65,7 +65,14 @@ export class ExcelRenderSession implements FormatRenderSession {
 
 	constructor(init: ExcelSessionInit) {
 		this.filePath = init.filePath;
-		this.workbook = init.workbook;
+		this.workbook = {
+			...init.workbook,
+			sheets: init.workbook.sheets.map(sheet => ({
+				...sheet,
+				colWidths: sheet.colWidths.slice(),
+				colOffsets: sheet.colOffsets.slice(),
+			})),
+		};
 		this.sanitizationReport = init.workbook.sanitizationReport;
 		this.outline = init.workbook.sheets.map((sheet, idx) => ({
 			id: `sheet-${idx}`, title: sheet.name, level: 1,
@@ -105,7 +112,7 @@ export class ExcelRenderSession implements FormatRenderSession {
 		footerBar.append(this.tabsBarEl, this.statusStatsEl);
 
 		const mainArea = makeEl(doc, "div", "ne-excel-main-area");
-		const firstSheet = init.workbook.sheets[0];
+		const firstSheet = this.workbook.sheets[0];
 		if (firstSheet) {
 			this.grid = new VirtualExcelGrid(mainArea, firstSheet, {
 				onSelectionChange: (a, r) => this.handleSelectionChange(a, r),
