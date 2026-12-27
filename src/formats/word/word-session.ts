@@ -21,12 +21,20 @@ import {
 	setAttrs,
 	unwrapMarks,
 } from "../../utils/dom";
-import type { WordHeadingMeta } from "./docx-preprocessor";
+import type { WordCommentItem, WordHeadingMeta } from "./docx-preprocessor";
 
 const SCROLL_LOCK_MS = 350;
 const MAX_QUOTE_LENGTH = 600;
 const DOCUMENT_POSITION_FOLLOWING = 4;
+const ISO_DATE_PREFIX_RE = /^(\d{4}-\d{2}-\d{2})(?:$|[T\s])/;
 const normalizeHeadingText = (text: string): string => text.replace(/\s+/g, " ").trim().toLowerCase();
+
+function formatCommentDate(rawDate: string): string {
+	const trimmed = rawDate.trim();
+	if (!trimmed) return "";
+	const match = ISO_DATE_PREFIX_RE.exec(trimmed);
+	return match?.[1] ?? trimmed;
+}
 
 function getSelectedTextWithin(rootEl: HTMLElement): string {
 	const win = rootEl.ownerDocument.defaultView ?? (typeof window !== "undefined" ? window : null);
@@ -86,6 +94,7 @@ export interface WordSessionInit {
 	fileName?: string;
 	outline: DocumentOutlineItem[];
 	headings?: WordHeadingMeta[];
+	comments?: readonly WordCommentItem[];
 	markdown: string;
 	sanitizationReport: SanitizationReport;
 	layoutMode: WordLayoutMode;
@@ -104,12 +113,16 @@ export class WordRenderSession implements FormatRenderSession {
 	private readonly contentEl: HTMLElement;
 	private readonly fileName: string;
 	private readonly outline: DocumentOutlineItem[];
+	private readonly comments: WordCommentItem[];
 	private readonly markdown: string;
 	private readonly blobUrls: string[];
 	private readonly headingElements = new Map<string, HTMLElement>();
 	private readonly tocButtons = new Map<string, HTMLButtonElement>();
+	private readonly metaBarEl: HTMLElement | null;
 	private readonly tocPanelEl: HTMLElement | null;
 	private readonly tocToggleBtnEl: HTMLButtonElement | null;
+	private readonly commentsPanelEl: HTMLElement | null;
+	private readonly commentsToggleBtnEl: HTMLButtonElement | null;
 	private readonly registeredFonts: FontFace[] = [];
 	private onRelease: (() => void) | null;
 	private scrollTargetEl: HTMLElement | null = null;
@@ -117,6 +130,7 @@ export class WordRenderSession implements FormatRenderSession {
 	private scrollLockUntil = 0;
 	private activeHeadingId: string | null = null;
 	private tocOpen = false;
+	private commentsOpen = false;
 	private searchHighlights: HTMLElement[] = [];
 	private destroyed = false;
 
@@ -126,6 +140,7 @@ export class WordRenderSession implements FormatRenderSession {
 		this.contentEl = init.contentEl;
 		this.fileName = init.fileName?.trim() || "Document";
 		this.outline = init.outline;
+		this.comments = [...(init.comments ?? [])];
 		this.markdown = init.markdown;
 		this.sanitizationReport = init.sanitizationReport;
 		this.blobUrls = init.blobUrls;
@@ -133,9 +148,12 @@ export class WordRenderSession implements FormatRenderSession {
 
 		this.registerEmbeddedFonts(init.embeddedFontFaces);
 		this.bindHeadingElements(init.headings ?? []);
-		const { panel, toggle } = this.buildCollapsibleToc();
-		this.tocPanelEl = panel;
-		this.tocToggleBtnEl = toggle;
+		const { metaBar, tocPanel, tocToggle, commentsPanel, commentsToggle } = this.buildMetaBar();
+		this.metaBarEl = metaBar;
+		this.tocPanelEl = tocPanel;
+		this.tocToggleBtnEl = tocToggle;
+		this.commentsPanelEl = commentsPanel;
+		this.commentsToggleBtnEl = commentsToggle;
 		this.setLayoutMode(init.layoutMode);
 		this.setThemeMode(init.themeMode);
 		this.attachScrollTracking();
@@ -194,30 +212,79 @@ export class WordRenderSession implements FormatRenderSession {
 		}
 	}
 
-	private buildCollapsibleToc(): { panel: HTMLElement | null; toggle: HTMLButtonElement | null } {
-		if (this.outline.length === 0) return { panel: null, toggle: null };
-		const doc = this.rootEl.ownerDocument;
-		const bar = makeEl(doc, "div", "ne-word-inline-toc-bar");
-		const panel = makeEl(doc, "nav", "ne-word-toc-panel ne-word-toc-collapsed", undefined, { "aria-label": "Document outline" });
-		const toggle = makeBtn(doc, "ne-word-toc-toggle", `Contents (${this.outline.length})`, () => {
-			this.tocOpen = !this.tocOpen;
-			toggle.setAttribute("aria-expanded", String(this.tocOpen));
-			panel.classList.toggle("ne-word-toc-collapsed", !this.tocOpen);
-		}, { "aria-expanded": "false" });
-		const list = makeEl(doc, "ul", "ne-word-toc-list");
-		for (const item of this.outline) {
-			const li = makeEl(doc, "li", "ne-word-toc-li");
-			const btn = makeBtn(doc, "ne-word-toc-item", item.title, () => this.navigateTo(item.target ?? { kind: "heading", heading: item.id }), { "data-toc-id": item.id });
-			btn.style.setProperty("--ne-toc-depth", String(Math.max(0, item.level - 1)));
-			this.tocButtons.set(item.id, btn);
-			li.appendChild(btn);
-			list.appendChild(li);
+	private buildMetaBar(): {
+		metaBar: HTMLElement | null;
+		tocPanel: HTMLElement | null;
+		tocToggle: HTMLButtonElement | null;
+		commentsPanel: HTMLElement | null;
+		commentsToggle: HTMLButtonElement | null;
+	} {
+		if (this.outline.length === 0 && this.comments.length === 0) {
+			return { metaBar: null, tocPanel: null, tocToggle: null, commentsPanel: null, commentsToggle: null };
 		}
-		panel.appendChild(list);
-		bar.append(toggle, panel);
-		this.rootEl.insertBefore(bar, this.rootEl.firstChild);
-		if (this.outline[0]) this.setActiveHeading(this.outline[0].id);
-		return { panel, toggle };
+		const doc = this.rootEl.ownerDocument;
+		const metaBar = makeEl(doc, "div", "ne-word-meta-bar");
+		let tocPanel: HTMLElement | null = null;
+		let tocToggle: HTMLButtonElement | null = null;
+		let commentsPanel: HTMLElement | null = null;
+		let commentsToggle: HTMLButtonElement | null = null;
+
+		if (this.outline.length > 0) {
+			const bar = makeEl(doc, "div", "ne-word-inline-toc-bar");
+			const panel = makeEl(doc, "nav", "ne-word-toc-panel ne-word-toc-collapsed", undefined, { "aria-label": "Document outline" });
+			const toggle = makeBtn(doc, "ne-word-toc-toggle", `Contents (${this.outline.length})`, () => {
+				this.tocOpen = !this.tocOpen;
+				toggle.setAttribute("aria-expanded", String(this.tocOpen));
+				bar.classList.toggle("is-open", this.tocOpen);
+				panel.classList.toggle("ne-word-toc-collapsed", !this.tocOpen);
+			}, { "aria-expanded": "false" });
+			const list = makeEl(doc, "ul", "ne-word-toc-list");
+			for (const item of this.outline) {
+				const li = makeEl(doc, "li", "ne-word-toc-li");
+				const btn = makeBtn(doc, "ne-word-toc-item", item.title, () => this.navigateTo(item.target ?? { kind: "heading", heading: item.id }), { "data-toc-id": item.id });
+				btn.style.setProperty("--ne-toc-depth", String(Math.max(0, item.level - 1)));
+				this.tocButtons.set(item.id, btn);
+				li.appendChild(btn);
+				list.appendChild(li);
+			}
+			panel.appendChild(list);
+			bar.append(toggle, panel);
+			metaBar.appendChild(bar);
+			tocPanel = panel;
+			tocToggle = toggle;
+			if (this.outline[0]) this.setActiveHeading(this.outline[0].id);
+		}
+
+		if (this.comments.length > 0) {
+			const bar = makeEl(doc, "div", "ne-word-comments-bar");
+			const panel = makeEl(doc, "aside", "ne-word-comments-panel ne-word-comments-collapsed", undefined, { "aria-label": "Document comments" });
+			const toggle = makeBtn(doc, "ne-word-comments-toggle", `Comments (${this.comments.length})`, () => {
+				this.commentsOpen = !this.commentsOpen;
+				toggle.setAttribute("aria-expanded", String(this.commentsOpen));
+				bar.classList.toggle("is-open", this.commentsOpen);
+				panel.classList.toggle("ne-word-comments-collapsed", !this.commentsOpen);
+			}, { "aria-expanded": "false" });
+			const list = makeEl(doc, "ul", "ne-word-comments-list");
+			for (const comment of this.comments) {
+				const itemEl = makeEl(doc, "li", "ne-word-comment-item", undefined, { "data-comment-id": comment.id });
+				const headerEl = makeEl(doc, "div", "ne-word-comment-header");
+				headerEl.appendChild(makeEl(doc, "span", "ne-word-comment-author", comment.author || "Anonymous"));
+				const formattedDate = formatCommentDate(comment.date);
+				if (formattedDate) {
+					headerEl.appendChild(makeEl(doc, "span", "ne-word-comment-date", formattedDate));
+				}
+				itemEl.append(headerEl, makeEl(doc, "p", "ne-word-comment-text", comment.text));
+				list.appendChild(itemEl);
+			}
+			panel.appendChild(list);
+			bar.append(toggle, panel);
+			metaBar.appendChild(bar);
+			commentsPanel = panel;
+			commentsToggle = toggle;
+		}
+
+		this.rootEl.insertBefore(metaBar, this.rootEl.firstChild);
+		return { metaBar, tocPanel, tocToggle, commentsPanel, commentsToggle };
 	}
 
 	private attachScrollTracking(): void {
@@ -251,6 +318,7 @@ export class WordRenderSession implements FormatRenderSession {
 	getActiveHeadingId(): string | null { return this.activeHeadingId; }
 	isScrollLocked(): boolean { return Date.now() < this.scrollLockUntil; }
 	getOutline(): DocumentOutlineItem[] { return this.outline.map((item) => ({ ...item })); }
+	getComments(): WordCommentItem[] { return this.comments.map((item) => ({ ...item })); }
 
 	getCurrentLocation(): SessionLocationInfo | null {
 		if (this.destroyed) return null;
@@ -449,6 +517,9 @@ export class WordRenderSession implements FormatRenderSession {
 			this.blobUrls.length = 0;
 			this.tocPanelEl?.remove();
 			this.tocToggleBtnEl?.remove();
+			this.commentsPanelEl?.remove();
+			this.commentsToggleBtnEl?.remove();
+			this.metaBarEl?.remove();
 			this.rootEl.remove();
 		} finally {
 			const release = this.onRelease;
