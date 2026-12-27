@@ -1,4 +1,5 @@
 import type { HwpDocument } from "@rhwp/core";
+import type { App } from "obsidian";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { gzipSync, unzipSync, zipSync } from "fflate";
@@ -23,7 +24,9 @@ import {
 	setRhwpWasmBytesForTest,
 	setRhwpWasmGzipForTest,
 } from "../src/formats/hwp";
+import { decodeBase91ToBytes, decodeEmbeddedPayload } from "../src/formats/hwp/rhwp-loader";
 import { TiffFormatAdapter } from "../src/formats/tiff";
+import NeOfficeViewerPlugin from "../src/main";
 
 const utf8Decoder = new TextDecoder("utf-8");
 
@@ -48,6 +51,40 @@ function bytesToBase64(bytes: Uint8Array): string {
 		binary += part;
 	}
 	return btoa(binary);
+}
+
+const BASE91_TEST_ALPHABET =
+	"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&()*+,-./:;<=>?@[]^_`{|}~";
+
+function encodeBase91ForTest(bytes: Uint8Array): string {
+	if (bytes.byteLength === 0) return "";
+	let out = "";
+	let b = 0;
+	let n = 0;
+	for (let i = 0; i < bytes.byteLength; i += 1) {
+		b |= (bytes[i] ?? 0) << n;
+		n += 8;
+		if (n > 13) {
+			let v = b & 8191;
+			if (v > 88) {
+				b >>>= 13;
+				n -= 13;
+			} else {
+				v = b & 16383;
+				b >>>= 14;
+				n -= 14;
+			}
+			out += BASE91_TEST_ALPHABET[v % 91] ?? "";
+			out += BASE91_TEST_ALPHABET[(v / 91) | 0] ?? "";
+		}
+	}
+	if (n > 0) {
+		out += BASE91_TEST_ALPHABET[b % 91] ?? "";
+		if (n > 7 || b > 90) {
+			out += BASE91_TEST_ALPHABET[(b / 91) | 0] ?? "";
+		}
+	}
+	return out;
 }
 
 function createSolidRgba(
@@ -218,6 +255,253 @@ describe("rhwp-loader WASM initialization & gzip decompression", () => {
 		const modFromRaw = await ensureRhwpInitialized();
 		expect(isRhwpInitialized()).toBe(true);
 		expect(typeof modFromRaw.HwpDocument).toBe("function");
+	});
+
+	it("round-trips Base91 payloads across empty, 1-byte, odd-length, all-256-byte, and multi-KB binary data with zero JSON escaping", () => {
+		expect(BASE91_TEST_ALPHABET).toHaveLength(91);
+		expect(new Set(BASE91_TEST_ALPHABET).size).toBe(91);
+		expect(BASE91_TEST_ALPHABET).not.toMatch(/["'\\\s]/);
+		const esbuildSource = readFileSync(resolve("esbuild.config.mjs"), "utf8");
+		expect(esbuildSource).toContain(`"${BASE91_TEST_ALPHABET}"`);
+
+		// Empty payload
+		expect(Array.from(decodeBase91ToBytes(""))).toEqual([]);
+		expect(Array.from(decodeBase91ToBytes("  \n\t\r  "))).toEqual([]);
+
+		// Every single 1-byte value (0..255)
+		for (let byte = 0; byte < 256; byte += 1) {
+			const input = new Uint8Array([byte]);
+			const encoded = encodeBase91ForTest(input);
+			expect(JSON.stringify(encoded).length).toBe(encoded.length + 2);
+			const decoded = decodeBase91ToBytes(encoded);
+			expect(decoded.byteOffset).toBe(0);
+			expect(decoded.byteLength).toBe(decoded.buffer.byteLength);
+			expect(Array.from(decoded)).toEqual([byte]);
+		}
+
+		// All 256 byte values in one buffer + boundary / odd lengths (including 6-byte trailing n=7, b>90 case)
+		const allBytes = Uint8Array.from({ length: 256 }, (_, i) => i);
+		const edgePayloads: Uint8Array[] = [
+			new Uint8Array([0xff, 0xff]),
+			new Uint8Array([0x00, 0x00, 0x00]),
+			new Uint8Array([0x00, 0x00, 0x00, 0x00, 0x00, 0xff]),
+			new Uint8Array([0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde]),
+			allBytes,
+		];
+		for (const length of [5, 13, 15, 31, 101, 257, 16385]) {
+			const buf = new Uint8Array(length);
+			let state = 0x9e3779b9 ^ length;
+			for (let i = 0; i < length; i += 1) {
+				state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+				buf[i] = (state >>> 24) & 0xff;
+			}
+			edgePayloads.push(buf);
+		}
+
+		for (const payload of edgePayloads) {
+			const encoded = encodeBase91ForTest(payload);
+			expect(JSON.stringify(`b91:${encoded}`).length).toBe(encoded.length + 6);
+			const decoded = decodeBase91ToBytes(encoded);
+			expect(decoded.byteOffset).toBe(0);
+			expect(decoded.byteLength).toBe(decoded.buffer.byteLength);
+			expect(decoded).toEqual(payload);
+		}
+
+		// Ignores embedded whitespace cleanly
+		const sampleEncoded = encodeBase91ForTest(allBytes);
+		const withWhitespace = `${sampleEncoded.slice(0, 40)}\n  \t${sampleEncoded.slice(40, 120)}\r\n ${sampleEncoded.slice(120)}`;
+		expect(decodeBase91ToBytes(withWhitespace)).toEqual(allBytes);
+	});
+
+	it("decodes Base64 via single-pass LUT identically to atob across padding, whitespace, and binary payloads", () => {
+		expect(Array.from(decodeBase64ToBytes(""))).toEqual([]);
+		expect(Array.from(decodeBase64ToBytes(" \t\r\n "))).toEqual([]);
+
+		const atobBytes = (b64: string): Uint8Array => {
+			const binary = atob(b64.replace(/\s+/g, ""));
+			const out = new Uint8Array(binary.length);
+			for (let i = 0; i < binary.length; i += 1) out[i] = binary.charCodeAt(i) & 0xff;
+			return out;
+		};
+
+		// Padding variants: == (len % 3 === 1), = (len % 3 === 2), none (len % 3 === 0), and unpadded
+		for (const len of [1, 2, 3, 4, 5, 6, 7, 15, 256, 4097]) {
+			const bytes = Uint8Array.from({ length: len }, (_, i) => (i * 37 + len) & 0xff);
+			const b64 = bytesToBase64(bytes);
+			const decoded = decodeBase64ToBytes(b64);
+			expect(decoded.byteOffset).toBe(0);
+			expect(decoded.byteLength).toBe(decoded.buffer.byteLength);
+			expect(decoded).toEqual(bytes);
+			expect(decoded).toEqual(atobBytes(b64));
+
+			// Unpadded variant
+			const unpadded = b64.replace(/=+$/, "");
+			expect(decodeBase64ToBytes(unpadded)).toEqual(bytes);
+			expect(decodeBase64ToBytes(unpadded)).toEqual(atobBytes(unpadded));
+
+			// Embedded whitespace variant
+			const spaced = `  ${b64.slice(0, 2)}\n${b64.slice(2, Math.max(2, b64.length - 1))}\t${b64.slice(Math.max(2, b64.length - 1))}  `;
+			expect(decodeBase64ToBytes(spaced)).toEqual(bytes);
+		}
+
+		// Invalid inputs fail cleanly
+		for (const bad of ["Y", "YQ=", "YWJj=", "====", "YW=Jj", "YWJ!"]) {
+			expect(() => decodeBase64ToBytes(bad)).toThrow();
+		}
+	});
+
+	it("initializes @rhwp/core from b91:-prefixed gzipped WASM payload and decompresses both exact and sliced Uint8Array inputs", async () => {
+		const sample = new TextEncoder().encode("NeOfficeViewer Base91 gzip stream payload");
+		const sampleGzip = gzipSync(sample, { level: 9 });
+		const b91Payload = `b91:${encodeBase91ForTest(sampleGzip)}`;
+		const decodedExact = decodeEmbeddedPayload(b91Payload);
+		expect(decodedExact.byteOffset).toBe(0);
+		expect(decodedExact.byteLength).toBe(decodedExact.buffer.byteLength);
+		expect(Array.from(await decompressGzipBytes(decodedExact))).toEqual(Array.from(sample));
+
+		// Also verify non-zero-offset subarray slice fallback inside decompressGzipBytes
+		const padded = new Uint8Array(sampleGzip.byteLength + 8);
+		padded.set(sampleGzip, 4);
+		const sliced = padded.subarray(4, 4 + sampleGzip.byteLength);
+		expect(Array.from(await decompressGzipBytes(sliced))).toEqual(Array.from(sample));
+
+		// End-to-end @rhwp/core initialization from real b91:-prefixed gzipped rhwp_bg.wasm
+		resetRhwpLoaderForTests(true);
+		expect(isRhwpInitialized()).toBe(false);
+		const realGzipped = gzipSync(rawWasmBytes, { level: 1 });
+		setRhwpWasmGzipForTest(`b91:${encodeBase91ForTest(realGzipped)}`);
+
+		const mod = await ensureRhwpInitialized();
+		expect(isRhwpInitialized()).toBe(true);
+		expect(typeof mod.HwpDocument).toBe("function");
+
+		// Restore raw WASM override for subsequent test suites
+		resetRhwpLoaderForTests(true);
+		setRhwpWasmBytesForTest(rawWasmBytes);
+	});
+});
+
+describe("NeOfficeViewerPlugin zero-contention startup indexing deferral", () => {
+	it("defers initial syncVaultIndex past onLayoutReady and cancels pending timers on onunload", async () => {
+		vi.useFakeTimers();
+		try {
+			const createPlugin = () => {
+				let layoutReadyCb: (() => void) | null = null;
+				const app = {
+					appId: "startup-defer-test",
+					vault: {
+						getName: () => "StartupDeferVault",
+						getFiles: () => [],
+						on: vi.fn(() => ({})),
+					},
+					workspace: {
+						onLayoutReady: vi.fn((cb: () => void) => {
+							layoutReadyCb = cb;
+						}),
+						on: vi.fn(() => ({})),
+					},
+				} as unknown as App;
+				const plugin = new NeOfficeViewerPlugin(app, {
+					id: "ne-office-viewer",
+					name: "NeOfficeViewer",
+					version: "0.1.0",
+					minAppVersion: "1.5.0",
+					author: "jundev0001",
+					description: "Test",
+				});
+				vi.spyOn(plugin, "registerExtensions").mockImplementation(() => {});
+				return { plugin, triggerLayoutReady: () => layoutReadyCb?.() };
+			};
+
+			// Case 1: unloads before deferred timer fires -> syncVaultIndex never called
+			const earlyUnload = createPlugin();
+			await earlyUnload.plugin.onload();
+			const earlySyncSpy = vi.spyOn(earlyUnload.plugin.indexer, "syncVaultIndex").mockResolvedValue({
+				totalFiles: 0,
+				indexedCount: 0,
+				skippedCachedCount: 0,
+				skippedFailedCount: 0,
+				removedCount: 0,
+			});
+			earlyUnload.triggerLayoutReady();
+			expect(earlySyncSpy).not.toHaveBeenCalled();
+
+			vi.advanceTimersByTime(1000);
+			expect(earlySyncSpy).not.toHaveBeenCalled();
+			earlyUnload.plugin.onunload();
+
+			vi.advanceTimersByTime(5000);
+			expect(earlySyncSpy).not.toHaveBeenCalled();
+
+			// Case 2: stays loaded -> syncVaultIndex fires after 1500ms deferral window
+			const normalBoot = createPlugin();
+			await normalBoot.plugin.onload();
+			const bootSyncSpy = vi.spyOn(normalBoot.plugin.indexer, "syncVaultIndex").mockResolvedValue({
+				totalFiles: 0,
+				indexedCount: 0,
+				skippedCachedCount: 0,
+				skippedFailedCount: 0,
+				removedCount: 0,
+			});
+			normalBoot.triggerLayoutReady();
+			expect(bootSyncSpy).not.toHaveBeenCalled();
+
+			vi.advanceTimersByTime(1499);
+			expect(bootSyncSpy).not.toHaveBeenCalled();
+
+			vi.advanceTimersByTime(1);
+			expect(bootSyncSpy).toHaveBeenCalledTimes(1);
+			normalBoot.plugin.onunload();
+
+			// Case 3: uses requestIdleCallback when available and cancels it on onunload
+			const ricDesc = Object.getOwnPropertyDescriptor(window, "requestIdleCallback");
+			const cicDesc = Object.getOwnPropertyDescriptor(window, "cancelIdleCallback");
+			let pendingIdleCb: IdleRequestCallback | null = null;
+			const cancelIdleSpy = vi.fn(() => {
+				pendingIdleCb = null;
+			});
+			const requestIdleSpy = vi.fn((cb: IdleRequestCallback) => {
+				pendingIdleCb = cb;
+				return 42;
+			});
+			Object.defineProperty(window, "requestIdleCallback", {
+				value: requestIdleSpy,
+				configurable: true,
+				writable: true,
+			});
+			Object.defineProperty(window, "cancelIdleCallback", {
+				value: cancelIdleSpy,
+				configurable: true,
+				writable: true,
+			});
+			try {
+				const idleBoot = createPlugin();
+				await idleBoot.plugin.onload();
+				const idleSyncSpy = vi.spyOn(idleBoot.plugin.indexer, "syncVaultIndex").mockResolvedValue({
+					totalFiles: 0,
+					indexedCount: 0,
+					skippedCachedCount: 0,
+					skippedFailedCount: 0,
+					removedCount: 0,
+				});
+				idleBoot.triggerLayoutReady();
+				vi.advanceTimersByTime(1500);
+				expect(requestIdleSpy).toHaveBeenCalledTimes(1);
+				expect(idleSyncSpy).not.toHaveBeenCalled();
+
+				idleBoot.plugin.onunload();
+				expect(cancelIdleSpy).toHaveBeenCalledWith(42);
+				expect(pendingIdleCb).toBeNull();
+				expect(idleSyncSpy).not.toHaveBeenCalled();
+			} finally {
+				if (ricDesc) Object.defineProperty(window, "requestIdleCallback", ricDesc);
+				else Reflect.deleteProperty(window, "requestIdleCallback");
+				if (cicDesc) Object.defineProperty(window, "cancelIdleCallback", cicDesc);
+				else Reflect.deleteProperty(window, "cancelIdleCallback");
+			}
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
 

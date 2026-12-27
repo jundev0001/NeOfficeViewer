@@ -46,6 +46,7 @@ import { getVaultCacheId, openFileWithDefaultApp } from "./utils/obsidian-bridge
 
 export const VIEW_TYPE_NE_OFFICE = "ne-office-viewer";
 const ZOOM_STEP = 0.15;
+const INITIAL_INDEX_DELAY_MS = 1500;
 
 const formatByteSize = (bytes: number): string =>
 	bytes < 1024 ? `${bytes} B` : bytes < 1048576 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1048576).toFixed(2)} MB`;
@@ -529,8 +530,12 @@ export default class NeOfficeViewerPlugin extends Plugin implements NeOfficeSett
 	readonly skippedExtensions = new Set<OfficeExtension>();
 	cache!: NeOfficeCacheStore;
 	indexer!: VaultOfficeIndexer;
+	private initialIndexTimer: number | null = null;
+	private initialIndexIdleHandle: number | null = null;
+	private unloaded = false;
 
 	override async onload(): Promise<void> {
+		this.unloaded = false;
 		await this.loadSettings();
 		this.cache = new NeOfficeCacheStore({ vaultId: getVaultCacheId(this.app) });
 		this.registerBuiltInAdapters();
@@ -603,18 +608,55 @@ export default class NeOfficeViewerPlugin extends Plugin implements NeOfficeSett
 
 		if (this.settings.enableBackgroundSearchIndex && typeof this.app.workspace?.onLayoutReady === "function") {
 			this.app.workspace.onLayoutReady(() => {
-				if (this.settings.enableBackgroundSearchIndex) void this.indexer.syncVaultIndex();
+				this.scheduleInitialVaultIndex();
 			});
 		}
 	}
 
 	override onunload(): void {
+		this.unloaded = true;
+		this.cancelInitialVaultIndex();
 		clearAllSharedDocumentCaches();
 		this.indexer?.dispose();
 		this.cache?.close();
 		this.registry.clear();
 		this.registeredExtensions.clear();
 		this.skippedExtensions.clear();
+	}
+
+	private scheduleInitialVaultIndex(): void {
+		if (this.unloaded || !this.settings.enableBackgroundSearchIndex) return;
+		this.cancelInitialVaultIndex();
+		this.initialIndexTimer = window.setTimeout(() => {
+			this.initialIndexTimer = null;
+			if (this.unloaded || !this.settings.enableBackgroundSearchIndex) return;
+			if (typeof window.requestIdleCallback === "function") {
+				this.initialIndexIdleHandle = window.requestIdleCallback(
+					() => {
+						this.initialIndexIdleHandle = null;
+						if (!this.unloaded && this.settings.enableBackgroundSearchIndex) {
+							void this.indexer.syncVaultIndex();
+						}
+					},
+					{ timeout: INITIAL_INDEX_DELAY_MS }
+				);
+			} else {
+				void this.indexer.syncVaultIndex();
+			}
+		}, INITIAL_INDEX_DELAY_MS);
+	}
+
+	private cancelInitialVaultIndex(): void {
+		if (this.initialIndexTimer !== null) {
+			window.clearTimeout(this.initialIndexTimer);
+			this.initialIndexTimer = null;
+		}
+		if (this.initialIndexIdleHandle !== null) {
+			if (typeof window.cancelIdleCallback === "function") {
+				window.cancelIdleCallback(this.initialIndexIdleHandle);
+			}
+			this.initialIndexIdleHandle = null;
+		}
 	}
 
 	openVaultSearchModal(): VaultSearchModal {

@@ -31,17 +31,17 @@ export function uint8ToBase64(bytes: Uint8Array): string {
 	return btoa(parts.join(""));
 }
 
-const escXml = (s: string, attr: boolean): string =>
+export const escXml = (s: string, attr: boolean): string =>
 	attr ? s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
 		: s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-const fmtNum = (n: number): string => {
+export const fmtNum = (n: number): string => {
 	if (!Number.isFinite(n)) return "0";
 	const r = Math.round(n * 100) / 100;
 	return r === 0 ? "0" : String(r);
 };
 
-const rgbHex = (r: number, g: number, b: number): string =>
+export const rgbHex = (r: number, g: number, b: number): string =>
 	`#${HEX_BYTE[r & 0xff] ?? "00"}${HEX_BYTE[g & 0xff] ?? "00"}${HEX_BYTE[b & 0xff] ?? "00"}`;
 
 const colorRefHex = (c: number): string => rgbHex(c & 0xff, (c >>> 8) & 0xff, (c >>> 16) & 0xff);
@@ -238,27 +238,199 @@ function decodeEmfPlusPixelBitmap(data: Uint8Array, pxOff: number, w: number, h:
 	return makeRaster(rgbaToPngBytes(rgba, w, h), "png", { width: w, height: h });
 }
 
-/** Extracts an embedded EmfPlusObject(Image) from `EMR_COMMENT("EMF+")`, supporting multi-part continuations. */
-export function tryDecodeEmfPlusImage(bytes: Uint8Array): DetectedRasterImage | null {
+const MAX_EMFPLUS_OBJECT_BYTES = 32 * 1024 * 1024;
+const EMFPLUS_VECTOR_DRAW_RECORDS = new Set([
+	0x400a, 0x400b, 0x400c, 0x400d, 0x400e, 0x400f, 0x4010, 0x4011,
+	0x4012, 0x4013, 0x4014, 0x4015, 0x4016, 0x4017, 0x4018, 0x4019,
+	0x401c, 0x4036,
+]);
+
+/** Extracts and concatenates all `EMR_COMMENT("EMF+")` payload chunks from an EMF buffer. */
+export function extractEmfPlusStream(bytes: Uint8Array): Uint8Array | null {
 	const chunks: Uint8Array[] = [];
 	if (!walkEmf(bytes, (type, size, off, v) => {
 		if (type === 70 && size >= 16) {
 			const ds = v.getUint32(off + 8, true);
-			if (ds > 4 && 12 + ds <= size && v.getUint32(off + 12, true) === 0x2b464d45) chunks.push(bytes.subarray(off + 16, off + 12 + ds));
+			if (ds > 4 && 12 + ds <= size && v.getUint32(off + 12, true) === 0x2b464d45) {
+				chunks.push(bytes.subarray(off + 16, off + 12 + ds));
+			}
 		}
 	}) || !chunks.length) return null;
+	return concatChunks(chunks);
+}
 
-	const stream = concatChunks(chunks);
-	const sv = new DataView(stream.buffer, stream.byteOffset, stream.byteLength);
+/** Assembles single-part and multi-chunk continued (`0x8000`) `EmfPlusObject` (`0x4008`) records. */
+export function createEmfPlusObjectAssembler(
+	onObject: (id: number, type: number, data: Uint8Array) => void
+): { feed: (flags: number, slice: Uint8Array) => void; finalizeAll: () => void } {
 	const pending = new Map<number, { id: number; type: number; totalSize: number; received: number; parts: Uint8Array[] }>();
-	const images: Array<{ id: number; data: Uint8Array }> = [];
-	const drawnIds = new Set<number>();
 	const finalize = (k: number): void => {
 		const p = pending.get(k);
 		if (!p) return;
 		pending.delete(k);
-		if (p.type === 5) images.push({ id: p.id, data: concatChunks(p.parts, p.totalSize) });
+		onObject(p.id, p.type, concatChunks(p.parts, p.totalSize));
 	};
+	return {
+		feed(flags: number, slice: Uint8Array): void {
+			const cont = (flags & 0x8000) !== 0;
+			const objType = (flags >>> 8) & 0x7f;
+			const objId = flags & 0xff;
+			const key = (objType << 8) | objId;
+			const cur = pending.get(key);
+			const sv = slice.byteLength >= 4 ? new DataView(slice.buffer, slice.byteOffset, slice.byteLength) : null;
+			if (!cur) {
+				if (!cont) {
+					onObject(objId, objType, slice);
+				} else if (sv) {
+					const totalSize = sv.getUint32(0, true);
+					if (totalSize > MAX_EMFPLUS_OBJECT_BYTES) return;
+					const first = slice.subarray(4);
+					pending.set(key, { id: objId, type: objType, totalSize, received: first.byteLength, parts: [first] });
+					if (totalSize > 0 && first.byteLength >= totalSize) finalize(key);
+				}
+			} else {
+				const skipHdr = cont && sv !== null && sv.getUint32(0, true) === cur.totalSize;
+				const part = skipHdr ? slice.subarray(4) : slice;
+				if (cur.received + part.byteLength <= MAX_EMFPLUS_OBJECT_BYTES) {
+					cur.parts.push(part);
+					cur.received += part.byteLength;
+				}
+				if (!cont || (cur.totalSize > 0 && cur.received >= cur.totalSize)) finalize(key);
+			}
+		},
+		finalizeAll(): void {
+			for (const k of Array.from(pending.keys())) finalize(k);
+		},
+	};
+}
+
+/** Decodes an assembled `EmfPlusImage` (object type 5) bitmap payload into a raster image. */
+export function decodeEmfPlusImageObject(data: Uint8Array): DetectedRasterImage | null {
+	if (data.byteLength < 28) return null;
+	const ov = new DataView(data.buffer, data.byteOffset, data.byteLength);
+	if (ov.getUint32(4, true) !== 1) return null;
+	const [w, h, stride, pFmt, bType] = [
+		ov.getInt32(8, true), ov.getInt32(12, true), ov.getInt32(16, true),
+		ov.getUint32(20, true), ov.getUint32(24, true),
+	];
+	if (bType === 0) return decodeEmfPlusPixelBitmap(data, 28, w, h, stride, pFmt);
+	if (bType === 1) {
+		const det = detectMisnamedRaster(data.subarray(28));
+		if (!det) return null;
+		return {
+			...det,
+			width: det.width !== 400 ? det.width : w > 0 ? w : det.width,
+			height: det.height !== 300 ? det.height : h > 0 ? h : det.height,
+		};
+	}
+	return null;
+}
+
+/** Converts an EMF+ `UnitType` enum value to device pixels at the given DPI. */
+export function emfPlusUnitToPx(unit: number, dpi: number): number {
+	switch (unit) {
+		case 3: return dpi / 72; // UnitPoint
+		case 4: return dpi; // UnitInch
+		case 5: return dpi / 300; // UnitDocument
+		case 6: return dpi / 25.4; // UnitMillimeter
+		default: return 1; // UnitWorld / UnitDisplay / UnitPixel
+	}
+}
+
+/** Resolves the EMF device coordinate origin & extent from `ENHMETAHEADER` bounds/frame and optional EMF+ DPI. */
+export function resolveEmfDeviceRect(
+	bytes: Uint8Array,
+	fallbackW: number,
+	fallbackH: number,
+	overrideDpiX?: number,
+	overrideDpiY?: number
+): { devOx: number; devOy: number; devW: number; devH: number; bounds?: { l: number; t: number; w: number; h: number } } {
+	const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	const hdrSize = v.getUint32(4, true);
+	const [bL, bT, bR, bB] = [v.getInt32(8, true), v.getInt32(12, true), v.getInt32(16, true), v.getInt32(20, true)];
+	const [fL, fT, fR, fB] = [v.getInt32(24, true), v.getInt32(28, true), v.getInt32(32, true), v.getInt32(36, true)];
+	const [devCx, devCy, mmCx, mmCy] = [v.getInt32(72, true), v.getInt32(76, true), v.getInt32(80, true), v.getInt32(84, true)];
+	const [umCx, umCy] = hdrSize >= 108 ? [v.getInt32(100, true), v.getInt32(104, true)] : [0, 0];
+	const pxPerMmX = overrideDpiX && overrideDpiX > 0 ? overrideDpiX / 25.4
+		: umCx > 0 && devCx > 0 ? (devCx * 1000) / umCx : mmCx > 0 && devCx > 0 ? devCx / mmCx : 96 / 25.4;
+	const pxPerMmY = overrideDpiY && overrideDpiY > 0 ? overrideDpiY / 25.4
+		: umCy > 0 && devCy > 0 ? (devCy * 1000) / umCy : mmCy > 0 && devCy > 0 ? devCy / mmCy : 96 / 25.4;
+
+	const fDevL = (fL / 100) * pxPerMmX, fDevT = (fT / 100) * pxPerMmY;
+	const fDevW = (fR / 100) * pxPerMmX - fDevL, fDevH = (fB / 100) * pxPerMmY - fDevT;
+	const bW = bR - bL, bH = bB - bT;
+	const hasDeviceScale = Boolean(overrideDpiX && overrideDpiX > 0) || (devCx > 0 && mmCx > 0);
+	const validFrame = fDevW > 0 && fDevH > 0 && hasDeviceScale;
+	const useFrame = validFrame && (!(bW > 0 && bH > 0) || (
+		bL >= fDevL - (fDevW * 0.05 + 4) && bR <= fDevL + fDevW + (fDevW * 0.05 + 4) &&
+		bT >= fDevT - (fDevH * 0.05 + 4) && bB <= fDevT + fDevH + (fDevH * 0.05 + 4)
+	));
+	const [devOx, devOy, devW, devH] = useFrame
+		? [fDevL, fDevT, fDevW, fDevH]
+		: bW > 0 && bH > 0 ? [bL, bT, bW, bH] : [0, 0, fallbackW, fallbackH];
+	return { devOx, devOy, devW, devH, bounds: bW > 0 && bH > 0 ? { l: bL, t: bT, w: bW, h: bH } : undefined };
+}
+
+function readRelInt(data: Uint8Array, pos: number): [number, number] | null {
+	if (pos >= data.byteLength) return null;
+	const b0 = data[pos] ?? 0;
+	if ((b0 & 0x80) === 0) return [(b0 & 0x40) !== 0 ? (b0 | ~0x7f) : (b0 & 0x7f), pos + 1];
+	if (pos + 1 >= data.byteLength) return null;
+	const v15 = ((b0 & 0x7f) << 8) | (data[pos + 1] ?? 0);
+	return [(v15 & 0x4000) !== 0 ? (v15 | ~0x7fff) : v15, pos + 2];
+}
+
+function readThreeDrawPoints(slice: Uint8Array, dv: DataView, off: number, flags: number): Array<[number, number]> | null {
+	const pts: Array<[number, number]> = [];
+	if ((flags & 0x0800) !== 0) {
+		let curX = 0, curY = 0, p = off;
+		for (let i = 0; i < 3; i++) {
+			const rx = readRelInt(slice, p); if (!rx) return null;
+			const ry = readRelInt(slice, rx[1]); if (!ry) return null;
+			curX += rx[0]; curY += ry[0]; p = ry[1];
+			pts.push([curX, curY]);
+		}
+	} else if ((flags & 0x4000) !== 0) {
+		if (off + 12 > slice.byteLength) return null;
+		for (let i = 0; i < 3; i++) pts.push([dv.getInt16(off + i * 4, true), dv.getInt16(off + i * 4 + 2, true)]);
+	} else {
+		if (off + 24 > slice.byteLength) return null;
+		for (let i = 0; i < 3; i++) {
+			const x = dv.getFloat32(off + i * 8, true), y = dv.getFloat32(off + i * 8 + 4, true);
+			if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+			pts.push([x, y]);
+		}
+	}
+	return pts;
+}
+
+function coversRect(x0: number, y0: number, w: number, h: number, rx: number, ry: number, rw: number, rh: number): boolean {
+	if (rw <= 0 || rh <= 0) return true;
+	const tolX = rw * 0.08 + 4, tolY = rh * 0.08 + 4;
+	return x0 <= rx + tolX && y0 <= ry + tolY && x0 + w >= rx + rw - tolX && y0 + h >= ry + rh - tolY;
+}
+
+/** Extracts a single uncropped full-frame EmfPlusObject(Image) from `EMR_COMMENT("EMF+")`, returning `null` for composite EMF+. */
+export function tryDecodeEmfPlusImage(bytes: Uint8Array): DetectedRasterImage | null {
+	const stream = extractEmfPlusStream(bytes);
+	if (!stream) return null;
+	const sv = new DataView(stream.buffer, stream.byteOffset, stream.byteLength);
+	const imageSlots = new Map<number, Uint8Array>();
+	const allImages: Array<{ id: number; data: Uint8Array }> = [];
+	const assembler = createEmfPlusObjectAssembler((id, type, data) => {
+		if (type === 5) {
+			imageSlots.set(id, data);
+			allImages.push({ id, data });
+		}
+	});
+
+	let dpiX = 96, dpiY = 96, hasHeaderDpi = false;
+	let pageUnit = 2, pageScale = 1;
+	let world: Affine = { ...ID_MAT };
+	const draws: Array<{
+		recType: number; flags: number; objId: number; slice: Uint8Array;
+		world: Affine; pageUnit: number; pageScale: number;
+	}> = [];
 
 	for (let pos = 0; pos + 12 <= stream.byteLength; ) {
 		const recType = sv.getUint16(pos, true), flags = sv.getUint16(pos + 2, true);
@@ -267,49 +439,112 @@ export function tryDecodeEmfPlusImage(bytes: Uint8Array): DetectedRasterImage | 
 		const dStart = pos + 12;
 		const slice = stream.subarray(dStart, dStart + Math.min(recDataSize, recSize - 12));
 
-		if (recType === 0x401a || recType === 0x401b) {
-			drawnIds.add(flags & 0xff);
+		if (EMFPLUS_VECTOR_DRAW_RECORDS.has(recType) || recType === 0x4032 || recType === 0x4033 || recType === 0x4034 || recType === 0x4027) {
+			return null;
+		}
+		if (recType === 0x4001 && slice.byteLength >= 16) {
+			const dx = sv.getUint32(dStart + 8, true), dy = sv.getUint32(dStart + 12, true);
+			if (dx > 0 && dx < 10000 && dy > 0 && dy < 10000) { dpiX = dx; dpiY = dy; hasHeaderDpi = true; }
+		} else if (recType === 0x4030 && slice.byteLength >= 4) {
+			const sc = sv.getFloat32(dStart, true);
+			pageUnit = flags & 0xff;
+			pageScale = Number.isFinite(sc) && sc > 1e-6 && sc < 1e6 ? sc : 1;
+		} else if (recType === 0x402a && slice.byteLength >= 24) {
+			world = {
+				m11: sv.getFloat32(dStart, true), m12: sv.getFloat32(dStart + 4, true),
+				m21: sv.getFloat32(dStart + 8, true), m22: sv.getFloat32(dStart + 12, true),
+				dx: sv.getFloat32(dStart + 16, true), dy: sv.getFloat32(dStart + 20, true),
+			};
+		} else if (recType === 0x402b) {
+			world = { ...ID_MAT };
+		} else if (recType === 0x402c && slice.byteLength >= 24) {
+			const m: Affine = {
+				m11: sv.getFloat32(dStart, true), m12: sv.getFloat32(dStart + 4, true),
+				m21: sv.getFloat32(dStart + 8, true), m22: sv.getFloat32(dStart + 12, true),
+				dx: sv.getFloat32(dStart + 16, true), dy: sv.getFloat32(dStart + 20, true),
+			};
+			world = (flags & 0x2000) !== 0 ? mulMat(world, m) : mulMat(m, world);
+		} else if (recType === 0x402d && slice.byteLength >= 8) {
+			const m: Affine = { m11: 1, m12: 0, m21: 0, m22: 1, dx: sv.getFloat32(dStart, true), dy: sv.getFloat32(dStart + 4, true) };
+			world = (flags & 0x2000) !== 0 ? mulMat(world, m) : mulMat(m, world);
+		} else if (recType === 0x402e && slice.byteLength >= 8) {
+			const m: Affine = { m11: sv.getFloat32(dStart, true), m12: 0, m21: 0, m22: sv.getFloat32(dStart + 4, true), dx: 0, dy: 0 };
+			world = (flags & 0x2000) !== 0 ? mulMat(world, m) : mulMat(m, world);
+		} else if (recType === 0x402f && slice.byteLength >= 4) {
+			const ang = sv.getFloat32(dStart, true);
+			if (Number.isFinite(ang) && Math.abs(ang % 360) > 1e-3) return null;
+		} else if (recType === 0x401a || recType === 0x401b) {
+			if (draws.length >= 1) return null;
+			draws.push({ recType, flags, objId: flags & 0xff, slice, world: { ...world }, pageUnit, pageScale });
 		} else if (recType === 0x4008) {
-			const cont = (flags & 0x8000) !== 0, objType = (flags >>> 8) & 0x7f, objId = flags & 0xff;
-			const key = (objType << 8) | objId;
-			const cur = pending.get(key);
-			if (!cur) {
-				if (!cont) { if (objType === 5) images.push({ id: objId, data: slice }); }
-				else if (slice.byteLength >= 4) {
-					const totalSize = sv.getUint32(dStart, true);
-					const first = slice.subarray(4);
-					pending.set(key, { id: objId, type: objType, totalSize, received: first.byteLength, parts: [first] });
-					if (totalSize > 0 && first.byteLength >= totalSize) finalize(key);
-				}
-			} else {
-				const skipHdr = cont && slice.byteLength >= 4 && sv.getUint32(dStart, true) === cur.totalSize;
-				const part = skipHdr ? slice.subarray(4) : slice;
-				cur.parts.push(part); cur.received += part.byteLength;
-				if (!cont || (cur.totalSize > 0 && cur.received >= cur.totalSize)) finalize(key);
-			}
+			assembler.feed(flags, slice);
 		}
 		pos += recSize;
 	}
-	for (const k of Array.from(pending.keys())) finalize(k);
+	assembler.finalizeAll();
 
-	let bestDrawn: DetectedRasterImage | null = null, bestAny: DetectedRasterImage | null = null;
-	for (const img of images) {
-		if (img.data.byteLength < 28) continue;
-		const ov = new DataView(img.data.buffer, img.data.byteOffset, img.data.byteLength);
-		if (ov.getUint32(4, true) !== 1) continue;
-		const [w, h, stride, pFmt, bType] = [ov.getInt32(8, true), ov.getInt32(12, true), ov.getInt32(16, true), ov.getUint32(20, true), ov.getUint32(24, true)];
-		let dec: DetectedRasterImage | null = null;
-		if (bType === 0) dec = decodeEmfPlusPixelBitmap(img.data, 28, w, h, stride, pFmt);
-		else if (bType === 1) {
-			const det = detectMisnamedRaster(img.data.subarray(28));
-			if (det) dec = { ...det, width: det.width !== 400 ? det.width : w > 0 ? w : det.width, height: det.height !== 300 ? det.height : h > 0 ? h : det.height };
-		}
-		if (!dec) continue;
-		const area = dec.width * dec.height;
-		if (!bestAny || area > bestAny.width * bestAny.height) bestAny = dec;
-		if (drawnIds.has(img.id) && (!bestDrawn || area > bestDrawn.width * bestDrawn.height)) bestDrawn = dec;
+	if (draws.length === 0) {
+		if (allImages.length !== 1 || !allImages[0]) return null;
+		return decodeEmfPlusImageObject(allImages[0].data);
 	}
-	return bestDrawn ?? bestAny;
+
+	const draw = draws[0]!;
+	const rawImg = imageSlots.get(draw.objId);
+	if (!rawImg) return null;
+	const dec = decodeEmfPlusImageObject(rawImg);
+	if (!dec) return null;
+	if (Math.abs(draw.world.m12) > 1e-4 || Math.abs(draw.world.m21) > 1e-4 || draw.world.m11 <= 0 || draw.world.m22 <= 0) {
+		return null;
+	}
+
+	if (draw.slice.byteLength >= 24) {
+		const dv = new DataView(draw.slice.buffer, draw.slice.byteOffset, draw.slice.byteLength);
+		const srcUnit = dv.getUint32(4, true);
+		const [srcX, srcY, srcW, srcH] = [dv.getFloat32(8, true), dv.getFloat32(12, true), dv.getFloat32(16, true), dv.getFloat32(20, true)];
+		if (srcUnit === 2 && Number.isFinite(srcW) && Number.isFinite(srcH) && (srcW !== 0 || srcH !== 0)) {
+			const tolX = Math.min(0.51, dec.width * 0.05), tolY = Math.min(0.51, dec.height * 0.05);
+			const tolW = Math.min(1, dec.width * 0.02), tolH = Math.min(1, dec.height * 0.02);
+			if (srcW < 0 || srcH < 0 || srcX < -0.51 || srcX > tolX || srcY < -0.51 || srcY > tolY || Math.abs(srcW - dec.width) > tolW || Math.abs(srcH - dec.height) > tolH) {
+				return null;
+			}
+		}
+
+		let destRect: [number, number, number, number] | null = null;
+		if (draw.recType === 0x401a) {
+			const comp = (draw.flags & 0x4000) !== 0;
+			if (draw.slice.byteLength >= (comp ? 32 : 40)) {
+				const dx = comp ? dv.getInt16(24, true) : dv.getFloat32(24, true);
+				const dy = comp ? dv.getInt16(26, true) : dv.getFloat32(28, true);
+				const dw = comp ? dv.getInt16(28, true) : dv.getFloat32(32, true);
+				const dh = comp ? dv.getInt16(30, true) : dv.getFloat32(36, true);
+				if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dw) || !Number.isFinite(dh) || dw <= 0 || dh <= 0) return null;
+				destRect = [dx, dy, dw, dh];
+			}
+		} else if (draw.recType === 0x401b) {
+			if (draw.slice.byteLength < 28 || dv.getUint32(24, true) !== 3) return null;
+			const pts = readThreeDrawPoints(draw.slice, dv, 28, draw.flags);
+			if (!pts || pts.length !== 3) return null;
+			const [p0, p1, p2] = pts as [[number, number], [number, number], [number, number]];
+			if (Math.abs(p1[1] - p0[1]) > 0.5 || Math.abs(p2[0] - p0[0]) > 0.5 || p1[0] <= p0[0] || p2[1] <= p0[1]) return null;
+			destRect = [p0[0], p0[1], p1[0] - p0[0], p2[1] - p0[1]];
+		}
+
+		if (destRect) {
+			const psX = emfPlusUnitToPx(draw.pageUnit, dpiX) * draw.pageScale;
+			const psY = emfPlusUnitToPx(draw.pageUnit, dpiY) * draw.pageScale;
+			const xf = mulMat(draw.world, { m11: psX, m12: 0, m21: 0, m22: psY, dx: 0, dy: 0 });
+			const [x0, y0] = applyMat(xf, destRect[0], destRect[1]);
+			const [x1, y1] = applyMat(xf, destRect[0] + destRect[2], destRect[1] + destRect[3]);
+			const dwDev = Math.abs(x1 - x0), dhDev = Math.abs(y1 - y0);
+			const dxDev = Math.min(x0, x1), dyDev = Math.min(y0, y1);
+			const dev = resolveEmfDeviceRect(bytes, dec.width, dec.height, hasHeaderDpi ? dpiX : undefined, hasHeaderDpi ? dpiY : undefined);
+			const matchesFrame = coversRect(dxDev, dyDev, dwDev, dhDev, dev.devOx, dev.devOy, dev.devW, dev.devH);
+			const matchesBounds = dev.bounds ? coversRect(dxDev, dyDev, dwDev, dhDev, dev.bounds.l, dev.bounds.t, dev.bounds.w, dev.bounds.h) : false;
+			if (!matchesFrame && !matchesBounds) return null;
+		}
+	}
+
+	return dec;
 }
 
 // --- Shared DIB-to-RGBA decoder ---
@@ -450,7 +685,8 @@ function decodeDibToRgba(bmi: Uint8Array, bits: Uint8Array, opts?: DibDecodeOpts
 
 // --- Extended GDI EMF-to-SVG Renderer ---
 
-interface Affine { m11: number; m12: number; m21: number; m22: number; dx: number; dy: number; }
+export interface EmfAffine { m11: number; m12: number; m21: number; m22: number; dx: number; dy: number; }
+type Affine = EmfAffine;
 interface GdiPen { kind: "pen"; isNull: boolean; color: string; width: number; style: number; isGeometric: boolean; lineCap: "round" | "square" | "butt"; lineJoin: "round" | "bevel" | "miter"; dashEntries?: number[]; }
 interface GdiBrush { kind: "brush"; isNull: boolean; color: string; }
 interface GdiFont { kind: "font"; faceName: string; height: number; escapement: number; weight: number; italic: boolean; underline: boolean; strikeOut: boolean; charSet: number; }
@@ -462,13 +698,13 @@ interface GdiDc {
 	bkMode: number; polyFillMode: number; textAlign: number; curX: number; curY: number; clipIds: string[];
 }
 
-const ID_MAT: Affine = { m11: 1, m12: 0, m21: 0, m22: 1, dx: 0, dy: 0 };
-const mulMat = (a: Affine, b: Affine): Affine => ({
+export const ID_MAT: EmfAffine = { m11: 1, m12: 0, m21: 0, m22: 1, dx: 0, dy: 0 };
+export const mulMat = (a: EmfAffine, b: EmfAffine): EmfAffine => ({
 	m11: a.m11 * b.m11 + a.m12 * b.m21, m12: a.m11 * b.m12 + a.m12 * b.m22,
 	m21: a.m21 * b.m11 + a.m22 * b.m21, m22: a.m21 * b.m12 + a.m22 * b.m22,
 	dx: a.dx * b.m11 + a.dy * b.m21 + b.dx, dy: a.dx * b.m12 + a.dy * b.m22 + b.dy,
 });
-const applyMat = (m: Affine, x: number, y: number): [number, number] => [x * m.m11 + y * m.m21 + m.dx, x * m.m12 + y * m.m22 + m.dy];
+export const applyMat = (m: EmfAffine, x: number, y: number): [number, number] => [x * m.m11 + y * m.m21 + m.dx, x * m.m12 + y * m.m22 + m.dy];
 
 const mkBrush = (color: string, isNull = false): GdiBrush => ({ kind: "brush", isNull, color });
 const mkPen = (color: string, isNull = false, width = 1): GdiPen => ({ kind: "pen", isNull, color, width, style: isNull ? 5 : 0, isGeometric: false, lineCap: "round", lineJoin: "round" });
@@ -494,7 +730,7 @@ function decodeUtf16LeZ(bytes: Uint8Array, off: number, maxChars: number): strin
 	return out;
 }
 
-function stripCtrlChars(s: string): string {
+export function stripCtrlChars(s: string): string {
 	let out = "";
 	for (let i = 0; i < s.length; i++) {
 		const c = s.charCodeAt(i);
@@ -730,7 +966,7 @@ export function resolveEmfSvgFont(
 	return { fontFamily, weight: finalWeight, italic: finalItalic };
 }
 
-function resolveLegacySymbolText(clean: string, faceName: string): { fontFamily: string; innerMarkup: string } {
+export function resolveLegacySymbolText(clean: string, faceName: string): { fontFamily: string; innerMarkup: string } {
 	const normFace = faceName.trim().toLowerCase().replace(/\s+/g, " ");
 	const unicodeStack = normFace === "symbol" || normFace === "mt extra" || normFace === "mtextra"
 		? UNICODE_MATH_SYMBOL_STACK

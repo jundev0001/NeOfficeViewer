@@ -23,10 +23,13 @@ import {
 	transcodeOfficeImage,
 } from "../../utils/ooxml-helpers";
 import { parseDelimitedSheet } from "./csv-parser";
+import { parseOoxmlStylesXml, scanWorksheetStyleIndices } from "./excel-styles";
 import {
 	buildCumulativeOffsets,
 	DEFAULT_COL_WIDTH_PX,
 	DEFAULT_ROW_HEIGHT_PX,
+	formatCellAddress,
+	type CellHyperlink,
 	type CellRange,
 	type CellStyleMeta,
 	type ParsedSheetModel,
@@ -51,8 +54,15 @@ interface OoxmlSheetExtras {
 	freezeBySheetName: Map<string, { frozenRows: number; frozenCols: number }>;
 	chartsBySheetName: Map<string, SheetChartAsset[]>;
 	imagesBySheetName: Map<string, SheetImageAsset[]>;
+	cellStyles: CellStyleMeta[];
+	styleIndicesBySheetName: Map<string, Map<string, number>>;
 	theme: OfficeThemeColors;
 	sanitizationReport: SanitizationReport;
+}
+interface RawHyperlinkShape {
+	Target?: string;
+	Tooltip?: string;
+	tooltip?: string;
 }
 interface RawCellStyleShape {
 	fgColor?: { rgb?: string };
@@ -92,11 +102,12 @@ function inspectOoxmlSpreadsheetExtras(zipBytes: Uint8Array, extension: OfficeEx
 	const freezeBySheetName = new Map<string, { frozenRows: number; frozenCols: number }>();
 	const chartsBySheetName = new Map<string, SheetChartAsset[]>();
 	const imagesBySheetName = new Map<string, SheetImageAsset[]>();
+	const styleIndicesBySheetName = new Map<string, Map<string, number>>();
 	if (isMacroEnabledExtension(extension)) report.macrosStripped = true;
 
 	let unzipped: Record<string, Uint8Array>;
 	try { unzipped = unzipSync(zipBytes); }
-	catch { return { freezeBySheetName, chartsBySheetName, imagesBySheetName, theme: DEFAULT_OFFICE_THEME_COLORS, sanitizationReport: report }; }
+	catch { return { freezeBySheetName, chartsBySheetName, imagesBySheetName, cellStyles: [], styleIndicesBySheetName, theme: DEFAULT_OFFICE_THEME_COLORS, sanitizationReport: report }; }
 
 	const { files, lowerToPath } = indexZipEntries(unzipped);
 	for (const [path, bytes] of files) {
@@ -115,6 +126,14 @@ function inspectOoxmlSpreadsheetExtras(zipBytes: Uint8Array, extension: OfficeEx
 	const theme = themeXml ? parseThemeColors(themeXml) : DEFAULT_OFFICE_THEME_COLORS;
 	const wbRelsPath = "xl/_rels/workbook.xml.rels";
 	const wbRels = parseRelsMap(getText(wbRelsPath), wbRelsPath, true);
+	let stylesPath = "xl/styles.xml";
+	for (const rel of wbRels.values()) {
+		if (rel.type.toLowerCase().endsWith("/styles")) {
+			stylesPath = rel.resolvedPath;
+			break;
+		}
+	}
+	const cellStyles = parseOoxmlStylesXml(getText(stylesPath), theme);
 	const sheetEntries: Array<{ name: string; path: string }> = [];
 	const wbDoc = parseXmlDoc(getText("xl/workbook.xml") ?? "");
 	if (wbDoc) {
@@ -149,7 +168,11 @@ function inspectOoxmlSpreadsheetExtras(zipBytes: Uint8Array, extension: OfficeEx
 		const actualSheet = lowerToPath.get(entry.path.toLowerCase());
 		if (!actualSheet) continue;
 		const sheetBytes = files.get(actualSheet);
-		if (sheetBytes) freezeBySheetName.set(entry.name, parseFreezePaneFromXmlHeader(sheetBytes));
+		if (sheetBytes) {
+			freezeBySheetName.set(entry.name, parseFreezePaneFromXmlHeader(sheetBytes));
+			const styleIndices = scanWorksheetStyleIndices(sheetBytes, cellStyles);
+			if (styleIndices.size > 0) styleIndicesBySheetName.set(entry.name, styleIndices);
+		}
 		const sheetRelsPath = getCompanionRelsPath(actualSheet);
 		const sheetCharts: SheetChartAsset[] = [];
 		const sheetImages: SheetImageAsset[] = [];
@@ -178,7 +201,40 @@ function inspectOoxmlSpreadsheetExtras(zipBytes: Uint8Array, extension: OfficeEx
 		if (charts.length > 0) chartsBySheetName.set(firstSheet, charts);
 		if (images.length > 0) imagesBySheetName.set(firstSheet, images);
 	}
-	return { freezeBySheetName, chartsBySheetName, imagesBySheetName, theme, sanitizationReport: report };
+	return { freezeBySheetName, chartsBySheetName, imagesBySheetName, cellStyles, styleIndicesBySheetName, theme, sanitizationReport: report };
+}
+
+function hasAsciiControlChar(value: string): boolean {
+	for (let i = 0; i < value.length; i += 1) {
+		const code = value.charCodeAt(i);
+		if (code <= 0x1f || code === 0x7f) return true;
+	}
+	return false;
+}
+
+const SAFE_EXTERNAL_SCHEME_RE = /^(?:https?:\/\/|mailto:)/i;
+
+function parseSafeHyperlink(raw: RawHyperlinkShape | undefined): CellHyperlink | undefined {
+	if (!raw || typeof raw.Target !== "string") return undefined;
+	const target = raw.Target.trim();
+	if (!target || hasAsciiControlChar(target)) return undefined;
+	const rawTooltip = typeof raw.Tooltip === "string" ? raw.Tooltip : typeof raw.tooltip === "string" ? raw.tooltip : "";
+	const tooltip = rawTooltip.trim() || undefined;
+
+	if (target.startsWith("#")) {
+		const body = target.slice(1).trim();
+		if (!body) return undefined;
+		return tooltip ? { target, tooltip, internal: true } : { target, internal: true };
+	}
+
+	if (!SAFE_EXTERNAL_SCHEME_RE.test(target)) return undefined;
+	try {
+		const proto = new URL(target).protocol.toLowerCase();
+		if (proto !== "http:" && proto !== "https:" && proto !== "mailto:") return undefined;
+	} catch {
+		return undefined;
+	}
+	return tooltip ? { target, tooltip, internal: false } : { target, internal: false };
 }
 
 function normalizeArgbToCssHex(rgb: string | undefined): string | undefined {
@@ -187,30 +243,83 @@ function normalizeArgbToCssHex(rgb: string | undefined): string | undefined {
 	return /^[0-9a-fA-F]{6}$/.test(c) ? `#${c.toLowerCase()}` : /^[0-9a-fA-F]{8}$/.test(c) ? `#${c.slice(2).toLowerCase()}` : undefined;
 }
 
-function extractCellStyle(cell: XLSX.CellObject): CellStyleMeta | undefined {
+function extractXlsxFallbackStyle(cell: XLSX.CellObject): CellStyleMeta | undefined {
 	const raw = cell.s as RawCellStyleShape | undefined;
-	let style: CellStyleMeta | undefined;
-	if (raw && typeof raw === "object") {
-		const fill = raw.fill ?? raw;
-		const pattern = fill.patternType?.toLowerCase();
-		const bgColor = pattern && pattern !== "none" ? normalizeArgbToCssHex(fill.fgColor?.rgb ?? fill.bgColor?.rgb) : undefined;
-		const textColor = normalizeArgbToCssHex(raw.font?.color?.rgb);
-		const bold = Boolean(raw.font?.bold);
-		const italic = Boolean(raw.font?.italic);
-		const h = raw.alignment?.horizontal?.toLowerCase();
-		const align = h === "center" || h === "right" || h === "left" ? h : undefined;
-		if (bgColor || textColor || bold || italic || align) style = { bgColor, textColor, bold, italic, align };
-	}
-	if (!style?.align && (cell.t === "n" || cell.t === "b")) style = { ...(style ?? {}), align: cell.t === "n" ? "right" : "center" };
-	return style;
+	if (!raw || typeof raw !== "object") return undefined;
+	const fill = raw.fill ?? raw;
+	const pattern = fill.patternType?.toLowerCase();
+	const bgColor = pattern && pattern !== "none" ? normalizeArgbToCssHex(fill.fgColor?.rgb ?? fill.bgColor?.rgb) : undefined;
+	const textColor = normalizeArgbToCssHex(raw.font?.color?.rgb);
+	const bold = Boolean(raw.font?.bold);
+	const italic = Boolean(raw.font?.italic);
+	const h = raw.alignment?.horizontal?.toLowerCase();
+	const align = h === "center" || h === "right" || h === "left" ? h : undefined;
+	if (!bgColor && !textColor && !bold && !italic && !align) return undefined;
+	return { bgColor, textColor, bold, italic, align };
 }
 
-function convertXlsxCell(cell: XLSX.CellObject | undefined): SheetCellData | undefined {
-	if (!cell) return undefined;
+function mergeCellStyles(
+	ooxmlStyle: CellStyleMeta | undefined,
+	xlsxStyle: CellStyleMeta | undefined,
+	cellType: XLSX.ExcelDataType
+): CellStyleMeta | undefined {
+	const bold = ooxmlStyle?.bold || xlsxStyle?.bold || undefined;
+	const italic = ooxmlStyle?.italic || xlsxStyle?.italic || undefined;
+	const underline = ooxmlStyle?.underline || undefined;
+	const strike = ooxmlStyle?.strike || undefined;
+	const textColor = ooxmlStyle?.textColor ?? xlsxStyle?.textColor;
+	const bgColor = ooxmlStyle?.bgColor ?? xlsxStyle?.bgColor;
+	const align =
+		ooxmlStyle?.align ??
+		xlsxStyle?.align ??
+		(cellType === "n" ? "right" : cellType === "b" ? "center" : undefined);
+	const valign = ooxmlStyle?.valign;
+	const wrapText = ooxmlStyle?.wrapText || undefined;
+	const borders = ooxmlStyle?.borders;
+
+	if (!bold && !italic && !underline && !strike && !textColor && !bgColor && !align && !valign && !wrapText && !borders) {
+		return undefined;
+	}
+	const out: CellStyleMeta = {};
+	if (bold) out.bold = true;
+	if (italic) out.italic = true;
+	if (underline) out.underline = true;
+	if (strike) out.strike = true;
+	if (textColor) out.textColor = textColor;
+	if (bgColor) out.bgColor = bgColor;
+	if (align) out.align = align;
+	if (valign) out.valign = valign;
+	if (wrapText) out.wrapText = true;
+	if (borders) out.borders = borders;
+	return out;
+}
+
+function convertXlsxCell(cell: XLSX.CellObject | undefined, ooxmlStyle?: CellStyleMeta): SheetCellData | undefined {
+	if (!cell) {
+		if (ooxmlStyle && (ooxmlStyle.bgColor || ooxmlStyle.borders)) {
+			return { text: "", type: "z", style: ooxmlStyle };
+		}
+		return undefined;
+	}
 	const type = cell.t ?? "z";
-	if (type === "z" && !cell.f && cell.v === undefined) return undefined;
+	const hyperlink = parseSafeHyperlink(cell.l);
+	const style = mergeCellStyles(ooxmlStyle, extractXlsxFallbackStyle(cell), type);
+	if (type === "z" && !cell.f && cell.v === undefined) {
+		if (hyperlink || (style && (style.bgColor || style.borders))) {
+			return { text: "", type: "z", style, hyperlink };
+		}
+		return undefined;
+	}
 	const text = typeof cell.w === "string" ? cell.w : cell.v === undefined || cell.v === null ? "" : cell.v instanceof Date ? cell.v.toISOString().slice(0, 10) : String(cell.v);
-	return { raw: cell.v, text, type, formula: cell.f ? (cell.f.startsWith("=") ? cell.f : `=${cell.f}`) : undefined, numFmt: cell.z !== undefined ? String(cell.z) : undefined, style: extractCellStyle(cell) };
+	return {
+		raw: cell.v,
+		text,
+		type,
+		formula: cell.f ? (cell.f.startsWith("=") ? cell.f : `=${cell.f}`) : undefined,
+		numFmt: cell.z !== undefined ? String(cell.z) : undefined,
+		style,
+		hyperlink,
+	};
 }
 
 function convertWorksheetToModel(sheetName: string, ws: WorksheetWithExtras, extras: OoxmlSheetExtras | null): ParsedSheetModel {
@@ -249,6 +358,8 @@ function convertWorksheetToModel(sheetName: string, ws: WorksheetWithExtras, ext
 	const frozenRows = xmlFreeze?.frozenRows ?? (typeof wsFreeze?.ySplit === "number" ? Math.max(0, wsFreeze.ySplit) : 0);
 	const frozenCols = xmlFreeze?.frozenCols ?? (typeof wsFreeze?.xSplit === "number" ? Math.max(0, wsFreeze.xSplit) : 0);
 
+	const sheetStyleIndices = extras?.styleIndicesBySheetName.get(sheetName);
+	const ooxmlStyles = extras?.cellStyles;
 	const cellCache = new Map<number, SheetCellData | undefined>();
 	const stride = Math.max(1, colCount);
 	const getCell = (r: number, c: number): SheetCellData | undefined => {
@@ -256,7 +367,12 @@ function convertWorksheetToModel(sheetName: string, ws: WorksheetWithExtras, ext
 		const key = r * stride + c;
 		if (cellCache.has(key)) return cellCache.get(key);
 		const rawCell = denseData ? denseData[r]?.[c] : (ws[XLSX.utils.encode_cell({ r, c })] as XLSX.CellObject | undefined);
-		const converted = convertXlsxCell(rawCell);
+		let ooxmlStyle: CellStyleMeta | undefined;
+		if (sheetStyleIndices && ooxmlStyles && sheetStyleIndices.size > 0) {
+			const styleIdx = sheetStyleIndices.get(formatCellAddress(r, c));
+			if (styleIdx !== undefined) ooxmlStyle = ooxmlStyles[styleIdx];
+		}
+		const converted = convertXlsxCell(rawCell, ooxmlStyle);
 		if (cellCache.size > 20_000) cellCache.clear();
 		cellCache.set(key, converted);
 		return converted;

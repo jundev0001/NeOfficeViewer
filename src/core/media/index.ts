@@ -3,6 +3,7 @@ export {
 	analyzeEmfRecords, detectMisnamedRaster, tryDecodeEmfPlusImage, tryRenderExtendedGdiEmf,
 	type DecodedRasterExt, type DetectedRasterImage, type EmfRecordAnalysis,
 } from "./emf-extended";
+export { tryRenderCompositeEmfPlusSvg } from "./emf-plus-renderer";
 export {
 	decodeMetafileToSvg, isEmfBuffer, isWmfBuffer, parseEmfHeaderDimensions, parseWmfHeaderDimensions,
 	type DecodedMetafileSvg, type MetafileDimensions, type MetafileFormat,

@@ -30,6 +30,7 @@ import {
 	sha256Sync,
 	tiffFirstPageToPng,
 	tryDecodeEmfPlusImage,
+	tryRenderCompositeEmfPlusSvg,
 	tryRenderExtendedGdiEmf,
 } from "../src/core/media";
 
@@ -1978,6 +1979,528 @@ describe("Metafile Decoder (.emf/.wmf/.emz/.wmz) & Raw DIB-to-BMP Header Restora
 		expect(texts[0]?.getAttribute("font-family")).toContain("'Malgun Gothic'");
 		expect(texts[0]?.getAttribute("font-family")).toContain("'Noto Sans KR'");
 		expect(texts[1]?.textContent).toBe("Café");
+	});
+});
+
+describe("Composite EMF+ Vector & Image Rendering Engine", () => {
+	const u32Buf = (values: readonly number[]): Uint8Array => {
+		const out = new Uint8Array(values.length * 4);
+		const v = new DataView(out.buffer);
+		values.forEach((n, i) => v.setUint32(i * 4, n >>> 0, true));
+		return out;
+	};
+	const f32Buf = (values: readonly number[]): Uint8Array => {
+		const out = new Uint8Array(values.length * 4);
+		const v = new DataView(out.buffer);
+		values.forEach((n, i) => v.setFloat32(i * 4, n, true));
+		return out;
+	};
+	const i16Buf = (values: readonly number[]): Uint8Array => {
+		const out = new Uint8Array(values.length * 2);
+		const v = new DataView(out.buffer);
+		values.forEach((n, i) => v.setInt16(i * 2, n, true));
+		return out;
+	};
+
+	const buildEmfPlusHeader = (dpiX = 96, dpiY = 96): Uint8Array =>
+		buildEmfPlusRecord(0x4001, 0, u32Buf([0xdbc01002, 1, dpiX, dpiY]));
+	const buildEmfPlusEof = (): Uint8Array =>
+		buildEmfPlusRecord(0x4002, 0, new Uint8Array(0));
+
+	const buildSolidBrushObj = (id: number, argb: number): Uint8Array =>
+		buildEmfPlusRecord(0x4008, (1 << 8) | id, u32Buf([0xdbc01002, 0, argb]));
+
+	const buildLinearGradientBrushObj = (
+		id: number,
+		rect: [number, number, number, number],
+		startArgb: number,
+		endArgb: number,
+		presetStops?: ReadonlyArray<{ pos: number; argb: number }>
+	): Uint8Array => {
+		const gFlags = presetStops ? 0x04 : 0;
+		const head = concatBytes(
+			u32Buf([0xdbc01002, 4, gFlags, 0]),
+			f32Buf(rect),
+			u32Buf([startArgb, endArgb, startArgb, endArgb])
+		);
+		const opt = presetStops
+			? concatBytes(
+				u32Buf([presetStops.length]),
+				f32Buf(presetStops.map((s) => s.pos)),
+				u32Buf(presetStops.map((s) => s.argb))
+			)
+			: new Uint8Array(0);
+		return buildEmfPlusRecord(0x4008, (1 << 8) | id, concatBytes(head, opt));
+	};
+
+	const buildPenObj = (
+		id: number,
+		width: number,
+		argb: number,
+		opts?: { startCap?: number; join?: number; lineStyle?: number }
+	): Uint8Array => {
+		let penFlags = 0;
+		const optChunks: Uint8Array[] = [];
+		if (opts?.startCap !== undefined) {
+			penFlags |= 0x0002;
+			optChunks.push(u32Buf([opts.startCap]));
+		}
+		if (opts?.join !== undefined) {
+			penFlags |= 0x0008;
+			optChunks.push(u32Buf([opts.join]));
+		}
+		if (opts?.lineStyle !== undefined) {
+			penFlags |= 0x0020;
+			optChunks.push(u32Buf([opts.lineStyle]));
+		}
+		const data = concatBytes(
+			u32Buf([0xdbc01002, 0, penFlags, 0]), // UnitWorld
+			f32Buf([width]),
+			...optChunks,
+			u32Buf([0xdbc01002, 0, argb]) // embedded SolidColor Brush
+		);
+		return buildEmfPlusRecord(0x4008, (2 << 8) | id, data);
+	};
+
+	const buildPathObj = (
+		id: number,
+		pts: ReadonlyArray<[number, number]>,
+		types: readonly number[]
+	): Uint8Array => {
+		const coords = pts.flatMap(([x, y]) => [x, y]);
+		const data = concatBytes(
+			u32Buf([0xdbc01002, pts.length, 0]),
+			f32Buf(coords),
+			new Uint8Array(types)
+		);
+		return buildEmfPlusRecord(0x4008, (3 << 8) | id, data);
+	};
+
+	const buildFontObj = (
+		id: number,
+		emSize: number,
+		familyName: string,
+		opts?: { sizeUnit?: number; styleFlags?: number }
+	): Uint8Array => {
+		const nameBytes = encodeUtf16Le(familyName);
+		const data = concatBytes(
+			u32Buf([0xdbc01002]),
+			f32Buf([emSize]),
+			u32Buf([opts?.sizeUnit ?? 2, opts?.styleFlags ?? 0, 0, familyName.length]),
+			nameBytes
+		);
+		return buildEmfPlusRecord(0x4008, (6 << 8) | id, data);
+	};
+
+	const buildStringFormatObj = (id: number, alignment: number, lineAlignment: number): Uint8Array =>
+		buildEmfPlusRecord(0x4008, (7 << 8) | id, u32Buf([0xdbc01002, 0, 0x0409, alignment, lineAlignment]));
+
+	const buildDrawImageRec = (
+		imgId: number,
+		srcRect: [number, number, number, number],
+		destRect: [number, number, number, number],
+		compressed = false
+	): Uint8Array =>
+		buildEmfPlusRecord(
+			0x401a,
+			(compressed ? 0x4000 : 0) | imgId,
+			concatBytes(
+				u32Buf([0, 2]), // ImageAttributesID=0, SrcUnit=UnitPixel(2)
+				f32Buf(srcRect),
+				compressed ? i16Buf(destRect) : f32Buf(destRect)
+			)
+		);
+
+	const buildDrawImagePointsRec = (
+		imgId: number,
+		srcRect: [number, number, number, number],
+		p0: [number, number],
+		p1: [number, number],
+		p2: [number, number]
+	): Uint8Array =>
+		buildEmfPlusRecord(
+			0x401b,
+			imgId,
+			concatBytes(
+				u32Buf([0, 2]),
+				f32Buf(srcRect),
+				u32Buf([3]),
+				f32Buf([p0[0], p0[1], p1[0], p1[1], p2[0], p2[1]])
+			)
+		);
+
+	const buildDrawStringRec = (
+		fontId: number,
+		brushIdOrArgb: number,
+		inlineColor: boolean,
+		formatId: number,
+		layoutRect: [number, number, number, number],
+		text: string
+	): Uint8Array =>
+		buildEmfPlusRecord(
+			0x401c,
+			(inlineColor ? 0x8000 : 0) | fontId,
+			concatBytes(
+				u32Buf([brushIdOrArgb, formatId, text.length]),
+				f32Buf(layoutRect),
+				encodeUtf16Le(text)
+			)
+		);
+
+	const buildDrawDriverStringRec = (
+		fontId: number,
+		brushIdOrArgb: number,
+		inlineColor: boolean,
+		optsFlags: number,
+		text: string,
+		positions: ReadonlyArray<[number, number]>
+	): Uint8Array =>
+		buildEmfPlusRecord(
+			0x4036,
+			(inlineColor ? 0x8000 : 0) | fontId,
+			concatBytes(
+				u32Buf([brushIdOrArgb, optsFlags, 0, text.length]),
+				encodeUtf16Le(text),
+				f32Buf(positions.flatMap(([x, y]) => [x, y]))
+			)
+		);
+
+	it("renders composite EMF+ vector shapes, linear gradients, Bezier paths, rotated ellipses, pies, and dashed lines", () => {
+		const emf = buildEmfFromRecords(200, 120, 0, 0, [
+			buildEmrCommentEmfPlus([
+				buildEmfPlusHeader(96, 96),
+				// Background Clear (#f8fafc)
+				buildEmfPlusRecord(0x4009, 0, u32Buf([0xfff8fafc])),
+				// FillRects with inline semi-transparent ARGB (0x802266cc) + compressed int16 rect
+				buildEmfPlusRecord(0x400a, 0x8000 | 0x4000, concatBytes(u32Buf([0x802266cc, 1]), i16Buf([10, 10, 60, 30]))),
+				// Dashed round-cap Pen #1
+				buildPenObj(1, 2, 0xff112233, { startCap: 2, join: 2, lineStyle: 1 }),
+				// Closed DrawLines polygon with Pen #1 (int16 points)
+				buildEmfPlusRecord(0x400d, 0x4000 | 0x2000 | 1, concatBytes(u32Buf([3]), i16Buf([10, 50, 70, 50, 40, 90]))),
+				// Rotated FillEllipse -> must emit 4-arc cubic Bezier <path> (not axis-aligned <ellipse>)
+				buildEmfPlusRecord(0x402f, 0, f32Buf([30])),
+				buildEmfPlusRecord(0x400e, 0x8000, concatBytes(u32Buf([0xffe11d48]), f32Buf([90, 10, 50, 24]))),
+				buildEmfPlusRecord(0x402b, 0, new Uint8Array(0)),
+				// 3-stop LinearGradient Brush #2
+				buildLinearGradientBrushObj(2, [100, 50, 80, 50], 0xffff0000, 0xff0000ff, [
+					{ pos: 0, argb: 0xffff0000 },
+					{ pos: 0.5, argb: 0xff00ff00 },
+					{ pos: 1, argb: 0xff0000ff },
+				]),
+				// Bezier Path #3 (Start + 3 Bezier points with CloseSubpath 0x83)
+				buildPathObj(3, [[100, 90], [120, 40], [160, 40], [180, 90]], [0x00, 0x03, 0x03, 0x83]),
+				// FillPath #3 with LinearGradient Brush #2, then DrawPath #3 with Pen #1
+				buildEmfPlusRecord(0x4014, 3, u32Buf([2])),
+				buildEmfPlusRecord(0x4015, 3, u32Buf([1])),
+				// FillPie (0..90 deg) + DrawArc (90..180 deg) + DrawBeziers
+				buildEmfPlusRecord(0x4010, 0x8000, concatBytes(u32Buf([0xff10b981]), f32Buf([0, 90, 140, 10, 40, 40]))),
+				buildEmfPlusRecord(0x4012, 1, f32Buf([90, 180, 140, 10, 40, 40])),
+				buildEmfPlusRecord(0x4019, 1, concatBytes(u32Buf([4]), f32Buf([5, 105, 25, 95, 45, 115, 65, 105]))),
+				buildEmfPlusEof(),
+			]),
+		]);
+
+		expect(tryDecodeEmfPlusImage(emf)).toBeNull();
+
+		const decoded = decodeMetafileToSvg(emf, "emf");
+		expect(decoded.isFallback).toBe(false);
+		expect(decoded.rasterBytes).toBeUndefined();
+		expect(sanitizeSvgWithReport(decoded.svgString).externalRefsBlocked).toBe(0);
+
+		const doc = new DOMParser().parseFromString(decoded.svgString, "image/svg+xml");
+		expect(doc.getElementsByTagName("parsererror")).toHaveLength(0);
+
+		// Clear + FillRects -> 2 rects
+		const rects = Array.from(doc.getElementsByTagName("rect"));
+		expect(rects.some((r) => r.getAttribute("fill") === "#f8fafc")).toBe(true);
+		const blueRect = rects.find((r) => r.getAttribute("fill") === "#2266cc");
+		expect(blueRect).toBeDefined();
+		expect(blueRect?.getAttribute("fill-opacity")).toBe("0.502");
+
+		// LinearGradient in <defs> with 3 stops
+		const grads = doc.getElementsByTagName("linearGradient");
+		expect(grads).toHaveLength(1);
+		const stops = grads[0]?.getElementsByTagName("stop");
+		expect(stops).toHaveLength(3);
+		expect(stops?.[0]?.getAttribute("stop-color")).toBe("#ff0000");
+		expect(stops?.[1]?.getAttribute("stop-color")).toBe("#00ff00");
+		expect(stops?.[2]?.getAttribute("stop-color")).toBe("#0000ff");
+
+		// Rotated ellipse emitted as Bezier <path>, not <ellipse>
+		expect(doc.getElementsByTagName("ellipse")).toHaveLength(0);
+		const paths = Array.from(doc.getElementsByTagName("path"));
+		const rotEllipse = paths.find((p) => p.getAttribute("fill") === "#e11d48");
+		expect(rotEllipse?.getAttribute("d")).toMatch(/^M.*C.*C.*C.*C.*Z$/);
+
+		// Dashed closed DrawLines polygon
+		const dashedPoly = paths.find(
+			(p) => p.getAttribute("stroke") === "#112233" && p.getAttribute("stroke-dasharray") !== null && p.getAttribute("d")?.endsWith("Z")
+		);
+		expect(dashedPoly).toBeDefined();
+		expect(dashedPoly?.getAttribute("stroke-linecap")).toBe("round");
+		expect(dashedPoly?.getAttribute("stroke-linejoin")).toBe("round");
+
+		// Gradient-filled Bezier path
+		const gradPath = paths.find((p) => (p.getAttribute("fill") ?? "").startsWith("url(#eg"));
+		expect(gradPath?.getAttribute("d")).toContain("C");
+		expect(gradPath?.getAttribute("d")?.endsWith("Z")).toBe(true);
+	});
+
+	it("applies Save/Restore, BeginContainer/EndContainer, pre/post world transforms, and SetClipRect/SetClipPath", () => {
+		const emf = buildEmfFromRecords(200, 200, 0, 0, [
+			buildEmrCommentEmfPlus([
+				buildEmfPlusHeader(96, 96),
+				// Save state #1
+				buildEmfPlusRecord(0x4025, 0, u32Buf([1])),
+				// Translate(40, 20) then Scale(2, 2) [Prepend -> 2x+40, 2y+20]
+				buildEmfPlusRecord(0x402d, 0, f32Buf([40, 20])),
+				buildEmfPlusRecord(0x402e, 0, f32Buf([2, 2])),
+				// SetClipRect(0, 0, 50, 30) -> SVG (40, 20, 100, 60)
+				buildEmfPlusRecord(0x4032, 0, f32Buf([0, 0, 50, 30])),
+				// FillRects(0, 0, 10, 10) -> SVG (40, 20, 20, 20) inside clip
+				buildEmfPlusRecord(0x400a, 0x8000, concatBytes(u32Buf([0xffff0000, 1]), f32Buf([0, 0, 10, 10]))),
+				// Post-multiply Translate(10, 5) via 0x2000 -> applies after Scale+Translate -> (40+10, 20+5) = (50, 25)
+				buildEmfPlusRecord(0x402c, 0x2000, f32Buf([1, 0, 0, 1, 10, 5])),
+				buildEmfPlusRecord(0x400a, 0x8000, concatBytes(u32Buf([0xff00ff00, 1]), f32Buf([0, 0, 10, 10]))),
+				// Restore state #1 -> clears transform AND clip!
+				buildEmfPlusRecord(0x4026, 0, u32Buf([1])),
+				buildEmfPlusRecord(0x400a, 0x8000, concatBytes(u32Buf([0xff0000ff, 1]), f32Buf([5, 5, 10, 10]))),
+				// BeginContainer mapping src(0,0,100,100) -> dest(100,50,50,50), plus SetClipPath
+				buildEmfPlusRecord(0x4027, 2, concatBytes(f32Buf([100, 50, 50, 50, 0, 0, 100, 100]), u32Buf([2]))),
+				buildPathObj(4, [[0, 0], [100, 0], [100, 100], [0, 100]], [0x00, 0x01, 0x01, 0x81]),
+				buildEmfPlusRecord(0x4033, 4, new Uint8Array(0)),
+				buildEmfPlusRecord(0x400a, 0x8000, concatBytes(u32Buf([0xffaa5500, 1]), f32Buf([0, 0, 100, 100]))),
+				buildEmfPlusRecord(0x4029, 0, u32Buf([2])),
+				buildEmfPlusEof(),
+			]),
+		]);
+
+		const decoded = decodeMetafileToSvg(emf, "emf");
+		expect(decoded.isFallback).toBe(false);
+		const doc = new DOMParser().parseFromString(decoded.svgString, "image/svg+xml");
+		expect(doc.getElementsByTagName("parsererror")).toHaveLength(0);
+
+		const clipPaths = doc.getElementsByTagName("clipPath");
+		expect(clipPaths).toHaveLength(2);
+
+		const rects = Array.from(doc.getElementsByTagName("rect")).filter(
+			(r) => r.parentElement?.tagName.toLowerCase() !== "clippath"
+		);
+		const red = rects.find((r) => r.getAttribute("fill") === "#ff0000");
+		const green = rects.find((r) => r.getAttribute("fill") === "#00ff00");
+		const blue = rects.find((r) => r.getAttribute("fill") === "#0000ff");
+		const orange = rects.find((r) => r.getAttribute("fill") === "#aa5500");
+
+		// Prepend Scale(2,2) + Translate(40,20) inside clip
+		expect(red?.getAttribute("x")).toBe("40");
+		expect(red?.getAttribute("y")).toBe("20");
+		expect(red?.getAttribute("width")).toBe("20");
+		expect(red?.parentElement?.getAttribute("clip-path")).toMatch(/^url\(#ec\d+\)$/);
+
+		// Post-multiply Translate(10,5) shifts red position by (+10, +5) -> (50, 25)
+		expect(green?.getAttribute("x")).toBe("50");
+		expect(green?.getAttribute("y")).toBe("25");
+
+		// After Restore(1): unclipped, untransformed at (5, 5, 10, 10)
+		expect(blue?.getAttribute("x")).toBe("5");
+		expect(blue?.getAttribute("y")).toBe("5");
+		expect(blue?.parentElement?.tagName.toLowerCase()).toBe("svg");
+
+		// Inside BeginContainer: (0,0,100,100) mapped to (100,50,50,50) with SetClipPath
+		expect(orange?.getAttribute("x")).toBe("100");
+		expect(orange?.getAttribute("y")).toBe("50");
+		expect(orange?.getAttribute("width")).toBe("50");
+		expect(orange?.getAttribute("height")).toBe("50");
+		expect(orange?.parentElement?.getAttribute("clip-path")).toMatch(/^url\(#ec\d+\)$/);
+	});
+
+	it("renders multi-image, cropped DrawImage, and parallelogram DrawImagePoints as SVG while keeping single full-frame fast path", () => {
+		const pngA = rgbaToPngBytes(
+			new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255]),
+			2,
+			2
+		);
+		const pngB = rgbaToPngBytes(new Uint8Array(4 * 4 * 4).fill(180), 4, 4);
+		const objA = buildEmfPlusBitmapObjectData(2, 2, 0, 0, 1, pngA);
+		const objB = buildEmfPlusBitmapObjectData(4, 4, 0, 0, 1, pngB);
+		// Split objB across 2 continued chunks (0x8000) to verify multi-chunk continuation in composite renderer
+		const splitAt = Math.floor(objB.byteLength / 2);
+		const objBChunk1 = buildEmfPlusRecord(0x4008, 0x8000 | (5 << 8) | 2, concatBytes(u32Buf([objB.byteLength]), objB.subarray(0, splitAt)));
+		const objBChunk2 = buildEmfPlusRecord(0x4008, (5 << 8) | 2, objB.subarray(splitAt));
+
+		// 1) Composite 2-image EMF+
+		const multiImgEmf = buildEmfFromRecords(200, 100, 0, 0, [
+			buildEmrCommentEmfPlus([
+				buildEmfPlusHeader(96, 96),
+				buildEmfPlusRecord(0x4008, (5 << 8) | 1, objA),
+				objBChunk1,
+				objBChunk2,
+				buildDrawImageRec(1, [0, 0, 2, 2], [0, 0, 90, 100]),
+				buildDrawImageRec(2, [0, 0, 4, 4], [110, 0, 90, 100]),
+				buildEmfPlusEof(),
+			]),
+		]);
+		expect(tryDecodeEmfPlusImage(multiImgEmf)).toBeNull();
+		const multiRes = decodeMetafileToSvg(multiImgEmf, "emf");
+		expect(multiRes.isFallback).toBe(false);
+		expect(multiRes.rasterBytes).toBeUndefined();
+		const multiDoc = new DOMParser().parseFromString(multiRes.svgString, "image/svg+xml");
+		expect(multiDoc.getElementsByTagName("parsererror")).toHaveLength(0);
+		const multiImgs = multiDoc.getElementsByTagName("image");
+		expect(multiImgs).toHaveLength(2);
+		expect(multiImgs[0]?.getAttribute("x")).toBe("0");
+		expect(multiImgs[0]?.getAttribute("width")).toBe("90");
+		expect(multiImgs[1]?.getAttribute("x")).toBe("110");
+		expect(multiImgs[1]?.getAttribute("width")).toBe("90");
+		expect(multiImgs[0]?.getAttribute("href")).not.toBe(multiImgs[1]?.getAttribute("href"));
+
+		// 2) Cropped DrawImage (sub-rect 2x2 inside 4x4 image) -> composite SVG with clipPath + matrix
+		const croppedEmf = buildEmfFromRecords(200, 100, 0, 0, [
+			buildEmrCommentEmfPlus([
+				buildEmfPlusHeader(96, 96),
+				buildEmfPlusRecord(0x4008, (5 << 8) | 2, objB),
+				buildDrawImageRec(2, [1, 1, 2, 2], [0, 0, 200, 100]),
+				buildEmfPlusEof(),
+			]),
+		]);
+		expect(tryDecodeEmfPlusImage(croppedEmf)).toBeNull();
+		const cropRes = decodeMetafileToSvg(croppedEmf, "emf");
+		expect(cropRes.isFallback).toBe(false);
+		expect(cropRes.rasterBytes).toBeUndefined();
+		const cropDoc = new DOMParser().parseFromString(cropRes.svgString, "image/svg+xml");
+		expect(cropDoc.getElementsByTagName("clipPath")).toHaveLength(1);
+		expect(cropDoc.getElementsByTagName("image")[0]?.getAttribute("transform")).toContain("matrix(");
+
+		// 3) Sheared parallelogram DrawImagePoints (0x401B)
+		const paraEmf = buildEmfFromRecords(200, 100, 0, 0, [
+			buildEmrCommentEmfPlus([
+				buildEmfPlusHeader(96, 96),
+				buildEmfPlusRecord(0x4008, (5 << 8) | 2, objB),
+				buildDrawImagePointsRec(2, [0, 0, 4, 4], [20, 10], [160, 25], [10, 90]),
+				buildEmfPlusEof(),
+			]),
+		]);
+		expect(tryDecodeEmfPlusImage(paraEmf)).toBeNull();
+		const paraRes = decodeMetafileToSvg(paraEmf, "emf");
+		expect(paraRes.isFallback).toBe(false);
+		expect(paraRes.rasterBytes).toBeUndefined();
+		const paraDoc = new DOMParser().parseFromString(paraRes.svgString, "image/svg+xml");
+		expect(paraDoc.getElementsByTagName("image")[0]?.getAttribute("transform")).toContain("matrix(");
+
+		// 4) Single uncropped full-frame DrawImage STILL uses fast native raster extraction
+		const singleFullEmf = buildEmfFromRecords(200, 100, 0, 0, [
+			buildEmrCommentEmfPlus([
+				buildEmfPlusHeader(96, 96),
+				buildEmfPlusRecord(0x4008, (5 << 8) | 2, objB),
+				buildDrawImageRec(2, [0, 0, 4, 4], [0, 0, 200, 100]),
+				buildEmfPlusEof(),
+			]),
+		]);
+		const fastImg = tryDecodeEmfPlusImage(singleFullEmf);
+		expect(fastImg).not.toBeNull();
+		expect(fastImg?.ext).toBe("png");
+		const fastRes = decodeMetafileToSvg(singleFullEmf, "emf");
+		expect(fastRes.isFallback).toBe(false);
+		expect(fastRes.rasterExt).toBe("png");
+		expect(fastRes.rasterBytes).toEqual(pngB);
+	});
+
+	it("renders EMF+ DrawString and DrawDriverString with cross-platform font stacks and legacy Symbol Unicode mapping", () => {
+		const emf = buildEmfFromRecords(300, 160, 0, 0, [
+			buildEmrCommentEmfPlus([
+				buildEmfPlusHeader(96, 96),
+				buildSolidBrushObj(1, 0xff112233),
+				buildFontObj(2, 18, "Helvetica Bold", { sizeUnit: 2, styleFlags: 0 }),
+				buildStringFormatObj(3, 1, 1), // Center / Center
+				buildDrawStringRec(2, 1, false, 3, [0, 0, 300, 50], "Vector Title"),
+				buildFontObj(4, 16, "Symbol", { sizeUnit: 2, styleFlags: 0 }),
+				buildDrawStringRec(4, 0xff000000, true, 0xffffffff, [10, 60, 200, 40], "aq"),
+				// DrawDriverString with CmapLookup (0x01) | RealizedAdvance (0x04)
+				buildDrawDriverStringRec(4, 0xff004488, true, 0x05, "W", [[10, 120]]),
+				// DrawDriverString without CmapLookup (raw glyph indices) -> must be skipped safely
+				buildDrawDriverStringRec(4, 0xff000000, true, 0x04, "AB", [[10, 140]]),
+				buildEmfPlusEof(),
+			]),
+		]);
+
+		expect(tryDecodeEmfPlusImage(emf)).toBeNull();
+		const decoded = decodeMetafileToSvg(emf, "emf");
+		expect(decoded.isFallback).toBe(false);
+		expect(decoded.rasterBytes).toBeUndefined();
+
+		const doc = new DOMParser().parseFromString(decoded.svgString, "image/svg+xml");
+		expect(doc.getElementsByTagName("parsererror")).toHaveLength(0);
+		const texts = doc.getElementsByTagName("text");
+		expect(texts).toHaveLength(3);
+
+		// 1) Helvetica Bold -> cross-platform sans stack + inferred weight 700 + centered layout
+		expect(texts[0]?.textContent).toBe("Vector Title");
+		expect(texts[0]?.getAttribute("fill")).toBe("#112233");
+		expect(texts[0]?.getAttribute("font-family")).toBe(
+			"'Helvetica Neue', Helvetica, Arial, 'Liberation Sans', sans-serif"
+		);
+		expect(texts[0]?.getAttribute("font-weight")).toBe("700");
+		expect(texts[0]?.getAttribute("text-anchor")).toBe("middle");
+		expect(texts[0]?.getAttribute("dominant-baseline")).toBe("central");
+
+		// 2) Symbol "aq" -> Unicode "αθ" with cross-platform math symbol font stack
+		expect(texts[1]?.textContent).toBe("αθ");
+		expect(texts[1]?.getAttribute("font-family")).toContain("Cambria Math");
+		expect(texts[1]?.getAttribute("font-family")).not.toBe("Symbol");
+
+		// 3) DrawDriverString Symbol "W" -> Unicode "Ω" with baseline alignment
+		expect(texts[2]?.textContent).toBe("Ω");
+		expect(texts[2]?.getAttribute("fill")).toBe("#004488");
+		expect(texts[2]?.getAttribute("dominant-baseline")).toBe("alphabetic");
+	});
+
+	it("falls back gracefully on empty or malformed EMF+ and rescues hybrid EMF/EMF+ when GDI output is blank", () => {
+		// 1) Empty EMF+ (only Header + transparent Clear + EndOfFile)
+		const emptyEmfPlus = buildEmfFromRecords(200, 100, 5080, 2540, [
+			buildEmrCommentEmfPlus([
+				buildEmfPlusHeader(96, 96),
+				buildEmfPlusRecord(0x4009, 0, u32Buf([0x00ffffff])),
+				buildEmfPlusEof(),
+			]),
+		]);
+		expect(tryDecodeEmfPlusImage(emptyEmfPlus)).toBeNull();
+		expect(tryRenderCompositeEmfPlusSvg(emptyEmfPlus, parseEmfHeaderDimensions(emptyEmfPlus))).toBeNull();
+		const emptyDecoded = decodeMetafileToSvg(emptyEmfPlus, "emf");
+		expect(emptyDecoded.isFallback).toBe(true);
+		expect(emptyDecoded.svgString).toContain("<svg");
+
+		// 2) Malformed/truncated EMF+ records never throw
+		const malformedEmfPlus = buildEmfFromRecords(200, 100, 5080, 2540, [
+			buildEmrCommentEmfPlus([
+				new Uint8Array([0x0a, 0x40, 0x00, 0x80, 0x04, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff]),
+				new Uint8Array([0x08, 0x40, 0x03, 0x03, 0x10, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0x7f]),
+			]),
+		]);
+		expect(() => tryRenderCompositeEmfPlusSvg(malformedEmfPlus, parseEmfHeaderDimensions(malformedEmfPlus))).not.toThrow();
+		expect(tryRenderCompositeEmfPlusSvg(malformedEmfPlus, parseEmfHeaderDimensions(malformedEmfPlus))).toBeNull();
+		const malformedDecoded = decodeMetafileToSvg(malformedEmfPlus, "emf");
+		expect(malformedDecoded.isFallback).toBe(true);
+
+		// 3) Hybrid EMF/EMF+: GDI has an empty/unrendered GDI draw record (e.g. ETO_GLYPH_INDEX text only),
+		// so GDI produces blank SVG -> rescueEmf() renders the composite EMF+ shapes!
+		const glyphTextRec = new Uint8Array(80);
+		const gv = new DataView(glyphTextRec.buffer);
+		gv.setUint32(0, 84, true); // EMR_EXTTEXTOUTW (extended GDI draw record)
+		gv.setUint32(4, 80, true);
+		gv.setUint32(44, 1, true);
+		gv.setUint32(48, 76, true);
+		gv.setUint32(52, 0x10, true); // ETO_GLYPH_INDEX -> skipped by extended GDI renderer
+		const hybridEmf = buildEmfFromRecords(200, 100, 0, 0, [
+			buildEmrCommentEmfPlus([
+				buildEmfPlusHeader(96, 96),
+				buildEmfPlusRecord(0x400a, 0x8000, concatBytes(u32Buf([0xff0ea5e9, 1]), f32Buf([10, 10, 80, 40]))),
+				buildEmfPlusEof(),
+			]),
+			glyphTextRec,
+		]);
+		const hybridDecoded = decodeMetafileToSvg(hybridEmf, "emf");
+		expect(hybridDecoded.isFallback).toBe(false);
+		expect(hybridDecoded.svgString).toContain("#0ea5e9");
 	});
 });
 
