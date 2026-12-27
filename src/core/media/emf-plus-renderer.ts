@@ -1244,6 +1244,8 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 							emit(`<text x="${fmtNum(sx0)}" y="${fmtNum(sy0)}"${fill} font-family="${escXml(styled.fontFamily, true)}" font-size="${fmtNum(fs)}"${styled.extraAttrs} dominant-baseline="alphabetic"${xfAttr}>${styled.innerMarkup}</text>`);
 						} else {
 							const styledBase = formatTextStyleAttrs(font, clean);
+							const scY = Math.hypot(t.m21, t.m22);
+							const useMatrix = Boolean(xfAttr) && scY > 1e-6;
 							const tspans: string[] = [];
 							for (let i = 0; i < glyphCount; i++) {
 								const ch = stripCtrlChars(rawChars[i] ?? "");
@@ -1251,12 +1253,15 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 								const gx = dv.getFloat32(posOff + i * 8, true);
 								const gy = dv.getFloat32(posOff + i * 8 + 4, true);
 								if (!Number.isFinite(gx) || !Number.isFinite(gy)) continue;
-								const [sx, sy] = applyMat(t, gx, gy);
+								const [px, py] = useMatrix ? [gx * scY, gy * scY] : applyMat(t, gx, gy);
 								const s = formatTextStyleAttrs(font, ch);
-								tspans.push(`<tspan x="${fmtNum(sx)}" y="${fmtNum(sy)}">${s.innerMarkup}</tspan>`);
+								tspans.push(`<tspan x="${fmtNum(px)}" y="${fmtNum(py)}">${s.innerMarkup}</tspan>`);
 							}
 							if (tspans.length > 0) {
-								emit(`<text${fill} font-family="${escXml(styledBase.fontFamily, true)}" font-size="${fmtNum(fs)}"${styledBase.extraAttrs} dominant-baseline="alphabetic">${tspans.join("")}</text>`);
+								const matAttr = useMatrix
+									? ` transform="matrix(${fmtNum(t.m11 / scY)} ${fmtNum(t.m12 / scY)} ${fmtNum(t.m21 / scY)} ${fmtNum(t.m22 / scY)} ${fmtNum(t.dx)} ${fmtNum(t.dy)})"`
+									: "";
+								emit(`<text${fill} font-family="${escXml(styledBase.fontFamily, true)}" font-size="${fmtNum(fs)}"${styledBase.extraAttrs} dominant-baseline="alphabetic"${matAttr}>${tspans.join("")}</text>`);
 							}
 						}
 					}

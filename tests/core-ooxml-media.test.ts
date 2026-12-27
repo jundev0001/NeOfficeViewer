@@ -2418,6 +2418,10 @@ describe("Composite EMF+ Vector & Image Rendering Engine", () => {
 				// DrawDriverString with CmapLookup (0x01) | RealizedAdvance (0x04)
 				buildDrawDriverStringRec(4, 0xff004488, true, 0x05, "W", [[10, 120]]),
 				buildDrawDriverStringRec(2, 0xff000000, true, 0x01, "AB", [[10, 140], [150, 140]]),
+				// Rotated DrawDriverString with explicit per-glyph positions -> preserves both rotation matrix and positions
+				buildEmfPlusRecord(0x402a, 0, new Uint8Array(new Float32Array([0, 1, -1, 0, 200, 0]).buffer)),
+				buildDrawDriverStringRec(2, 0xff000000, true, 0x01, "CD", [[10, 20], [150, 20]]),
+				buildEmfPlusRecord(0x402b, 0, new Uint8Array(0)),
 				// DrawDriverString without CmapLookup (raw glyph indices) -> must be skipped safely
 				buildDrawDriverStringRec(4, 0xff000000, true, 0x04, "AB", [[10, 140]]),
 				buildEmfPlusEof(),
@@ -2432,10 +2436,14 @@ describe("Composite EMF+ Vector & Image Rendering Engine", () => {
 		const doc = new DOMParser().parseFromString(decoded.svgString, "image/svg+xml");
 		expect(doc.getElementsByTagName("parsererror")).toHaveLength(0);
 		const texts = doc.getElementsByTagName("text");
-		expect(texts).toHaveLength(4);
+		expect(texts).toHaveLength(5);
 		expect(texts[3]?.textContent).toBe("AB");
 		expect(texts[3]?.children[0]?.getAttribute("x")).toBe("10");
 		expect(texts[3]?.children[1]?.getAttribute("x")).toBe("150");
+		expect(texts[4]?.textContent).toBe("CD");
+		expect(texts[4]?.getAttribute("transform")).toBe("matrix(0 1 -1 0 200 0)");
+		expect(texts[4]?.children[0]?.getAttribute("x")).toBe("10");
+		expect(texts[4]?.children[1]?.getAttribute("x")).toBe("150");
 
 		// 1) Helvetica Bold -> cross-platform sans stack + inferred weight 700 + centered layout
 		expect(texts[0]?.textContent).toBe("Vector Title");
