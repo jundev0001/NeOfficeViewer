@@ -8,9 +8,9 @@
 
 | Family | Extensions | Highlights |
 | --- | --- | --- |
-| **Word** | `.docx`, `.docm`, `.dotx`, `.dotm`, `.doc` | Paginated & continuous reading layouts, outline sidebar, OMML math to LaTeX, OOXML charts & SmartArt SVG, legacy binary `.doc` parser with RTF fallback |
-| **PowerPoint** | `.pptx`, `.pptm`, `.ppsx`, `.potx`, `.potm`, `.ppt` | Virtualized slide thumbnail rail (toggleable with `t`), direct slide number jump (`g`), Focus mode (`f`/`Esc`), toggleable equations bar & speaker notes, OMML math & chart rendering, EMF/EMF+ decoding, legacy `.ppt` support |
-| **Excel & Tables** | `.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.xls`, `.csv`, `.tsv` | 60fps virtualized grid (50,000+ rows), frozen panes, merged cells, formula bar, live Sum/Avg/Count selection stats, automatic UTF-8 / EUC-KR (CP949) CSV decoding |
+| **Word** | `.docx`, `.docm`, `.dotx`, `.dotm`, `.doc` | Paginated & continuous reading layouts, embedded `.odttf`/`.ttf`/`.otf` fonts, outline sidebar, OMML math to LaTeX, OOXML charts & SmartArt SVG, legacy binary `.doc` parser with RTF fallback |
+| **PowerPoint** | `.pptx`, `.pptm`, `.ppsx`, `.potx`, `.potm`, `.ppt` | Instant open with lazy media transcoding, virtualized thumbnail rail (`t`), direct slide jump (`g`), `Ctrl+Wheel` zoom, Focus mode (`f`/`Esc`), embedded & cross-platform fonts, OMML math & charts, composite EMF/EMF+ vector rendering, legacy `.ppt` support |
+| **Excel & Tables** | `.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.xls`, `.csv`, `.tsv` | 60fps virtualized grid (50,000+ rows), OOXML cell styles (fonts, fills, borders, theme colors), clickable external & `#Sheet!Cell` hyperlinks, drag-resizable/auto-fit columns, frozen panes, merged cells, formula bar, live Sum/Avg/Count selection stats, UTF-8 / EUC-KR (CP949) CSV decoding |
 | **Hangul (한글)** | `.hwp`, `.hwpx` | Offline [`@rhwp/core`](https://github.com/edwardkim/rhwp) WebAssembly engine (inlined gzip WASM), Page View (SVG) & Continuous Reading View (HTML), Hangul equation script to LaTeX, distribution & password-protected docs |
 | **TIFF Images** | `.tif`, `.tiff` | Pure-JS `utif2` decoder, single-page and multi-page thumbnail rail, fit/zoom/rotate (`±90°`), DPI/dimension metadata, PNG clipboard copy |
 
@@ -20,8 +20,9 @@
 - Converts OOXML OMML equations (`.docx`, `.pptx`) and Hangul equation scripts (`.hwp`, `.hwpx`) into clean `$...$` / `$$...$$` LaTeX.
 - Click any rendered equation or equation chip to copy its LaTeX source straight to the clipboard for pasting into Obsidian notes.
 
-### Legacy Media Decoding & Active Content Sanitization
-- Decodes embedded **TIFF**, **EMF / EMF+ / EMZ**, **WMF / WMZ**, **DIB / BMP**, and **SVG** assets completely offline.
+### Legacy Media, Fonts & Active Content Sanitization
+- Decodes embedded **TIFF**, **EMF / EMF+ / EMZ** (including composite EMF+ vector graphics, transforms, gradients, and multi-image layouts), **WMF / WMZ**, **DIB / BMP**, and **SVG** assets completely offline.
+- Extracts embedded Word/PowerPoint fonts (`.odttf`, `.ttf`, `.otf`), ships offline cross-platform font aliases, and normalizes legacy **Symbol / Wingdings / Webdings / MT Extra** glyphs to standard Unicode.
 - Strips **VBA macros** (`.docm`, `.dotm`, `.pptm`, `.potm`, `.xlsm`, `.xltm`), **ActiveX** controls, and **remote tracking pixels**; sanitizes rendered HTML and SVG with **DOMPurify** and displays a toolbar sanitization badge whenever active content was neutralized.
 - Supports ECMA-376 Agile/Standard password-encrypted OOXML files and password-protected Hangul documents via a masked password prompt.
 
