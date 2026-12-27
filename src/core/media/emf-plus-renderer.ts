@@ -872,7 +872,7 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 	};
 
 	const computeFontPx = (font: EmfPlusFont, t: EmfAffine, extraScaleY = 1): number => {
-		if (font.sizeUnit === 0) return Math.max(1, font.emSize * Math.hypot(t.m21, t.m22));
+		if (font.sizeUnit === 0 || font.sizeUnit === 2) return Math.max(1, font.emSize * Math.hypot(t.m21, t.m22));
 		const worldBase = mulMat(state.world, state.baseMat);
 		const worldScY = Math.hypot(worldBase.m21, worldBase.m22) || 1;
 		return Math.max(1, font.emSize * emfPlusUnitToPx(font.sizeUnit, dpiY) * worldScY * extraScaleY * Math.abs(devToSvg.m22));

@@ -2737,6 +2737,23 @@ describe("Composite EMF+ Vector & Image Rendering Engine", () => {
 		const rleDoc = new DOMParser().parseFromString(decodeMetafileToSvg(rleEmf, "emf").svgString, "image/svg+xml");
 		expect(rleDoc.getElementsByTagName("path")[0]?.getAttribute("d")).toBe("M10 10L30 10L30 30L10 30Z");
 
+		// 1l) UnitPixel font scales with SetPageTransform while physical UnitPoint font does not
+		const pageFontEmf = buildEmfFromRecords(200, 100, 0, 0, [
+			buildEmrCommentEmfPlus([
+				buildEmfPlusHeader(96, 96),
+				buildFontObj(2, 12, "Arial", { sizeUnit: 2, styleFlags: 0 }),
+				buildFontObj(3, 12, "Arial", { sizeUnit: 3, styleFlags: 0 }),
+				buildEmfPlusRecord(0x4030, 2, f32Buf([2])), // SetPageTransform(UnitPixel, 2)
+				buildDrawStringRec(2, 0xff000000, true, 0xffffffff, [0, 0, 80, 40], "Px"),
+				buildDrawStringRec(3, 0xff000000, true, 0xffffffff, [0, 40, 80, 40], "Pt"),
+				buildEmfPlusEof(),
+			]),
+		]);
+		const pageFontDoc = new DOMParser().parseFromString(decodeMetafileToSvg(pageFontEmf, "emf").svgString, "image/svg+xml");
+		const pageTexts = pageFontDoc.getElementsByTagName("text");
+		expect(pageTexts[0]?.getAttribute("font-size")).toBe("24");
+		expect(pageTexts[1]?.getAttribute("font-size")).toBe("16");
+
 		// 2) Transparent Clear erases prior shapes; translucent Clear replaces prior shapes
 		const clearTransparentEmf = buildEmfFromRecords(200, 100, 5080, 2540, [
 			buildEmrCommentEmfPlus([
