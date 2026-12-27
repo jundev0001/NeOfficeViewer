@@ -2632,6 +2632,19 @@ describe("Composite EMF+ Vector & Image Rendering Engine", () => {
 		const reflectedText = reflectedDoc.getElementsByTagName("text")[0];
 		expect(reflectedText?.getAttribute("transform")).toBe("matrix(-1 0 0 1 180 0)");
 
+		// 1g) Nonuniform horizontal scale(2, 1) measures layout width in pre-transform text space so wrapping triggers
+		const scaledWrapEmf = buildEmfFromRecords(200, 100, 0, 0, [
+			buildEmrCommentEmfPlus([
+				buildEmfPlusHeader(96, 96),
+				buildFontObj(2, 12, "Arial", { sizeUnit: 2, styleFlags: 0 }),
+				buildEmfPlusRecord(0x402e, 0, f32Buf([2, 1])),
+				buildDrawStringRec(2, 0xff000000, true, 0xffffffff, [0, 0, 40, 80], "aaaa aaaa"),
+				buildEmfPlusEof(),
+			]),
+		]);
+		const scaledWrapDoc = new DOMParser().parseFromString(decodeMetafileToSvg(scaledWrapEmf, "emf").svgString, "image/svg+xml");
+		expect(scaledWrapDoc.getElementsByTagName("text")[0]?.getElementsByTagName("tspan").length).toBeGreaterThan(1);
+
 		// 2) Transparent Clear erases prior shapes; translucent Clear replaces prior shapes
 		const clearTransparentEmf = buildEmfFromRecords(200, 100, 5080, 2540, [
 			buildEmrCommentEmfPlus([

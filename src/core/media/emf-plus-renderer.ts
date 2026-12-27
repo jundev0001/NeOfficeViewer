@@ -1203,7 +1203,7 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 								const noWrap = ((sf?.flags ?? 0) & 0x00001000) !== 0;
 								const lineLimit = ((sf?.flags ?? 0) & 0x00002000) !== 0;
 								const noClip = ((sf?.flags ?? 0) & 0x00004000) !== 0;
-								const maxLineW = !noWrap && lw > 0 ? lw * (Math.hypot(t.m11, t.m12) || 1) : 0;
+								const maxLineW = !noWrap && lw > 0 ? lw * (Math.hypot(t.m21, t.m22) || 1) : 0;
 								const charW = (ch: string): number => {
 									const cp = ch.codePointAt(0) ?? 32;
 									if (cp >= 0x1100) return fs * 0.95;
