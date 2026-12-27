@@ -268,13 +268,16 @@ export class WordRenderSession implements FormatRenderSession {
 			}
 			const saved = this.savedSectionInlineStyles.get(sec);
 			if (mode === "continuous") {
-				sec.style.width = "";
-				sec.style.minHeight = "";
-				sec.style.padding = "";
+				sec.style.removeProperty("width");
+				sec.style.removeProperty("min-height");
+				sec.style.removeProperty("padding");
 			} else if (saved) {
-				sec.style.width = saved.width;
-				sec.style.minHeight = saved.minHeight;
-				sec.style.padding = saved.padding;
+				if (saved.width) sec.style.setProperty("width", saved.width);
+				else sec.style.removeProperty("width");
+				if (saved.minHeight) sec.style.setProperty("min-height", saved.minHeight);
+				else sec.style.removeProperty("min-height");
+				if (saved.padding) sec.style.setProperty("padding", saved.padding);
+				else sec.style.removeProperty("padding");
 			}
 		}
 	}

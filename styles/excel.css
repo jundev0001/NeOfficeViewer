@@ -46,7 +46,8 @@
 .ne-excel-cell--italic { font-style: italic; }
 .ne-excel-cell--underline { text-decoration: underline; }
 .ne-excel-cell--strike { text-decoration: line-through; }
-.ne-excel-cell--underline.ne-excel-cell--strike { text-decoration: underline line-through; }
+.ne-excel-cell--underline.ne-excel-cell--strike { text-decoration: underline; }
+.ne-excel-cell--underline.ne-excel-cell--strike::after { content: ""; position: absolute; left: 6px; right: 6px; top: 50%; height: 1px; background-color: currentColor; pointer-events: none; }
 .ne-excel-cell--right { justify-content: flex-end; text-align: right; font-variant-numeric: tabular-nums; }
 .ne-excel-cell--center { justify-content: center; text-align: center; }
 .ne-excel-cell--valign-top { align-items: flex-start; }
