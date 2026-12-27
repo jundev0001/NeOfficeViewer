@@ -19,6 +19,7 @@ import {
 	highlightContainerMatches,
 	makeBtn,
 	makeEl,
+	resolveSafeMediaBlobDataUrl,
 	setCssVars,
 	showNotice,
 	unwrapMarks,
@@ -96,6 +97,142 @@ function ensureSvgRootNamespace(svgMarkup: string): string {
 		return `${openTag.replace(/\bxmlns\s*=\s*["'][^"']*["']/i, `xmlns="${SVG_NS}"`)}${rest}`;
 	}
 	return `${openTag.replace(/^<svg\b/i, `<svg xmlns="${SVG_NS}"`)}${rest}`;
+}
+
+export function classifyPptTouchSwipe(
+	dx: number,
+	dy: number,
+	elapsedMs: number,
+	currentZoom: number
+): -1 | 0 | 1 {
+	if (
+		!Number.isFinite(dx) ||
+		!Number.isFinite(dy) ||
+		!Number.isFinite(elapsedMs) ||
+		!Number.isFinite(currentZoom)
+	) {
+		return 0;
+	}
+	if (currentZoom > 1.05 || elapsedMs > 600 || elapsedMs < 0) return 0;
+	const absDx = Math.abs(dx);
+	if (absDx < 48 || absDx <= Math.abs(dy) * 1.5) return 0;
+	return dx < 0 ? 1 : -1;
+}
+
+const BLOB_CSS_URL_RE = /url\(\s*(["']?)(blob:[^\s"')]+)\1\s*\)/gi;
+
+function imageElementToPngDataUrl(img: HTMLImageElement): string | null {
+	const w = img.naturalWidth;
+	const h = img.naturalHeight;
+	if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return null;
+	try {
+		const canvas = createEl("canvas");
+		canvas.width = w;
+		canvas.height = h;
+		const ctx = canvas.getContext("2d");
+		if (!ctx) return null;
+		ctx.drawImage(img, 0, 0, w, h);
+		const url = canvas.toDataURL("image/png");
+		return url.startsWith("data:") ? url : null;
+	} catch {
+		return null;
+	}
+}
+
+async function resolveBlobUrlOffline(
+	url: string,
+	liveImages: ReadonlyMap<string, HTMLImageElement>
+): Promise<string | null> {
+	const registered = resolveSafeMediaBlobDataUrl(url);
+	if (registered) return registered;
+
+	const live = liveImages.get(url);
+	if (live && live.complete && live.naturalWidth > 0 && live.naturalHeight > 0) {
+		const encoded = imageElementToPngDataUrl(live);
+		if (encoded) return encoded;
+	}
+
+	if (typeof Image === "undefined") return null;
+	return await new Promise<string | null>((resolve) => {
+		const img = new Image();
+		img.onload = () => resolve(imageElementToPngDataUrl(img));
+		img.onerror = () => resolve(null);
+		img.src = url;
+	});
+}
+
+/**
+ * Clones `slideEl`, inlines any `blob:` image or CSS `url(blob:...)` references into `data:` URLs
+ * completely offline (without `fetch()` or `XMLHttpRequest`), and serializes to a self-contained SVG
+ * safe for rendering through `<img>` -> `<canvas>` PNG export.
+ */
+export async function buildSlidePngSvg(
+	slideEl: HTMLElement,
+	width: number,
+	height: number,
+	blobResolver?: (url: string) => Promise<string | null>
+): Promise<string> {
+	const snapshot = slideEl.cloneNode(true) as HTMLElement;
+	stripUnsafeNodesAndAttributes(snapshot);
+
+	const liveImages = new Map<string, HTMLImageElement>();
+	if (!blobResolver) {
+		for (const img of Array.from(slideEl.querySelectorAll<HTMLImageElement>("img[src]"))) {
+			const src = img.getAttribute("src") ?? "";
+			if (src.startsWith("blob:") && !liveImages.has(src)) {
+				liveImages.set(src, img);
+			}
+		}
+	}
+
+	const cache = new Map<string, Promise<string | null>>();
+	const resolveBlob = (url: string): Promise<string | null> => {
+		const cached = cache.get(url);
+		if (cached) return cached;
+		const promise = Promise.resolve(
+			blobResolver ? blobResolver(url) : resolveBlobUrlOffline(url, liveImages)
+		).catch(() => null);
+		cache.set(url, promise);
+		return promise;
+	};
+
+	const pending: Promise<void>[] = [];
+	const elements: Element[] = [snapshot, ...Array.from(snapshot.querySelectorAll("*"))];
+	for (const el of elements) {
+		const tag = el.localName.toLowerCase();
+		for (const attr of Array.from(el.attributes)) {
+			const value = attr.value;
+			if (!value.includes("blob:")) continue;
+			const attrName = attr.name.toLowerCase();
+			const attrLocal = attr.localName.toLowerCase();
+			if ((tag === "img" && attrName === "src") || (tag === "image" && attrLocal === "href")) {
+				if (value.startsWith("blob:")) {
+					pending.push(
+						resolveBlob(value).then((dataUrl) => {
+							if (dataUrl) attr.value = dataUrl;
+						})
+					);
+				}
+			} else if (attrName === "style" || attrName === "fill" || attrName === "stroke") {
+				const urls = Array.from(value.matchAll(BLOB_CSS_URL_RE), (match) => match[2] ?? "").filter(Boolean);
+				if (urls.length === 0) continue;
+				pending.push(
+					Promise.all(urls.map(resolveBlob)).then((resolved) => {
+						let idx = 0;
+						attr.value = value.replace(BLOB_CSS_URL_RE, (full) => {
+							const dataUrl = resolved[idx++];
+							return dataUrl ? `url("${dataUrl}")` : full;
+						});
+					})
+				);
+			}
+		}
+	}
+
+	if (pending.length > 0) {
+		await Promise.all(pending);
+	}
+	return buildSlideForeignObjectSvg(snapshot, width, height);
 }
 
 export function buildSlideForeignObjectSvg(slideEl: HTMLElement, width: number, height: number): string {
@@ -275,6 +412,16 @@ export class PptRenderSession implements FormatRenderSession {
 	private activeSearchMarks: HTMLElement[] = [];
 	private keydownListener: ((evt: KeyboardEvent) => void) | null = null;
 	private wheelListener: ((evt: WheelEvent) => void) | null = null;
+	private touchStartListener: ((evt: TouchEvent) => void) | null = null;
+	private touchMoveListener: ((evt: TouchEvent) => void) | null = null;
+	private touchEndListener: ((evt: TouchEvent) => void) | null = null;
+	private touchCancelListener: ((evt: TouchEvent) => void) | null = null;
+	private touchStartX: number | null = null;
+	private touchStartY: number | null = null;
+	private touchStartTime: number | null = null;
+	private touchMulti = false;
+	private pinchStartDist: number | null = null;
+	private pinchStartZoom = 1;
 	private railScrollListener: (() => void) | null = null;
 	private fullscreenDoc: Document | null = null;
 	private fullscreenChangeListener: (() => void) | null = null;
@@ -483,6 +630,14 @@ export class PptRenderSession implements FormatRenderSession {
 		return Date.now() < this.programmaticLockUntil;
 	}
 
+	private resetTouchState(): void {
+		this.touchStartX = null;
+		this.touchStartY = null;
+		this.touchStartTime = null;
+		this.touchMulti = false;
+		this.pinchStartDist = null;
+	}
+
 	private bindEvents(): void {
 		if (!this.isEmbedSingle) {
 			this.keydownListener = (evt: KeyboardEvent) => {
@@ -513,6 +668,88 @@ export class PptRenderSession implements FormatRenderSession {
 				this.setZoom(this.zoom + (evt.deltaY < 0 ? 0.1 : -0.1));
 			};
 			this.slideViewportEl.addEventListener("wheel", this.wheelListener, { passive: false });
+
+			this.touchStartListener = (evt: TouchEvent) => {
+				if (this.destroyed) return;
+				if (evt.touches.length === 1) {
+					const t0 = evt.touches[0];
+					if (!t0) return;
+					this.touchStartX = t0.clientX;
+					this.touchStartY = t0.clientY;
+					this.touchStartTime = Date.now();
+					this.touchMulti = false;
+					this.pinchStartDist = null;
+				} else if (evt.touches.length === 2) {
+					this.touchMulti = true;
+					const t0 = evt.touches[0];
+					const t1 = evt.touches[1];
+					if (t0 && t1) {
+						const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+						if (this.pinchStartDist === null && dist >= 10) {
+							this.pinchStartDist = dist;
+							this.pinchStartZoom = this.zoom;
+						}
+					}
+				} else if (evt.touches.length > 2) {
+					this.touchMulti = true;
+					this.pinchStartDist = null;
+				}
+			};
+			this.touchMoveListener = (evt: TouchEvent) => {
+				if (this.destroyed) return;
+				if (evt.touches.length === 2) {
+					this.touchMulti = true;
+					const t0 = evt.touches[0];
+					const t1 = evt.touches[1];
+					if (!t0 || !t1) return;
+					const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+					if (this.pinchStartDist === null && dist >= 10) {
+						this.pinchStartDist = dist;
+						this.pinchStartZoom = this.zoom;
+					}
+					if (this.pinchStartDist !== null && Number.isFinite(dist)) {
+						evt.preventDefault();
+						this.setZoom(this.pinchStartZoom * (dist / this.pinchStartDist));
+					}
+				} else if (evt.touches.length > 2) {
+					this.touchMulti = true;
+					this.pinchStartDist = null;
+				}
+			};
+			this.touchEndListener = (evt: TouchEvent) => {
+				if (this.destroyed) return;
+				if (evt.touches.length < 2) {
+					this.pinchStartDist = null;
+				}
+				if (evt.touches.length === 0) {
+					if (
+						!this.touchMulti &&
+						this.touchStartX !== null &&
+						this.touchStartY !== null &&
+						this.touchStartTime !== null
+					) {
+						const changed = evt.changedTouches[0];
+						if (changed) {
+							const dx = changed.clientX - this.touchStartX;
+							const dy = changed.clientY - this.touchStartY;
+							const elapsedMs = Date.now() - this.touchStartTime;
+							const dir = classifyPptTouchSwipe(dx, dy, elapsedMs, this.zoom);
+							if (dir !== 0) {
+								this.stepSlide(dir);
+							}
+						}
+					}
+					this.resetTouchState();
+				}
+			};
+			this.touchCancelListener = () => {
+				if (this.destroyed) return;
+				this.resetTouchState();
+			};
+			this.slideViewportEl.addEventListener("touchstart", this.touchStartListener, { passive: true });
+			this.slideViewportEl.addEventListener("touchmove", this.touchMoveListener, { passive: false });
+			this.slideViewportEl.addEventListener("touchend", this.touchEndListener, { passive: true });
+			this.slideViewportEl.addEventListener("touchcancel", this.touchCancelListener, { passive: true });
 		}
 		if (!this.isEmbedSingle && !this.isEmbedRange) {
 			const doc = this.rootEl.ownerDocument;
@@ -1088,7 +1325,8 @@ export class PptRenderSession implements FormatRenderSession {
 		if (copyBtn) copyBtn.disabled = true;
 
 		try {
-			const svgMarkup = buildSlideForeignObjectSvg(this.slideCanvasEl, baseWidth, baseHeight);
+			const svgMarkup = await buildSlidePngSvg(this.slideCanvasEl, baseWidth, baseHeight);
+			if (this.destroyed) return false;
 			const canvas = createEl("canvas");
 			canvas.width = targetWidth;
 			canvas.height = targetHeight;
@@ -1188,8 +1426,14 @@ export class PptRenderSession implements FormatRenderSession {
 		this.clearSearch();
 		if (this.keydownListener) this.rootEl.removeEventListener("keydown", this.keydownListener);
 		if (this.wheelListener) this.slideViewportEl.removeEventListener("wheel", this.wheelListener);
+		if (this.touchStartListener) this.slideViewportEl.removeEventListener("touchstart", this.touchStartListener);
+		if (this.touchMoveListener) this.slideViewportEl.removeEventListener("touchmove", this.touchMoveListener);
+		if (this.touchEndListener) this.slideViewportEl.removeEventListener("touchend", this.touchEndListener);
+		if (this.touchCancelListener) this.slideViewportEl.removeEventListener("touchcancel", this.touchCancelListener);
 		if (this.railEl && this.railScrollListener) this.railEl.removeEventListener("scroll", this.railScrollListener);
 		this.keydownListener = this.wheelListener = this.railScrollListener = null;
+		this.touchStartListener = this.touchMoveListener = this.touchEndListener = this.touchCancelListener = null;
+		this.resetTouchState();
 		this.resizeObserver?.disconnect();
 		this.resizeObserver = null;
 		this.activeSlideDispose?.();

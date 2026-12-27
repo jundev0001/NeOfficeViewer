@@ -1,4 +1,4 @@
-import type { TFile, WorkspaceLeaf } from "obsidian";
+import type { App, TFile, WorkspaceLeaf } from "obsidian";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	ALL_SUPPORTED_EXTENSIONS,
@@ -25,6 +25,11 @@ import {
 import { resolveLocale, t, TRANSLATIONS, type TranslationKey } from "../src/i18n";
 import { NeOfficeFileView, type default as NeOfficeViewerPlugin } from "../src/main";
 import { AdapterRegistry } from "../src/registry/adapter-registry";
+import {
+	DEFAULT_INDEX_MAX_FILE_BYTES,
+	VaultOfficeIndexer,
+	yieldToMainThread,
+} from "../src/search/vault-indexer";
 import {
 	DEFAULT_SETTINGS,
 	getEnabledExtensions,
@@ -859,5 +864,271 @@ describe("SharedDocumentCache & buffer fingerprinting", () => {
 		expect(buildDocumentCacheKey("xlsx", "sheets/q1.xlsx", smallA)).not.toBe(
 			buildDocumentCacheKey("xlsx", "sheets/q1.xlsx", smallEdited)
 		);
+	});
+
+	it("retains idle entries within maxIdleBytes and exposes accurate idleBytes and totalBytes", async () => {
+		const dispose = vi.fn();
+		const cache = new SharedDocumentCache<{ id: string; bytes: number }>({
+			maxIdleEntries: 5,
+			maxIdleBytes: 1000,
+			estimateBytes: (entry) => entry.bytes,
+			dispose,
+		});
+
+		// Max of estimateBytes(value) and caller-supplied estimatedBytes is stored.
+		const a = await cache.acquire("kA", "a.docx", () => Promise.resolve({ id: "A", bytes: 300 }), true, 200);
+		const b = await cache.acquire("kB", "b.docx", () => Promise.resolve({ id: "B", bytes: 250 }), true, 400);
+
+		expect(cache.totalBytes).toBe(700);
+		expect(cache.idleBytes).toBe(0);
+
+		a.release();
+		expect(cache.totalBytes).toBe(700);
+		expect(cache.idleBytes).toBe(300);
+
+		b.release();
+		expect(cache.totalBytes).toBe(700);
+		expect(cache.idleBytes).toBe(700);
+		expect(cache.size).toBe(2);
+		expect(dispose).not.toHaveBeenCalled();
+
+		cache.clear();
+		expect(cache.idleBytes).toBe(0);
+		expect(cache.totalBytes).toBe(0);
+	});
+
+	it("evicts LRU idle entries when idleBytes exceeds maxIdleBytes even below maxIdleEntries", async () => {
+		const dispose = vi.fn();
+		const cache = new SharedDocumentCache<{ id: string; bytes: number }>({
+			maxIdleEntries: 10,
+			maxIdleBytes: 1000,
+			estimateBytes: (entry) => entry.bytes,
+			dispose,
+		});
+
+		const a = await cache.acquire("kA", "a.pptx", () => Promise.resolve({ id: "A", bytes: 400 }));
+		const b = await cache.acquire("kB", "b.pptx", () => Promise.resolve({ id: "B", bytes: 400 }));
+		a.release();
+		b.release();
+
+		// Re-touch A so B is now the oldest idle entry.
+		const aTouch = await cache.acquire("kA", "a.pptx", () => Promise.resolve({ id: "A-dup", bytes: 400 }));
+		expect(aTouch.cacheHit).toBe(true);
+		aTouch.release();
+
+		// Acquiring and releasing C (500B) brings idleBytes to 1300 > 1000 while idleCount (3) < maxIdleEntries (10).
+		const c = await cache.acquire("kC", "c.pptx", () => Promise.resolve({ id: "C", bytes: 500 }));
+		expect(cache.totalBytes).toBe(1300);
+		expect(cache.idleBytes).toBe(800);
+		expect(dispose).not.toHaveBeenCalled();
+
+		c.release();
+		// Evicts B (400B) -> remaining A (400B) + C (500B) = 900B <= 1000B.
+		expect(dispose).toHaveBeenCalledTimes(1);
+		expect(dispose).toHaveBeenCalledWith({ id: "B", bytes: 400 });
+		expect(cache.size).toBe(2);
+		expect(cache.idleBytes).toBe(900);
+		expect(cache.totalBytes).toBe(900);
+
+		const checkA = await cache.acquire("kA", "a.pptx", () => Promise.resolve({ id: "A-new", bytes: 400 }));
+		const checkC = await cache.acquire("kC", "c.pptx", () => Promise.resolve({ id: "C-new", bytes: 500 }));
+		expect(checkA.cacheHit).toBe(true);
+		expect(checkC.cacheHit).toBe(true);
+		checkA.release();
+		checkC.release();
+		cache.clear();
+	});
+
+	it("never evicts active entries above maxIdleBytes and immediately disposes an oversized entry on last release", async () => {
+		const dispose = vi.fn();
+		const cache = new SharedDocumentCache<{ id: string; bytes: number }>({
+			maxIdleEntries: 5,
+			maxIdleBytes: 1000,
+			estimateBytes: (entry) => entry.bytes,
+			dispose,
+		});
+
+		const warm = await cache.acquire("kWarm", "warm.xlsx", () => Promise.resolve({ id: "warm", bytes: 300 }));
+		warm.release();
+		expect(cache.idleBytes).toBe(300);
+
+		const huge1 = await cache.acquire("kHuge", "huge.pptx", () => Promise.resolve({ id: "huge", bytes: 2500 }));
+		const huge2 = await cache.acquire("kHuge", "huge.pptx", () => Promise.resolve({ id: "huge-dup", bytes: 2500 }));
+		expect(huge2.cacheHit).toBe(true);
+		expect(cache.totalBytes).toBe(2800);
+		expect(cache.idleBytes).toBe(300);
+		expect(dispose).not.toHaveBeenCalled();
+
+		// First release still leaves one active lease; huge entry must remain intact.
+		huge1.release();
+		expect(dispose).not.toHaveBeenCalled();
+		expect(cache.totalBytes).toBe(2800);
+		expect(cache.idleBytes).toBe(300);
+
+		// Last release immediately evicts and disposes the oversized entry without evicting the warm within-budget entry.
+		huge2.release();
+		expect(dispose).toHaveBeenCalledTimes(1);
+		expect(dispose).toHaveBeenCalledWith({ id: "huge", bytes: 2500 });
+		expect(cache.size).toBe(1);
+		expect(cache.idleBytes).toBe(300);
+		expect(cache.totalBytes).toBe(300);
+
+		const warmCheck = await cache.acquire("kWarm", "warm.xlsx", () => Promise.resolve({ id: "warm-new", bytes: 300 }));
+		expect(warmCheck.cacheHit).toBe(true);
+		warmCheck.release();
+		cache.clear();
+	});
+});
+
+describe("VaultOfficeIndexer oversized-file guard & main-thread yield", () => {
+	it("skips oversized files without readBinary, caches their signature, removes stale records, and indexes smaller files", async () => {
+		expect(DEFAULT_INDEX_MAX_FILE_BYTES).toBe(40 * 1024 * 1024);
+
+		const smallFile = {
+			path: "docs/small.docx",
+			name: "small.docx",
+			extension: "docx",
+			stat: { mtime: 100, ctime: 100, size: 500 },
+		} as TFile;
+		const oversizedFile = {
+			path: "decks/huge.pptx",
+			name: "huge.pptx",
+			extension: "pptx",
+			stat: { mtime: 200, ctime: 200, size: 5000 },
+		} as TFile;
+		const files: TFile[] = [smallFile, oversizedFile];
+
+		const readBinary = vi.fn((file: TFile) => Promise.resolve(new ArrayBuffer(file.stat.size)));
+		const app = {
+			vault: {
+				getFiles: () => files,
+				readBinary,
+			},
+		} as unknown as App;
+
+		const extractWord = vi.fn(
+			(_data: ArrayBuffer, filePath: string, _ext: OfficeExtension, mtime: number, size: number) =>
+				Promise.resolve<IndexedDocumentRecord>({
+					path: filePath,
+					mtime,
+					size,
+					family: "word",
+					title: "Small Doc",
+					sections: [{ locationLabel: "Page 1", subpath: "#page=1", text: "Small content" }],
+				})
+		);
+		const extractPpt = vi.fn(
+			(_data: ArrayBuffer, filePath: string, _ext: OfficeExtension, mtime: number, size: number) =>
+				Promise.resolve<IndexedDocumentRecord>({
+					path: filePath,
+					mtime,
+					size,
+					family: "ppt",
+					title: "Huge Deck",
+					sections: [{ locationLabel: "Slide 1", subpath: "#slide=1", text: "Deck content" }],
+				})
+		);
+
+		const registry = new AdapterRegistry();
+		registry.registerFormatAdapter({
+			id: "word",
+			family: "word",
+			extensions: ["docx"],
+			render: () => Promise.reject(new Error("unused")),
+			extractIndexData: extractWord,
+		});
+		registry.registerFormatAdapter({
+			id: "ppt",
+			family: "ppt",
+			extensions: ["pptx"],
+			render: () => Promise.reject(new Error("unused")),
+			extractIndexData: extractPpt,
+		});
+
+		const cache = new NeOfficeCacheStore({ vaultId: "indexer-oversized-test", forceMemory: true });
+		// Seed a stale record for the now-oversized file to verify it gets purged.
+		await cache.putIndexRecord({
+			path: oversizedFile.path,
+			mtime: 150,
+			size: 800,
+			family: "ppt",
+			title: "Old Small Deck",
+			sections: [{ locationLabel: "Slide 1", subpath: "#slide=1", text: "Stale text" }],
+		});
+
+		const indexer = new VaultOfficeIndexer({ app, registry, cache, settings: DEFAULT_SETTINGS });
+		const progressPaths: string[] = [];
+
+		const pass1 = await indexer.syncVaultIndex({
+			maxFileSizeBytes: 1024,
+			yieldBetweenFiles: false,
+			onProgress: (p) => {
+				if (p.currentPath) progressPaths.push(p.currentPath);
+			},
+		});
+
+		expect(pass1).toEqual({
+			totalFiles: 2,
+			indexedCount: 1,
+			skippedCachedCount: 0,
+			skippedFailedCount: 0,
+			skippedOversizedCount: 1,
+			removedCount: 1,
+		});
+		expect(readBinary).toHaveBeenCalledTimes(1);
+		expect(readBinary).toHaveBeenCalledWith(smallFile);
+		expect(extractWord).toHaveBeenCalledTimes(1);
+		expect(extractPpt).not.toHaveBeenCalled();
+		expect(progressPaths).toEqual(["docs/small.docx", "decks/huge.pptx"]);
+		expect(await cache.getIndexRecord(smallFile.path)).not.toBeNull();
+		expect(await cache.getIndexRecord(oversizedFile.path)).toBeNull();
+
+		// Second sync with unchanged signatures counts both the indexed file and cached oversized file as cached.
+		readBinary.mockClear();
+		const pass2 = await indexer.syncVaultIndex({
+			maxFileSizeBytes: 1024,
+			yieldBetweenFiles: false,
+		});
+		expect(pass2).toEqual({
+			totalFiles: 2,
+			indexedCount: 0,
+			skippedCachedCount: 2,
+			skippedFailedCount: 0,
+			skippedOversizedCount: 0,
+			removedCount: 0,
+		});
+		expect(readBinary).not.toHaveBeenCalled();
+
+		// Disabling the guard with Infinity + forceReindex allows indexing the large file.
+		const pass3 = await indexer.syncVaultIndex({
+			maxFileSizeBytes: Infinity,
+			forceReindex: true,
+			yieldBetweenFiles: false,
+		});
+		expect(pass3.indexedCount).toBe(2);
+		expect(pass3.skippedOversizedCount).toBe(0);
+		expect(readBinary).toHaveBeenCalledTimes(2);
+		expect(extractPpt).toHaveBeenCalledTimes(1);
+
+		indexer.dispose();
+		cache.close();
+	});
+
+	it("yieldToMainThread() resolves cleanly both with and without globalThis.scheduler.yield", async () => {
+		const schedulerYield = vi.fn(() => Promise.resolve());
+		vi.stubGlobal("scheduler", { yield: schedulerYield });
+		try {
+			await expect(yieldToMainThread()).resolves.toBeUndefined();
+			expect(schedulerYield).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+
+		vi.stubGlobal("scheduler", undefined);
+		try {
+			await expect(yieldToMainThread()).resolves.toBeUndefined();
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 });

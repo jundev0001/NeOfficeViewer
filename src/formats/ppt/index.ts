@@ -24,6 +24,7 @@ const PPT_EXTENSIONS: readonly PptExtension[] = ["pptx", "pptm", "ppsx", "potx",
 
 const pptDeckCache = new SharedDocumentCache<LoadedPptDeck>({
 	maxIdleEntries: 3,
+	maxIdleBytes: 96 * 1024 * 1024,
 	dispose: (deck) => deck.disposeDeck(),
 });
 
@@ -45,7 +46,8 @@ const acquireDeckLease = (context: FormatRenderContext): Promise<CachedDocumentL
 		buildDocumentCacheKey(context.extension, context.filePath, context.data),
 		context.filePath,
 		() => loadDeckForExtension(context.data, context.extension, context.password, context.requestPassword),
-		cacheable
+		cacheable,
+		Math.max(context.data.byteLength * 2, 256 * 1024)
 	);
 };
 
