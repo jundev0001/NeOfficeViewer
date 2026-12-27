@@ -24,6 +24,7 @@ import {
 	setRhwpWasmBytesForTest,
 	setRhwpWasmGzipForTest,
 } from "../src/formats/hwp";
+import { hwpTableRowsToMarkdown } from "../src/formats/hwp/hwp-content";
 import { decodeBase91ToBytes, decodeEmbeddedPayload } from "../src/formats/hwp/rhwp-loader";
 import { TiffFormatAdapter } from "../src/formats/tiff";
 import NeOfficeViewerPlugin from "../src/main";
@@ -867,6 +868,49 @@ describe("HwpFormatAdapter (.hwpx / .hwp) viewer, equations, embeds & disposal",
 		} finally {
 			multiSecDoc.free();
 		}
+	});
+
+	it("formats Hangul table rows into GFM Markdown and copies Markdown from Continuous View copy-table button", async () => {
+		expect(hwpTableRowsToMarkdown([])).toBe("");
+		expect(hwpTableRowsToMarkdown([[], []])).toBe("");
+		expect(hwpTableRowsToMarkdown([["항목", "값"]])).toBe("| 항목 | 값 |\n| --- | --- |");
+		expect(
+			hwpTableRowsToMarkdown([
+				["항목", "설명 | 비고"],
+				["매출액", "120억원\n연간", "확정"],
+			])
+		).toBe("| 항목 | 설명 \\| 비고 |  |\n| --- | --- | --- |\n| 매출액 | 120억원 연간 | 확정 |");
+
+		const clipboardWriteText = vi.fn().mockResolvedValue(undefined);
+		Object.defineProperty(navigator, "clipboard", {
+			value: { writeText: clipboardWriteText },
+			configurable: true,
+		});
+
+		const adapter = new HwpFormatAdapter();
+		const context = createRenderContext({
+			data: toExactArrayBuffer(hwpxBytes),
+			filePath: "docs/table-copy.hwpx",
+			fileName: "table-copy.hwpx",
+			extension: "hwpx",
+			wordLayout: "continuous",
+		});
+
+		const session = await adapter.render(context);
+		activeSessions.push(session);
+
+		const tableWrap = context.containerEl.querySelector<HTMLElement>(".ne-hwp-flow-table-wrap");
+		expect(tableWrap).not.toBeNull();
+		expect(tableWrap?.querySelector("table.ne-hwp-flow-table")).not.toBeNull();
+
+		const copyBtn = tableWrap?.querySelector<HTMLButtonElement>(".ne-hwp-table-copy-btn");
+		expect(copyBtn).not.toBeNull();
+		expect(copyBtn?.textContent).toBe("Copy table");
+
+		copyBtn?.click();
+		await Promise.resolve();
+		expect(clipboardWriteText).toHaveBeenCalledTimes(1);
+		expect(clipboardWriteText).toHaveBeenCalledWith("| 항목 | 값 |\n| --- | --- |\n| 매출액 | 120억원 |");
 	});
 });
 

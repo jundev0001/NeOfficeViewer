@@ -1,12 +1,16 @@
 import { clamp, clearElement, makeEl, setCssVars } from "../../utils/dom";
 import {
 	buildCumulativeOffsets,
+	buildProjectedRowIndices,
 	colIndexToLetter,
 	findOffsetIndex,
+	getSheetHeaderRowCount,
 	normalizeRange,
 	type CellBorderEdge,
 	type CellCoord,
 	type CellRange,
+	type ExcelSortDirection,
+	type ExcelSortState,
 	type ParsedSheetModel,
 } from "./excel-utils";
 
@@ -21,6 +25,7 @@ const MAX_COL_WIDTH_PX = 640;
 export interface VirtualGridCallbacks {
 	onSelectionChange: (anchor: CellCoord, range: CellRange) => void;
 	onNavigateHyperlink?: (target: string) => void;
+	onViewChange?: () => void;
 }
 
 function formatBorderCss(edge: CellBorderEdge): string {
@@ -72,6 +77,13 @@ export class VirtualExcelGrid {
 	private readonly callbacks: VirtualGridCallbacks;
 	private sheet: ParsedSheetModel;
 	private merges: MergeLookup;
+	private visibleRows: number[] | null = null;
+	private projectedRowHeights: Float64Array | null = null;
+	private projectedRowOffsets: Float64Array | null = null;
+	private sortCol: number | null = null;
+	private sortDir: ExcelSortDirection | null = null;
+	private filterQuery = "";
+	private filterNeedle = "";
 	private anchor: CellCoord = { r: 0, c: 0 };
 	private focus: CellCoord = { r: 0, c: 0 };
 	private selection: CellRange = { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
@@ -127,13 +139,14 @@ export class VirtualExcelGrid {
 		this.containerEl.ownerDocument.addEventListener("mouseup", this.pointerUpListener);
 
 		this.keydownListener = (evt: KeyboardEvent) => {
-			if (this.destroyed || this.sheet.rowCount === 0 || this.sheet.colCount === 0) return;
+			const activeRowCount = this.getVisibleRowCount();
+			if (this.destroyed || activeRowCount === 0 || this.sheet.colCount === 0) return;
 			const dr = evt.key === "ArrowDown" ? 1 : evt.key === "ArrowUp" ? -1 : 0;
 			const dc = evt.key === "ArrowRight" ? 1 : evt.key === "ArrowLeft" ? -1 : 0;
 			if (dr === 0 && dc === 0) return;
 			evt.preventDefault();
 			const base = evt.shiftKey ? this.focus : this.anchor;
-			const next: CellCoord = { r: clamp(base.r + dr, 0, this.sheet.rowCount - 1), c: clamp(base.c + dc, 0, this.sheet.colCount - 1) };
+			const next: CellCoord = { r: clamp(base.r + dr, 0, activeRowCount - 1), c: clamp(base.c + dc, 0, this.sheet.colCount - 1) };
 			this.focus = next;
 			if (evt.shiftKey) this.selection = normalizeRange({ s: this.anchor, e: next });
 			else { this.anchor = next; this.selection = { s: { ...next }, e: { ...next } }; }
@@ -148,19 +161,158 @@ export class VirtualExcelGrid {
 		}
 	}
 
+	private getActiveRowHeights(): Float64Array {
+		return this.projectedRowHeights ?? this.sheet.rowHeights;
+	}
+
+	private getActiveRowOffsets(): Float64Array {
+		return this.projectedRowOffsets ?? this.sheet.rowOffsets;
+	}
+
+	private getEffectiveFrozenRows(): number {
+		return Math.min(this.sheet.frozenRows, this.getVisibleRowCount());
+	}
+
 	private applySheetGeometry(): void {
+		const rowCount = this.getVisibleRowCount();
+		const rowOffsets = this.getActiveRowOffsets();
+		const frozenRows = this.getEffectiveFrozenRows();
 		setCssVars(this.canvasSizerEl, {
 			"--ne-grid-width": `${ROW_HEADER_W + (this.sheet.colOffsets[this.sheet.colCount] ?? 0)}px`,
-			"--ne-grid-height": `${COL_HEADER_H + (this.sheet.rowOffsets[this.sheet.rowCount] ?? 0)}px`,
+			"--ne-grid-height": `${COL_HEADER_H + (rowOffsets[rowCount] ?? 0)}px`,
 			"--ne-frozen-w": `${this.sheet.colOffsets[this.sheet.frozenCols] ?? 0}px`,
-			"--ne-frozen-h": `${this.sheet.rowOffsets[this.sheet.frozenRows] ?? 0}px`,
+			"--ne-frozen-h": `${rowOffsets[frozenRows] ?? 0}px`,
 		});
+	}
+
+	private rebuildRowProjection(): void {
+		const projected = buildProjectedRowIndices(this.sheet, this.sortCol, this.sortDir, this.filterNeedle);
+		this.visibleRows = projected;
+		if (!projected) {
+			this.projectedRowHeights = null;
+			this.projectedRowOffsets = null;
+			return;
+		}
+		const heights = new Float64Array(projected.length);
+		for (let i = 0; i < projected.length; i += 1) {
+			heights[i] = this.sheet.rowHeights[projected[i]!] ?? 0;
+		}
+		this.projectedRowHeights = heights;
+		this.projectedRowOffsets = buildCumulativeOffsets(heights);
+	}
+
+	private clampSelectionToVisibleRows(): void {
+		const rowCount = this.getVisibleRowCount();
+		const colCount = this.sheet.colCount;
+		if (rowCount === 0 || colCount === 0) {
+			this.anchor = { r: 0, c: 0 };
+			this.focus = { r: 0, c: 0 };
+			this.selection = { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
+			return;
+		}
+		const maxR = rowCount - 1;
+		const maxC = colCount - 1;
+		if (this.anchor.r > maxR || this.selection.e.r > maxR) {
+			const c = clamp(this.anchor.c, 0, maxC);
+			this.anchor = { r: 0, c };
+			this.focus = { r: 0, c };
+			this.selection = { s: { r: 0, c }, e: { r: 0, c } };
+			return;
+		}
+		this.anchor = { r: clamp(this.anchor.r, 0, maxR), c: clamp(this.anchor.c, 0, maxC) };
+		this.focus = { r: clamp(this.focus.r, 0, maxR), c: clamp(this.focus.c, 0, maxC) };
+		this.selection = normalizeRange({
+			s: { r: clamp(this.selection.s.r, 0, maxR), c: clamp(this.selection.s.c, 0, maxC) },
+			e: { r: clamp(this.selection.e.r, 0, maxR), c: clamp(this.selection.e.c, 0, maxC) },
+		});
+	}
+
+	private applyProjectionChange(): void {
+		this.rebuildRowProjection();
+		this.scrollViewportEl.scrollTop = 0;
+		this.clampSelectionToVisibleRows();
+		this.applySheetGeometry();
+		this.renderWindow();
+		this.callbacks.onSelectionChange(this.anchor, this.selection);
+		this.callbacks.onViewChange?.();
+	}
+
+	setSort(col: number | null, dir: ExcelSortDirection | null): void {
+		if (this.destroyed) return;
+		const valid = col !== null && dir !== null && col >= 0 && col < this.sheet.colCount;
+		const nextCol = valid ? col : null;
+		const nextDir = valid ? dir : null;
+		if (this.sortCol === nextCol && this.sortDir === nextDir) return;
+		this.sortCol = nextCol;
+		this.sortDir = nextDir;
+		this.applyProjectionChange();
+	}
+
+	private cycleColumnSort(colIndex: number): void {
+		if (this.sortCol !== colIndex || this.sortDir === null) {
+			this.setSort(colIndex, "asc");
+		} else if (this.sortDir === "asc") {
+			this.setSort(colIndex, "desc");
+		} else {
+			this.setSort(null, null);
+		}
+	}
+
+	setRowFilter(query: string): void {
+		if (this.destroyed) return;
+		const nextNeedle = query.trim().toLowerCase();
+		if (this.filterNeedle === nextNeedle) {
+			this.filterQuery = query;
+			return;
+		}
+		this.filterQuery = query;
+		this.filterNeedle = nextNeedle;
+		this.applyProjectionChange();
+	}
+
+	getSortState(): ExcelSortState {
+		return { col: this.sortCol, dir: this.sortDir };
+	}
+
+	getRowFilter(): string {
+		return this.filterQuery;
+	}
+
+	getVisibleRowCount(): number {
+		return this.visibleRows ? this.visibleRows.length : this.sheet.rowCount;
+	}
+
+	getVisibleRows(): readonly number[] | null {
+		return this.visibleRows;
+	}
+
+	getFilterCounts(): { matched: number; total: number; active: boolean } {
+		const headerRows = getSheetHeaderRowCount(this.sheet);
+		const total = Math.max(0, this.sheet.rowCount - headerRows);
+		const matched = Math.max(0, this.getVisibleRowCount() - headerRows);
+		return { matched, total, active: this.filterNeedle.length > 0 };
+	}
+
+	mapVisualRowToSheetRow(visualRow: number): number {
+		return this.visibleRows ? (this.visibleRows[visualRow] ?? visualRow) : visualRow;
+	}
+
+	mapSheetRowToVisualRow(sheetRow: number): number {
+		if (!this.visibleRows) return sheetRow >= 0 && sheetRow < this.sheet.rowCount ? sheetRow : -1;
+		return this.visibleRows.indexOf(sheetRow);
 	}
 
 	setSheet(sheet: ParsedSheetModel): void {
 		this.stopColumnResize();
 		this.sheet = sheet;
 		this.merges = buildMergeLookup(sheet.merges);
+		this.visibleRows = null;
+		this.projectedRowHeights = null;
+		this.projectedRowOffsets = null;
+		this.sortCol = null;
+		this.sortDir = null;
+		this.filterQuery = "";
+		this.filterNeedle = "";
 		this.anchor = { r: 0, c: 0 };
 		this.focus = { r: 0, c: 0 };
 		this.selection = { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
@@ -169,16 +321,18 @@ export class VirtualExcelGrid {
 		this.applySheetGeometry();
 		this.renderWindow();
 		this.callbacks.onSelectionChange(this.anchor, this.selection);
+		this.callbacks.onViewChange?.();
 	}
 
 	getSelection(): { anchor: CellCoord; range: CellRange } { return { anchor: this.anchor, range: this.selection }; }
 
 	selectRange(range: CellRange, scrollIntoView = true): void {
-		if (this.sheet.rowCount === 0 || this.sheet.colCount === 0) return;
+		const activeRowCount = this.getVisibleRowCount();
+		if (activeRowCount === 0 || this.sheet.colCount === 0) return;
 		const norm = normalizeRange(range);
 		const clamped: CellRange = {
-			s: { r: clamp(norm.s.r, 0, this.sheet.rowCount - 1), c: clamp(norm.s.c, 0, this.sheet.colCount - 1) },
-			e: { r: clamp(norm.e.r, 0, this.sheet.rowCount - 1), c: clamp(norm.e.c, 0, this.sheet.colCount - 1) },
+			s: { r: clamp(norm.s.r, 0, activeRowCount - 1), c: clamp(norm.s.c, 0, this.sheet.colCount - 1) },
+			e: { r: clamp(norm.e.r, 0, activeRowCount - 1), c: clamp(norm.e.c, 0, this.sheet.colCount - 1) },
 		};
 		this.anchor = { ...clamped.s };
 		this.focus = { ...clamped.e };
@@ -190,13 +344,21 @@ export class VirtualExcelGrid {
 
 	setHighlightedCell(coord: CellCoord | null): void {
 		this.highlightedCell = coord;
-		if (coord) this.selectRange({ s: coord, e: coord }, true);
-		else this.renderWindow();
+		if (coord) {
+			const visualR = this.mapSheetRowToVisualRow(coord.r);
+			if (visualR >= 0) {
+				this.selectRange({ s: { r: visualR, c: coord.c }, e: { r: visualR, c: coord.c } }, true);
+			} else {
+				this.renderWindow();
+			}
+		} else {
+			this.renderWindow();
+		}
 	}
 
 	scrollCellIntoView(r: number, c: number): void {
 		const targetX = this.sheet.colOffsets[c] ?? 0;
-		const targetY = this.sheet.rowOffsets[r] ?? 0;
+		const targetY = this.getActiveRowOffsets()[r] ?? 0;
 		const usableW = Math.max(100, (this.scrollViewportEl.clientWidth || DEFAULT_VIEW_W) - ROW_HEADER_W);
 		const usableH = Math.max(100, (this.scrollViewportEl.clientHeight || DEFAULT_VIEW_H) - COL_HEADER_H);
 		if (targetY < this.scrollViewportEl.scrollTop || targetY > this.scrollViewportEl.scrollTop + usableH - 30) {
@@ -207,12 +369,19 @@ export class VirtualExcelGrid {
 		}
 	}
 
-	private createCellElement(doc: Document, r: number, c: number, x: number, y: number, width: number, height: number, isMerged: boolean): HTMLElement {
-		const cell = this.sheet.getCell(r, c);
+	private createCellElement(doc: Document, visualR: number, actualR: number, c: number, x: number, y: number, width: number, height: number, isMerged: boolean): HTMLElement {
+		const cell = this.sheet.getCell(actualR, c);
 		const link = cell?.hyperlink;
-		const el = makeEl(doc, "div", "ne-excel-cell", link ? undefined : (cell?.text ?? ""), { role: "gridcell", "data-r": String(r), "data-c": String(c) });
+		const st = cell?.style;
+		const hasDualUnderlineStrike = Boolean(st?.underline && st?.strike);
+		const useStrikeSpan = hasDualUnderlineStrike || Boolean(link && st?.strike);
+		const cellText = cell?.text ?? "";
+		const cellAttrs: Record<string, string> = this.visibleRows
+			? { role: "gridcell", "data-r": String(visualR), "data-sheet-r": String(actualR), "data-c": String(c) }
+			: { role: "gridcell", "data-r": String(visualR), "data-c": String(c) };
+		const el = makeEl(doc, "div", "ne-excel-cell", link || useStrikeSpan ? undefined : cellText, cellAttrs);
 		if (link) {
-			const linkText = cell?.text || link.target;
+			const linkText = cellText || link.target;
 			const attrs: Record<string, string> = { href: link.target };
 			if (link.tooltip) attrs.title = link.tooltip;
 			if (link.internal) {
@@ -221,7 +390,10 @@ export class VirtualExcelGrid {
 				attrs.target = "_blank";
 				attrs.rel = "noopener noreferrer";
 			}
-			const anchorEl = makeEl(doc, "a", "ne-excel-link", linkText, attrs);
+			const anchorEl = makeEl(doc, "a", "ne-excel-link", useStrikeSpan ? undefined : linkText, attrs);
+			if (useStrikeSpan) {
+				anchorEl.appendChild(createSpan({ cls: "ne-excel-strike-text", text: linkText }));
+			}
 			anchorEl.addEventListener("mousedown", (evt: MouseEvent) => {
 				evt.stopPropagation();
 			});
@@ -232,19 +404,20 @@ export class VirtualExcelGrid {
 				});
 			}
 			el.appendChild(anchorEl);
+		} else if (useStrikeSpan && cellText) {
+			el.appendChild(createSpan({ cls: "ne-excel-strike-text", text: cellText }));
 		}
 		if (isMerged) el.classList.add("ne-excel-cell--merged");
-		if (r >= this.selection.s.r && r <= this.selection.e.r && c >= this.selection.s.c && c <= this.selection.e.c) el.classList.add("is-selected");
-		if (r === this.anchor.r && c === this.anchor.c) el.classList.add("is-anchor");
-		if (this.highlightedCell?.r === r && this.highlightedCell.c === c) el.classList.add("is-search-hit");
+		if (visualR >= this.selection.s.r && visualR <= this.selection.e.r && c >= this.selection.s.c && c <= this.selection.e.c) el.classList.add("is-selected");
+		if (visualR === this.anchor.r && c === this.anchor.c) el.classList.add("is-anchor");
+		if (this.highlightedCell?.r === actualR && this.highlightedCell.c === c) el.classList.add("is-search-hit");
 		setCssVars(el, { "--ne-x": `${x}px`, "--ne-y": `${y}px`, "--ne-w": `${width}px`, "--ne-h": `${height}px` });
 
-		const st = cell?.style;
 		if (st) {
 			if (st.bold) el.classList.add("ne-excel-cell--bold");
 			if (st.italic) el.classList.add("ne-excel-cell--italic");
 			if (st.underline) el.classList.add("ne-excel-cell--underline");
-			if (st.strike) el.classList.add("ne-excel-cell--strike");
+			if (st.strike && !useStrikeSpan) el.classList.add("ne-excel-cell--strike");
 			if (st.align === "right" || st.align === "center") el.classList.add(`ne-excel-cell--${st.align}`);
 			if (st.valign === "top" || st.valign === "middle" || st.valign === "bottom") el.classList.add(`ne-excel-cell--valign-${st.valign}`);
 			if (st.wrapText) el.classList.add("ne-excel-cell--wrap");
@@ -259,15 +432,15 @@ export class VirtualExcelGrid {
 		}
 		el.addEventListener("mousedown", (evt: MouseEvent) => {
 			if (evt.button !== 0) return;
-			this.focus = { r, c };
+			this.focus = { r: visualR, c };
 			if (evt.shiftKey) this.selection = normalizeRange({ s: this.anchor, e: this.focus });
-			else { this.anchor = { r, c }; this.selection = { s: { r, c }, e: { r, c } }; this.isPointerSelecting = true; }
+			else { this.anchor = { r: visualR, c }; this.selection = { s: { r: visualR, c }, e: { r: visualR, c } }; this.isPointerSelecting = true; }
 			this.renderWindow();
 			this.callbacks.onSelectionChange(this.anchor, this.selection);
 		});
 		el.addEventListener("mouseenter", () => {
 			if (!this.isPointerSelecting) return;
-			this.focus = { r, c };
+			this.focus = { r: visualR, c };
 			this.selection = normalizeRange({ s: this.anchor, e: this.focus });
 			this.renderWindow();
 			this.callbacks.onSelectionChange(this.anchor, this.selection);
@@ -280,33 +453,53 @@ export class VirtualExcelGrid {
 		if (rowEnd < rowStart || colEnd < colStart) return;
 		const fragment = createFragment();
 		const renderedMergeOrigins = new Set<string>();
+		const rowHeights = this.getActiveRowHeights();
+		const rowOffsets = this.getActiveRowOffsets();
+		const isProjected = this.visibleRows !== null;
+		const headerRows = isProjected ? getSheetHeaderRowCount(this.sheet) : 0;
 
-		const renderMergedCell = (merge: CellRange): void => {
+		const renderMergedCell = (merge: CellRange, visualRowForHorizontal: number): void => {
 			const originKey = cellKey(merge.s.r, merge.s.c);
 			if (renderedMergeOrigins.has(originKey)) return;
-			const sR = clamp(merge.s.r, 0, this.sheet.rowCount - 1);
 			const sC = clamp(merge.s.c, 0, this.sheet.colCount - 1);
-			const eR = clamp(merge.e.r, sR, this.sheet.rowCount - 1);
 			const eC = clamp(merge.e.c, sC, this.sheet.colCount - 1);
 			const w = (this.sheet.colOffsets[eC + 1] ?? 0) - (this.sheet.colOffsets[sC] ?? 0);
-			const h = (this.sheet.rowOffsets[eR + 1] ?? 0) - (this.sheet.rowOffsets[sR] ?? 0);
-			if (w <= 0 || h <= 0) return;
-			renderedMergeOrigins.add(originKey);
-			fragment.appendChild(this.createCellElement(doc, sR, sC, (this.sheet.colOffsets[sC] ?? 0) + ROW_HEADER_W, (this.sheet.rowOffsets[sR] ?? 0) + COL_HEADER_H, w, h, true));
+			if (w <= 0) return;
+
+			if (!isProjected || merge.e.r < headerRows) {
+				const sR = clamp(merge.s.r, 0, this.sheet.rowCount - 1);
+				const eR = clamp(merge.e.r, sR, this.sheet.rowCount - 1);
+				const h = (rowOffsets[eR + 1] ?? 0) - (rowOffsets[sR] ?? 0);
+				if (h <= 0) return;
+				renderedMergeOrigins.add(originKey);
+				fragment.appendChild(this.createCellElement(doc, sR, sR, sC, (this.sheet.colOffsets[sC] ?? 0) + ROW_HEADER_W, (rowOffsets[sR] ?? 0) + COL_HEADER_H, w, h, true));
+				return;
+			}
+
+			if (merge.s.r === merge.e.r) {
+				const h = rowHeights[visualRowForHorizontal] ?? 0;
+				if (h <= 0) return;
+				renderedMergeOrigins.add(originKey);
+				fragment.appendChild(this.createCellElement(doc, visualRowForHorizontal, merge.s.r, sC, (this.sheet.colOffsets[sC] ?? 0) + ROW_HEADER_W, (rowOffsets[visualRowForHorizontal] ?? 0) + COL_HEADER_H, w, h, true));
+			}
 		};
 
-		for (let r = rowStart; r <= rowEnd; r += 1) {
-			const rowH = this.sheet.rowHeights[r] ?? 0;
+		for (let vr = rowStart; vr <= rowEnd; vr += 1) {
+			const rowH = rowHeights[vr] ?? 0;
 			if (rowH <= 0) continue;
-			const y = (this.sheet.rowOffsets[r] ?? 0) + COL_HEADER_H;
+			const actualR = this.mapVisualRowToSheetRow(vr);
+			const y = (rowOffsets[vr] ?? 0) + COL_HEADER_H;
 			for (let c = colStart; c <= colEnd; c += 1) {
 				const colW = this.sheet.colWidths[c] ?? 0;
 				if (colW <= 0) continue;
-				const key = cellKey(r, c);
+				const key = cellKey(actualR, c);
 				const merge = this.merges.coveredByOrigin.get(key) ?? this.merges.originByKey.get(key)
-					?? (this.merges.hugeMerges.length > 0 ? this.merges.hugeMerges.find((m) => r >= m.s.r && r <= m.e.r && c >= m.s.c && c <= m.e.c) : undefined);
-				if (merge) { renderMergedCell(merge); continue; }
-				fragment.appendChild(this.createCellElement(doc, r, c, (this.sheet.colOffsets[c] ?? 0) + ROW_HEADER_W, y, colW, rowH, false));
+					?? (this.merges.hugeMerges.length > 0 ? this.merges.hugeMerges.find((m) => actualR >= m.s.r && actualR <= m.e.r && c >= m.s.c && c <= m.e.c) : undefined);
+				if (merge && (!isProjected || merge.e.r < headerRows || merge.s.r === merge.e.r)) {
+					renderMergedCell(merge, vr);
+					continue;
+				}
+				fragment.appendChild(this.createCellElement(doc, vr, actualR, c, (this.sheet.colOffsets[c] ?? 0) + ROW_HEADER_W, y, colW, rowH, false));
 			}
 		}
 		layer.appendChild(fragment);
@@ -353,18 +546,20 @@ export class VirtualExcelGrid {
 
 	private autoFitColumn(colIndex: number): void {
 		if (colIndex < 0 || colIndex >= this.sheet.colCount || this.destroyed) return;
-		const { rowCount, frozenRows } = this.sheet;
+		const rowCount = this.getVisibleRowCount();
+		const frozenRows = this.getEffectiveFrozenRows();
+		const rowOffsets = this.getActiveRowOffsets();
 		const scrollTop = this.scrollViewportEl.scrollTop || 0;
 		const contentH = Math.max(120, (this.scrollViewportEl.clientHeight || DEFAULT_VIEW_H) - COL_HEADER_H);
-		const visRowStart = Math.max(frozenRows, findOffsetIndex(this.sheet.rowOffsets, scrollTop) - OVERSCAN);
-		const visRowEnd = Math.min(rowCount - 1, findOffsetIndex(this.sheet.rowOffsets, scrollTop + contentH) + OVERSCAN);
+		const visRowStart = Math.max(frozenRows, findOffsetIndex(rowOffsets, scrollTop) - OVERSCAN);
+		const visRowEnd = Math.min(rowCount - 1, findOffsetIndex(rowOffsets, scrollTop + contentH) + OVERSCAN);
 
 		let maxChars = Math.max(colIndexToLetter(colIndex).length + 2, 4);
-		const measureRow = (r: number): void => {
-			const key = cellKey(r, colIndex);
+		const measureRow = (actualR: number): void => {
+			const key = cellKey(actualR, colIndex);
 			const merge = this.merges.coveredByOrigin.get(key) ?? this.merges.originByKey.get(key);
 			if (merge && merge.e.c > merge.s.c) return;
-			const cell = this.sheet.getCell(r, colIndex);
+			const cell = this.sheet.getCell(actualR, colIndex);
 			if (!cell || !cell.text) return;
 			for (const line of cell.text.split(/\r?\n/)) {
 				let units = 0;
@@ -376,8 +571,8 @@ export class VirtualExcelGrid {
 			}
 		};
 
-		for (let r = 0; r < frozenRows; r += 1) measureRow(r);
-		for (let r = visRowStart; r <= visRowEnd; r += 1) measureRow(r);
+		for (let vr = 0; vr < frozenRows; vr += 1) measureRow(this.mapVisualRowToSheetRow(vr));
+		for (let vr = visRowStart; vr <= visRowEnd; vr += 1) measureRow(this.mapVisualRowToSheetRow(vr));
 
 		this.applyColumnWidth(colIndex, Math.ceil(maxChars * 7.8 + 20));
 	}
@@ -385,19 +580,22 @@ export class VirtualExcelGrid {
 	renderWindow(): void {
 		if (this.destroyed) return;
 		const doc = this.containerEl.ownerDocument;
-		const { rowCount, colCount, frozenRows, frozenCols } = this.sheet;
-		if (rowCount === 0 || colCount === 0) {
+		const { colCount, frozenCols } = this.sheet;
+		const rowCount = this.getVisibleRowCount();
+		const frozenRows = this.getEffectiveFrozenRows();
+		const rowHeights = this.getActiveRowHeights();
+		const rowOffsets = this.getActiveRowOffsets();
+		if (this.sheet.rowCount === 0 || colCount === 0) {
 			for (const l of [this.bodyLayerEl, this.colHeadersTrackEl, this.rowHeadersTrackEl, this.frozenTopLayerEl, this.frozenLeftLayerEl, this.frozenCornerLayerEl]) clearElement(l);
 			this.bodyLayerEl.appendChild(makeEl(doc, "div", "ne-excel-empty", "This sheet is empty."));
 			return;
 		}
-
-		const scrollTop = this.scrollViewportEl.scrollTop || 0;
+		const scrollTop = rowCount === 0 ? 0 : this.scrollViewportEl.scrollTop || 0;
 		const scrollLeft = this.scrollViewportEl.scrollLeft || 0;
 		const contentW = Math.max(120, (this.scrollViewportEl.clientWidth || DEFAULT_VIEW_W) - ROW_HEADER_W);
 		const contentH = Math.max(120, (this.scrollViewportEl.clientHeight || DEFAULT_VIEW_H) - COL_HEADER_H);
-		const visRowStart = Math.max(frozenRows, findOffsetIndex(this.sheet.rowOffsets, scrollTop) - OVERSCAN);
-		const visRowEnd = Math.min(rowCount - 1, findOffsetIndex(this.sheet.rowOffsets, scrollTop + contentH) + OVERSCAN);
+		const visRowStart = rowCount === 0 ? 0 : Math.max(frozenRows, findOffsetIndex(rowOffsets, scrollTop) - OVERSCAN);
+		const visRowEnd = rowCount === 0 ? -1 : Math.min(rowCount - 1, findOffsetIndex(rowOffsets, scrollTop + contentH) + OVERSCAN);
 		const visColStart = Math.max(frozenCols, findOffsetIndex(this.sheet.colOffsets, scrollLeft) - OVERSCAN);
 		const visColEnd = Math.min(colCount - 1, findOffsetIndex(this.sheet.colOffsets, scrollLeft + contentW) + OVERSCAN);
 
@@ -405,6 +603,9 @@ export class VirtualExcelGrid {
 		for (const el of [this.rowHeadersTrackEl, this.cornerHeaderEl, this.frozenLeftLayerEl, this.frozenCornerLayerEl]) el.style.setProperty("--ne-scroll-x", `${scrollLeft}px`);
 
 		this.renderCellRangeIntoLayer(this.bodyLayerEl, doc, visRowStart, visRowEnd, visColStart, visColEnd);
+		if (rowCount === 0) {
+			this.bodyLayerEl.appendChild(makeEl(doc, "div", "ne-excel-empty", "No rows match the current filter."));
+		}
 		this.renderCellRangeIntoLayer(this.frozenTopLayerEl, doc, 0, frozenRows - 1, visColStart, visColEnd);
 		this.renderCellRangeIntoLayer(this.frozenLeftLayerEl, doc, visRowStart, visRowEnd, 0, frozenCols - 1);
 		this.renderCellRangeIntoLayer(this.frozenCornerLayerEl, doc, 0, frozenRows - 1, 0, frozenCols - 1);
@@ -413,21 +614,48 @@ export class VirtualExcelGrid {
 			clearElement(track);
 			const frag = createFragment();
 			const add = (idx: number, isFrozen: boolean): void => {
-				const size = (isCol ? this.sheet.colWidths[idx] : this.sheet.rowHeights[idx]) ?? 0;
+				const size = (isCol ? this.sheet.colWidths[idx] : rowHeights[idx]) ?? 0;
 				if (size <= 0) return;
-				const pos = (isCol ? ROW_HEADER_W : COL_HEADER_H) + (isFrozen ? (isCol ? scrollLeft : scrollTop) : 0) + ((isCol ? this.sheet.colOffsets[idx] : this.sheet.rowOffsets[idx]) ?? 0);
+				const pos = (isCol ? ROW_HEADER_W : COL_HEADER_H) + (isFrozen ? (isCol ? scrollLeft : scrollTop) : 0) + ((isCol ? this.sheet.colOffsets[idx] : rowOffsets[idx]) ?? 0);
 				const colLetter = isCol ? colIndexToLetter(idx) : "";
+				const actualRow = isCol ? idx : this.mapVisualRowToSheetRow(idx);
+				const sortDir = isCol && this.sortCol === idx ? this.sortDir : null;
+				const hdrAttrs: Record<string, string> | undefined = isCol
+					? {
+						role: "columnheader",
+						"data-col": String(idx),
+						"aria-sort": sortDir === "asc" ? "ascending" : sortDir === "desc" ? "descending" : "none",
+						...(sortDir ? { "data-sort": sortDir } : {}),
+					}
+					: { "data-row": String(actualRow) };
 				const hdr = makeEl(
 					doc,
 					"div",
 					isCol ? "ne-excel-col-header" : "ne-excel-row-header",
-					isCol ? colLetter : String(idx + 1),
-					isCol ? { "data-col": String(idx) } : undefined
+					isCol ? undefined : String(actualRow + 1),
+					hdrAttrs
 				);
 				if (isFrozen) hdr.classList.add("is-frozen");
+				if (sortDir) hdr.classList.add("is-sorted");
 				if (idx >= (isCol ? this.selection.s.c : this.selection.s.r) && idx <= (isCol ? this.selection.e.c : this.selection.e.r)) hdr.classList.add("is-selected");
 				setCssVars(hdr, { [isCol ? "--ne-x" : "--ne-y"]: `${pos}px`, [isCol ? "--ne-w" : "--ne-h"]: `${size}px` });
 				if (isCol) {
+					hdr.appendChild(createSpan({ cls: "ne-excel-col-label", text: colLetter }));
+					if (sortDir) {
+						hdr.appendChild(
+							createSpan({
+								cls: "ne-excel-col-sort-indicator",
+								text: sortDir === "asc" ? "▲" : "▼",
+								attr: { "aria-hidden": "true" },
+							})
+						);
+					}
+					hdr.addEventListener("click", (evt: MouseEvent) => {
+						if (this.destroyed || this.activeColResize !== null) return;
+						const target = evt.target as Partial<Element> | null;
+						if (typeof target?.closest === "function" && target.closest(".ne-excel-col-resizer")) return;
+						this.cycleColumnSort(idx);
+					});
 					const resizer = makeEl(doc, "div", "ne-excel-col-resizer", undefined, {
 						role: "separator",
 						"aria-orientation": "vertical",
@@ -439,6 +667,9 @@ export class VirtualExcelGrid {
 						evt.preventDefault();
 						evt.stopPropagation();
 						this.startColumnResize(idx, evt.clientX);
+					});
+					resizer.addEventListener("click", (evt: MouseEvent) => {
+						evt.stopPropagation();
 					});
 					resizer.addEventListener("dblclick", (evt: MouseEvent) => {
 						evt.preventDefault();

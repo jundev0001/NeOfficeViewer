@@ -46,6 +46,7 @@ export interface WordMathPlaceholder { id: number; marker: string; latex: string
 export interface WordChartPlaceholder { id: number; marker: string; chartXml: string; title: string; theme: OfficeThemeColors }
 export interface WordSmartArtPlaceholder { id: number; marker: string; drawingXml: string | null; dataXml: string | null; theme: OfficeThemeColors }
 export interface WordHeadingMeta { id: string; title: string; level: number; paragraphIndex: number }
+export interface WordCommentItem { id: string; author: string; date: string; text: string }
 export interface PreparedDocxPackage {
 	zipBytes: Uint8Array;
 	arrayBuffer: ArrayBuffer;
@@ -58,6 +59,7 @@ export interface PreparedDocxPackage {
 	smartArtPlaceholders: Map<number, WordSmartArtPlaceholder>;
 	headings: WordHeadingMeta[];
 	outline: DocumentOutlineItem[];
+	comments: WordCommentItem[];
 	markdown: string;
 	sections: IndexedDocumentSection[];
 	title: string;
@@ -336,6 +338,58 @@ function extractDocumentStructure(
 	return { headings, outline, markdown: mdBlocks.join("\n\n").replace(/\n{3,}/g, "\n\n").trim(), sections, title: headings[0]?.title || fallbackTitle };
 }
 
+const EMPTY_WORD_MATH_MAP: ReadonlyMap<string, WordMathPlaceholder> = new Map();
+const EMPTY_WORD_CHART_MAP: ReadonlyMap<string, WordChartPlaceholder> = new Map();
+
+function normalizeCommentParagraphText(raw: string): string {
+	return raw
+		.replace(/\r\n?/g, "\n")
+		.split("\n")
+		.map((line) => line.replace(/[ \t]+/g, " ").trim())
+		.filter(Boolean)
+		.join("\n");
+}
+
+export function extractDocxCommentsFromXml(xml: string): WordCommentItem[] {
+	if (!xml || !xml.includes("comment")) return [];
+	const doc = parseXmlDoc(xml);
+	if (!doc) return [];
+
+	const comments: WordCommentItem[] = [];
+	const commentEls = Array.from(doc.getElementsByTagName("*")).filter((el) => getLocalName(el) === "comment");
+	for (let i = 0; i < commentEls.length; i += 1) {
+		const commentEl = commentEls[i];
+		if (!commentEl) continue;
+
+		const paragraphs: string[] = [];
+		const collectParagraphs = (el: Element): void => {
+			const local = getLocalName(el);
+			if (local === "del" || local === "moveFrom" || local === "delText") return;
+			if (local === "p") {
+				const { plain } = extractInlineTextAndMarkdown(el, EMPTY_WORD_MATH_MAP, EMPTY_WORD_CHART_MAP);
+				const cleaned = normalizeCommentParagraphText(plain);
+				if (cleaned) paragraphs.push(cleaned);
+				return;
+			}
+			for (const child of getDirectChildren(el)) collectParagraphs(child);
+		};
+		for (const child of getDirectChildren(commentEl)) collectParagraphs(child);
+
+		let text = paragraphs.join("\n");
+		if (!text) {
+			const { plain } = extractInlineTextAndMarkdown(commentEl, EMPTY_WORD_MATH_MAP, EMPTY_WORD_CHART_MAP);
+			text = normalizeCommentParagraphText(plain);
+		}
+		if (!text) continue;
+
+		const id = (getAttrByLocalName(commentEl, "id") ?? "").trim() || String(i);
+		const author = (getAttrByLocalName(commentEl, "author") ?? getAttrByLocalName(commentEl, "initials") ?? "").trim();
+		const date = (getAttrByLocalName(commentEl, "date") ?? "").trim();
+		comments.push({ id, author, date, text });
+	}
+	return comments;
+}
+
 export const decryptWordBytesIfNeeded = (rawBytes: Uint8Array, options: WordDecryptionOptions): Promise<Uint8Array> =>
 	decryptOfficeBytesIfNeeded(rawBytes, options);
 
@@ -460,6 +514,8 @@ export async function prepareDocxPackage(
 	const extracted = parsedDocumentDoc
 		? extractDocumentStructure(parsedDocumentDoc, styleHeadingLevels, mathByMarker, chartByMarker, fallbackTitle)
 		: { headings: [], outline: [], markdown: "", sections: [], title: fallbackTitle };
+	const commentsXml = getZipText(files, lowerToPath, "word/comments.xml");
+	const comments = commentsXml ? extractDocxCommentsFromXml(commentsXml) : [];
 
 	const zippable: Zippable = {};
 	for (const [p, b] of files) zippable[p] = b;
@@ -476,6 +532,7 @@ export async function prepareDocxPackage(
 		mathPlaceholders,
 		chartPlaceholders,
 		smartArtPlaceholders,
+		comments,
 		...extracted,
 	};
 }

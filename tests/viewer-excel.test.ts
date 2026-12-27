@@ -637,7 +637,10 @@ describe("Excel & CSV Virtualized Viewer Suite (.xlsx / .xlsm / .csv)", () => {
 
 		const elB2 = cellEl(1, 1)!;
 		expect(elB2.classList.contains("ne-excel-cell--underline")).toBe(true);
-		expect(elB2.classList.contains("ne-excel-cell--strike")).toBe(true);
+		expect(elB2.classList.contains("ne-excel-cell--strike")).toBe(false);
+		const b2StrikeSpan = elB2.querySelector<HTMLElement>(".ne-excel-strike-text");
+		expect(b2StrikeSpan).not.toBeNull();
+		expect(b2StrikeSpan?.textContent).toBe("Strike & Under");
 		expect(elB2.classList.contains("ne-excel-cell--right")).toBe(true);
 		expect(elB2.classList.contains("ne-excel-cell--valign-bottom")).toBe(true);
 		expect(elB2.style.getPropertyValue("--ne-cell-fg")).toBe("#ff0000");
@@ -862,5 +865,263 @@ describe("Excel & CSV Virtualized Viewer Suite (.xlsx / .xlsm / .csv)", () => {
 		document.dispatchEvent(new MouseEvent("mousemove", { clientX: 250, bubbles: true }));
 		document.dispatchEvent(new MouseEvent("mouseup", { clientX: 250, bubbles: true }));
 		expect(sheet.colWidths[0]).toBe(widthBeforeDestroy);
+	});
+
+	it("cycles view-only column sort (asc -> desc -> none) with numeric/text ordering, blanks last, pinned header, resizer click guard, and projected formula/copy/location/quote reads", async () => {
+		const wb = XLSX.utils.book_new();
+		const ws = XLSX.utils.aoa_to_sheet([
+			["Name", "Amount", "Tag"],
+			["charlie", 100, "Z"],
+			["Alice", 2, "a"],
+			["", "", "blank"],
+			["bob", 15, "B"],
+		]);
+		XLSX.utils.book_append_sheet(wb, ws, "Sales");
+		const bytes = new Uint8Array(XLSX.write(wb, { bookType: "xlsx", type: "array" }) as ArrayBuffer);
+		const parsed = await loadExcelWorkbook(bytes, {
+			extension: "xlsx",
+			fileName: "sort-test.xlsx",
+		});
+
+		const session = new ExcelRenderSession({
+			containerEl: hostEl,
+			filePath: "sheets/sort-test.xlsx",
+			workbook: parsed,
+			themeMode: "original",
+		});
+
+		const readColumnTexts = (col: number): string[] =>
+			Array.from(hostEl.querySelectorAll<HTMLElement>(`.ne-excel-cell[data-c="${col}"]`))
+				.sort((a, b) => Number(a.getAttribute("data-r")) - Number(b.getAttribute("data-r")))
+				.map((el) => el.textContent ?? "");
+
+		// Clicking resizer must NOT trigger sort
+		const resizer1 = hostEl.querySelector<HTMLElement>('.ne-excel-col-resizer[data-col="1"]');
+		resizer1?.click();
+		expect(hostEl.querySelector(".ne-excel-col-sort-indicator")).toBeNull();
+		expect(readColumnTexts(0)).toEqual(["Name", "charlie", "Alice", "", "bob"]);
+
+		// 1st click on column B (Amount): numeric asc (2, 15, 100), blank last, header pinned
+		hostEl.querySelector<HTMLElement>('.ne-excel-col-header[data-col="1"]')?.click();
+		expect(hostEl.querySelector('.ne-excel-col-header[data-col="1"] .ne-excel-col-sort-indicator')?.textContent).toBe("▲");
+		expect(readColumnTexts(0)).toEqual(["Name", "Alice", "bob", "charlie", ""]);
+		expect(readColumnTexts(1)).toEqual(["Amount", "2", "15", "100", ""]);
+
+		// Underlying workbook & sheet model must NEVER be mutated
+		expect(parsed.sheets[0]!.getCell(1, 0)?.text).toBe("charlie");
+		expect(parsed.sheets[0]!.getCell(1, 1)?.raw).toBe(100);
+		expect(session.getActiveSheet()?.getCell(1, 0)?.text).toBe("charlie");
+
+		// Clicking visual row 1 ("Alice", original sheet row 2 -> A3) reads projected row in formula bar, location, quote, copy
+		hostEl.querySelector<HTMLElement>('.ne-excel-cell[data-r="1"][data-c="0"]')?.dispatchEvent(
+			new MouseEvent("mousedown", { button: 0, bubbles: true })
+		);
+		expect(hostEl.querySelector(".ne-excel-address-badge")?.textContent).toBe("A3");
+		expect(hostEl.querySelector(".ne-excel-formula-value")?.textContent).toBe("Alice");
+		expect(session.getCurrentLocation()).toEqual({
+			target: { kind: "sheet-range", sheet: "Sales", range: "A3" },
+			label: "Sales!A3",
+		});
+		const quote = session.getQuoteExcerpt();
+		expect(quote?.label).toBe("Sales!A3");
+		expect(quote?.text).toContain("| Alice |");
+
+		// Copy Markdown & TSV for sorted visual range (rows 0..2, cols 0..1) exports sorted rows
+		session.selectRange({ s: { r: 0, c: 0 }, e: { r: 2, c: 1 } });
+		hostEl.querySelector<HTMLButtonElement>(".ne-excel-copy-md-btn")?.click();
+		expect(clipboardWriteText).toHaveBeenLastCalledWith("| Name | Amount |\n| --- | --- |\n| Alice | 2 |\n| bob | 15 |");
+		hostEl.querySelector<HTMLButtonElement>(".ne-excel-copy-tsv-btn")?.click();
+		expect(clipboardWriteText).toHaveBeenLastCalledWith("Name\tAmount\nAlice\t2\nbob\t15");
+
+		// 2nd click on column B: numeric desc (100, 15, 2), blank STILL last
+		hostEl.querySelector<HTMLElement>('.ne-excel-col-header[data-col="1"]')?.click();
+		expect(hostEl.querySelector('.ne-excel-col-header[data-col="1"] .ne-excel-col-sort-indicator')?.textContent).toBe("▼");
+		expect(readColumnTexts(0)).toEqual(["Name", "charlie", "bob", "Alice", ""]);
+		expect(readColumnTexts(1)).toEqual(["Amount", "100", "15", "2", ""]);
+
+		// 3rd click on column B: clears sort back to original order
+		hostEl.querySelector<HTMLElement>('.ne-excel-col-header[data-col="1"]')?.click();
+		expect(hostEl.querySelector(".ne-excel-col-sort-indicator")).toBeNull();
+		expect(readColumnTexts(0)).toEqual(["Name", "charlie", "Alice", "", "bob"]);
+
+		// Text sort on column A: case-insensitive asc (Alice, bob, charlie, blank) then desc (charlie, bob, Alice, blank)
+		hostEl.querySelector<HTMLElement>('.ne-excel-col-header[data-col="0"]')?.click();
+		expect(readColumnTexts(0)).toEqual(["Name", "Alice", "bob", "charlie", ""]);
+		hostEl.querySelector<HTMLElement>('.ne-excel-col-header[data-col="0"]')?.click();
+		expect(readColumnTexts(0)).toEqual(["Name", "charlie", "bob", "Alice", ""]);
+
+		// Direct VirtualExcelGrid API check
+		const gridHost = createDiv();
+		const grid = new VirtualExcelGrid(gridHost, parsed.sheets[0]!, { onSelectionChange: vi.fn() });
+		try {
+			expect(grid.getSortState()).toEqual({ col: null, dir: null });
+			expect(grid.getVisibleRowCount()).toBe(5);
+			grid.setSort(1, "asc");
+			expect(grid.getSortState()).toEqual({ col: 1, dir: "asc" });
+			grid.setRowFilter("bob");
+			expect(grid.getVisibleRowCount()).toBe(2);
+			grid.setRowFilter("");
+			grid.setSort(null, null);
+			expect(grid.getSortState()).toEqual({ col: null, dir: null });
+			expect(grid.getVisibleRowCount()).toBe(5);
+		} finally {
+			grid.destroy();
+		}
+
+		session.destroy();
+	});
+
+	it("filters data rows live with count badge, keeps header pinned, and resets sort & filter on clear or sheet switch", async () => {
+		const wb = XLSX.utils.book_new();
+		const ws1 = XLSX.utils.aoa_to_sheet([
+			["City", "Quarter", "Revenue"],
+			["Seoul", "Q1", 1200],
+			["Busan", "Q2", 1850],
+			["Incheon", "Q3", 2100],
+			["Seoul-West", "Q4", 950],
+		]);
+		const ws2 = XLSX.utils.aoa_to_sheet([
+			["Item", "Count"],
+			["Alpha", 10],
+			["Beta", 20],
+		]);
+		XLSX.utils.book_append_sheet(wb, ws1, "Regions");
+		XLSX.utils.book_append_sheet(wb, ws2, "Inventory");
+		const bytes = new Uint8Array(XLSX.write(wb, { bookType: "xlsx", type: "array" }) as ArrayBuffer);
+		const parsed = await loadExcelWorkbook(bytes, {
+			extension: "xlsx",
+			fileName: "filter-test.xlsx",
+		});
+
+		const session = new ExcelRenderSession({
+			containerEl: hostEl,
+			filePath: "sheets/filter-test.xlsx",
+			workbook: parsed,
+			themeMode: "original",
+		});
+
+		const filterInput = hostEl.querySelector<HTMLInputElement>(".ne-excel-filter-input");
+		const filterCount = hostEl.querySelector<HTMLElement>(".ne-excel-filter-count");
+		expect(filterInput).not.toBeNull();
+		expect(filterInput?.getAttribute("type")).toBe("search");
+		expect(filterInput?.getAttribute("aria-label")).toBe("Filter rows");
+		expect(filterCount?.classList.contains("ne-excel-hidden")).toBe(true);
+
+		const readCol0 = (): string[] =>
+			Array.from(hostEl.querySelectorAll<HTMLElement>('.ne-excel-cell[data-c="0"]'))
+				.sort((a, b) => Number(a.getAttribute("data-r")) - Number(b.getAttribute("data-r")))
+				.map((el) => el.textContent ?? "");
+
+		// Live case-insensitive filter across cells ("seoul" matches 2 of 4 data rows, header "City" stays pinned)
+		if (filterInput) {
+			filterInput.value = "seoul";
+			filterInput.dispatchEvent(new Event("input", { bubbles: true }));
+		}
+		expect(filterCount?.classList.contains("ne-excel-hidden")).toBe(false);
+		expect(filterCount?.textContent).toBe("2 / 4");
+		expect(readCol0()).toEqual(["City", "Seoul", "Seoul-West"]);
+
+		// Combine with numeric ascending sort on Revenue (950 before 1200)
+		hostEl.querySelector<HTMLElement>('.ne-excel-col-header[data-col="2"]')?.click();
+		expect(readCol0()).toEqual(["City", "Seoul-West", "Seoul"]);
+		expect(hostEl.querySelector('.ne-excel-col-header[data-col="2"] .ne-excel-col-sort-indicator')?.textContent).toBe("▲");
+
+		// Clearing filter restores all 4 data rows and hides count badge (sort stays active until cleared or sheet switch)
+		if (filterInput) {
+			filterInput.value = "";
+			filterInput.dispatchEvent(new Event("input", { bubbles: true }));
+		}
+		expect(filterCount?.classList.contains("ne-excel-hidden")).toBe(true);
+		expect(readCol0()).toEqual(["City", "Seoul-West", "Seoul", "Busan", "Incheon"]);
+
+		// Re-apply filter and switch to sheet 2 -> resets both filter input/badge and sort state cleanly
+		if (filterInput) {
+			filterInput.value = "q3";
+			filterInput.dispatchEvent(new Event("input", { bubbles: true }));
+		}
+		expect(filterCount?.textContent).toBe("1 / 4");
+		expect(readCol0()).toEqual(["City", "Incheon"]);
+
+		const tabs = hostEl.querySelectorAll<HTMLButtonElement>(".ne-excel-sheet-tab");
+		tabs[1]?.click();
+		expect(session.getActiveSheetIndex()).toBe(1);
+		expect(filterInput?.value).toBe("");
+		expect(filterCount?.classList.contains("ne-excel-hidden")).toBe(true);
+		expect(hostEl.querySelector(".ne-excel-col-sort-indicator")).toBeNull();
+		expect(readCol0()).toEqual(["Item", "Alpha", "Beta"]);
+
+		// Underlying workbook remained untouched
+		expect(parsed.sheets[0]!.getCell(1, 0)?.text).toBe("Seoul");
+		expect(parsed.sheets[0]!.getCell(4, 0)?.text).toBe("Seoul-West");
+
+		session.destroy();
+	});
+
+	it("renders dual underline+strike cells with .ne-excel-cell--underline and nested .ne-excel-strike-text span for text and hyperlinks", async () => {
+		const wb = XLSX.utils.book_new();
+		const ws = XLSX.utils.aoa_to_sheet([
+			["Both Wrapped", "Strike Only", "Link Both"],
+		]);
+		ws["C1"] = { t: "s", v: "Deprecated Docs", l: { Target: "https://example.com/old" } };
+		XLSX.utils.book_append_sheet(wb, ws, "Decor");
+		const rawXlsx = new Uint8Array(XLSX.write(wb, { bookType: "xlsx", type: "array" }) as ArrayBuffer);
+		const entries = unzipSync(rawXlsx);
+
+		entries["xl/styles.xml"] = utf8Encoder.encode(`<?xml version="1.0" encoding="UTF-8"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <fonts count="3">
+    <font><sz val="11"/><name val="Calibri"/></font>
+    <font><u val="single"/><strike/></font>
+    <font><strike/></font>
+  </fonts>
+  <fills count="1"><fill><patternFill patternType="none"/></fill></fills>
+  <borders count="1"><border/></borders>
+  <cellXfs count="3">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
+    <xf numFmtId="0" fontId="1" fillId="0" borderId="0"><alignment wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="2" fillId="0" borderId="0"/>
+  </cellXfs>
+</styleSheet>`);
+
+		const sheet1Xml = utf8Decoder.decode(entries["xl/worksheets/sheet1.xml"]);
+		entries["xl/worksheets/sheet1.xml"] = utf8Encoder.encode(
+			sheet1Xml
+				.replace('<c r="A1"', '<c r="A1" s="1"')
+				.replace('<c r="B1"', '<c r="B1" s="2"')
+				.replace('<c r="C1"', '<c r="C1" s="1"')
+		);
+
+		const parsed = await loadExcelWorkbook(zipSync(entries, { level: 1 }), {
+			extension: "xlsx",
+			fileName: "decor.xlsx",
+		});
+
+		const session = new ExcelRenderSession({
+			containerEl: hostEl,
+			filePath: "sheets/decor.xlsx",
+			workbook: parsed,
+			themeMode: "original",
+		});
+
+		const a1 = hostEl.querySelector<HTMLElement>('.ne-excel-cell[data-r="0"][data-c="0"]')!;
+		expect(a1.classList.contains("ne-excel-cell--underline")).toBe(true);
+		expect(a1.classList.contains("ne-excel-cell--strike")).toBe(false);
+		expect(a1.classList.contains("ne-excel-cell--wrap")).toBe(true);
+		expect(a1.querySelector("span.ne-excel-strike-text")?.textContent).toBe("Both Wrapped");
+
+		const b1 = hostEl.querySelector<HTMLElement>('.ne-excel-cell[data-r="0"][data-c="1"]')!;
+		expect(b1.classList.contains("ne-excel-cell--strike")).toBe(true);
+		expect(b1.classList.contains("ne-excel-cell--underline")).toBe(false);
+		expect(b1.querySelector(".ne-excel-strike-text")).toBeNull();
+		expect(b1.textContent).toBe("Strike Only");
+
+		const c1 = hostEl.querySelector<HTMLElement>('.ne-excel-cell[data-r="0"][data-c="2"]')!;
+		expect(c1.classList.contains("ne-excel-cell--underline")).toBe(true);
+		expect(c1.classList.contains("ne-excel-cell--strike")).toBe(false);
+		const linkStrike = c1.querySelector<HTMLElement>("a.ne-excel-link > span.ne-excel-strike-text");
+		expect(linkStrike).not.toBeNull();
+		expect(linkStrike?.textContent).toBe("Deprecated Docs");
+
+		session.destroy();
 	});
 });

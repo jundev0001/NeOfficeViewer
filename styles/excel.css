@@ -9,6 +9,11 @@
 .ne-excel-fx-label { font-style: italic; font-weight: 700; font-family: Georgia, serif; color: var(--text-muted); user-select: none; }
 .ne-excel-formula-value { flex: 1 1 200px; min-height: 24px; padding: 3px 8px; border-radius: var(--radius-s, 4px); border: 1px solid var(--background-modifier-border); background-color: var(--background-primary); color: var(--text-normal); font-family: var(--font-monospace); font-size: var(--font-ui-small, 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ne-excel-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ne-excel-filter-wrap { display: inline-flex; align-items: center; gap: 4px; }
+.ne-excel-filter-input { width: 148px; min-width: 100px; padding: 3px 8px; border-radius: var(--radius-s, 4px); border: 1px solid var(--background-modifier-border); background-color: var(--background-primary); color: var(--text-normal); font-size: var(--font-ui-smaller, 11px); line-height: 1.4; box-sizing: border-box; }
+.ne-excel-filter-input:focus { outline: none; border-color: var(--interactive-accent); }
+.ne-excel-filter-count { padding: 2px 6px; border-radius: var(--radius-s, 4px); border: 1px solid var(--background-modifier-border); background-color: var(--background-primary); color: var(--text-muted); font-size: var(--font-ui-smaller, 11px); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ne-excel-filter-count.is-empty { color: var(--text-error, #b91c1c); }
 .ne-excel-btn { padding: 4px 8px; border-radius: var(--radius-s, 4px); border: 1px solid var(--background-modifier-border); background-color: var(--background-primary); color: var(--text-normal); font-size: var(--font-ui-smaller, 11px); cursor: pointer; }
 .ne-excel-btn:hover { background-color: var(--background-modifier-hover); }
 .ne-excel-btn.is-active { background-color: var(--interactive-accent); color: var(--text-on-accent); border-color: var(--interactive-accent); }
@@ -27,7 +32,11 @@
 .ne-excel-row-headers { z-index: 5; transform: translate3d(var(--ne-scroll-x, 0px), 0, 0); pointer-events: none; }
 .ne-excel-corner-header { position: absolute; top: 0; left: 0; width: 52px; height: 28px; z-index: 6; transform: translate3d(var(--ne-scroll-x, 0px), var(--ne-scroll-y, 0px), 0); background-color: #f3f4f6; border-right: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; box-sizing: border-box; }
 .ne-excel-col-header, .ne-excel-row-header { position: absolute; top: 0; left: 0; display: flex; align-items: center; justify-content: center; background-color: #f3f4f6; color: #374151; font-size: 11px; border-right: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; box-sizing: border-box; user-select: none; }
-.ne-excel-col-header { height: 28px; width: var(--ne-w, 104px); transform: translate3d(var(--ne-x, 0px), 0, 0); font-weight: 600; }
+.ne-excel-col-header { height: 28px; width: var(--ne-w, 104px); transform: translate3d(var(--ne-x, 0px), 0, 0); font-weight: 600; gap: 4px; padding: 0 10px 0 6px; pointer-events: auto; cursor: pointer; }
+.ne-excel-col-header:hover { background-color: #e5e7eb; }
+.ne-excel-col-header.is-sorted { background-color: #e0e7ff; color: #1d4ed8; }
+.ne-excel-col-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ne-excel-col-sort-indicator { font-size: 9px; line-height: 1; flex-shrink: 0; color: #1d4ed8; }
 .ne-excel-row-header { width: 52px; height: var(--ne-h, 26px); transform: translate3d(0, var(--ne-y, 0px), 0); font-variant-numeric: tabular-nums; }
 .ne-excel-col-header.is-frozen, .ne-excel-row-header.is-frozen, .ne-excel-cell--merged { z-index: 2; }
 .ne-excel-col-header.is-selected, .ne-excel-row-header.is-selected { background-color: #dbeafe; color: #1d4ed8; }
@@ -46,8 +55,7 @@
 .ne-excel-cell--italic { font-style: italic; }
 .ne-excel-cell--underline { text-decoration: underline; }
 .ne-excel-cell--strike { text-decoration: line-through; }
-.ne-excel-cell--underline.ne-excel-cell--strike { text-decoration: underline; }
-.ne-excel-cell--underline.ne-excel-cell--strike::after { content: ""; position: absolute; left: 6px; right: 6px; top: 50%; height: 1px; background-color: currentColor; pointer-events: none; }
+.ne-excel-strike-text { text-decoration: line-through; }
 .ne-excel-cell--right { justify-content: flex-end; text-align: right; font-variant-numeric: tabular-nums; }
 .ne-excel-cell--center { justify-content: center; text-align: center; }
 .ne-excel-cell--valign-top { align-items: flex-start; }

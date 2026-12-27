@@ -20,6 +20,7 @@ import {
 	makeBtn,
 	makeEl,
 	setCssVars,
+	showNotice,
 	unwrapMarks,
 } from "../../utils/dom";
 import { PPT_MATH_MARKER_PREFIX, type LoadedPptDeck, type PptMathPlaceholder, type PptSlideModel } from "./pptx-loader";
@@ -30,6 +31,102 @@ const THUMB_SLOT_H = 104;
 const THUMB_OVERSCAN = 4;
 const THUMB_HYDRATE_BATCH_SIZE = 2;
 const MAX_QUOTE_LENGTH = 600;
+const MAX_PNG_EXPORT_WIDTH = 1920;
+const SVG_NS = "http://www.w3.org/2000/svg";
+const XHTML_NS = "http://www.w3.org/1999/xhtml";
+const UNSAFE_URI_ATTRS = new Set(["href", "xlink:href", "src", "action", "formaction"]);
+const DANGEROUS_URI_RE = /^(?:javascript|vbscript):/i;
+
+function isDangerousUri(value: string): boolean {
+	let cleaned = "";
+	for (let i = 0; i < value.length; i += 1) {
+		const code = value.charCodeAt(i);
+		if (code > 32 && code !== 127) cleaned += value[i];
+	}
+	return DANGEROUS_URI_RE.test(cleaned);
+}
+
+function stripUnsafeNodesAndAttributes(root: Element): void {
+	for (const el of Array.from(root.querySelectorAll("*"))) {
+		if (el.localName.toLowerCase() === "script") {
+			el.remove();
+		}
+	}
+	const elements: Element[] = [root, ...Array.from(root.querySelectorAll("*"))];
+	for (const el of elements) {
+		for (const attr of Array.from(el.attributes)) {
+			const lowerName = attr.name.toLowerCase();
+			if (lowerName.startsWith("on") || (UNSAFE_URI_ATTRS.has(lowerName) && isDangerousUri(attr.value))) {
+				el.removeAttribute(attr.name);
+			}
+		}
+	}
+}
+
+function stripIllegalXmlControlChars(xml: string): string {
+	let out = "";
+	let last = 0;
+	for (let i = 0; i < xml.length; i += 1) {
+		const code = xml.charCodeAt(i);
+		const illegal = code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d;
+		if (illegal) {
+			if (i > last) out += xml.slice(last, i);
+			last = i + 1;
+		}
+	}
+	return last === 0 ? xml : out + xml.slice(last);
+}
+
+function serializeElementXml(el: Element): string {
+	if (typeof XMLSerializer !== "undefined") {
+		return new XMLSerializer().serializeToString(el);
+	}
+	return el.outerHTML;
+}
+
+function ensureSvgRootNamespace(svgMarkup: string): string {
+	const openTagEnd = svgMarkup.indexOf(">");
+	if (openTagEnd < 0) return svgMarkup;
+	const openTag = svgMarkup.slice(0, openTagEnd + 1);
+	const rest = svgMarkup.slice(openTagEnd + 1);
+	if (/\bxmlns\s*=\s*["']http:\/\/www\.w3\.org\/2000\/svg["']/i.test(openTag)) {
+		return svgMarkup;
+	}
+	if (/\bxmlns\s*=\s*["'][^"']*["']/i.test(openTag)) {
+		return `${openTag.replace(/\bxmlns\s*=\s*["'][^"']*["']/i, `xmlns="${SVG_NS}"`)}${rest}`;
+	}
+	return `${openTag.replace(/^<svg\b/i, `<svg xmlns="${SVG_NS}"`)}${rest}`;
+}
+
+export function buildSlideForeignObjectSvg(slideEl: HTMLElement, width: number, height: number): string {
+	const safeWidth = Number.isFinite(width) && width > 0 ? Math.round(width) : 960;
+	const safeHeight = Number.isFinite(height) && height > 0 ? Math.round(height) : 540;
+
+	const legacySvgs = slideEl.querySelectorAll(".ne-ppt-legacy-svg");
+	if (legacySvgs.length === 1 && legacySvgs[0] && legacySvgs[0].localName.toLowerCase() === "svg") {
+		const svgClone = legacySvgs[0].cloneNode(true) as Element;
+		stripUnsafeNodesAndAttributes(svgClone);
+		svgClone.setAttribute("width", String(safeWidth));
+		svgClone.setAttribute("height", String(safeHeight));
+		if (!svgClone.hasAttribute("viewBox")) {
+			svgClone.setAttribute("viewBox", `0 0 ${safeWidth} ${safeHeight}`);
+		}
+		return stripIllegalXmlControlChars(ensureSvgRootNamespace(serializeElementXml(svgClone)));
+	}
+
+	const clone = slideEl.cloneNode(true) as HTMLElement;
+	stripUnsafeNodesAndAttributes(clone);
+	const serialized = serializeElementXml(clone);
+	const svg =
+		`<svg xmlns="${SVG_NS}" width="${safeWidth}" height="${safeHeight}" viewBox="0 0 ${safeWidth} ${safeHeight}">` +
+		`<foreignObject width="${safeWidth}" height="${safeHeight}">` +
+		`<div xmlns="${XHTML_NS}" style="width:${safeWidth}px;height:${safeHeight}px;margin:0;padding:0;overflow:hidden;position:relative;background-color:#ffffff;">` +
+		`${serialized}` +
+		`</div>` +
+		`</foreignObject>` +
+		`</svg>`;
+	return stripIllegalXmlControlChars(svg);
+}
 
 function getSelectedTextWithin(rootEl: HTMLElement): string {
 	const win = rootEl.ownerDocument.defaultView ?? (typeof window !== "undefined" ? window : null);
@@ -148,11 +245,14 @@ export class PptRenderSession implements FormatRenderSession {
 	private readonly railToggleBtnEl: HTMLButtonElement | null = null;
 	private readonly equationsToggleBtnEl: HTMLButtonElement | null = null;
 	private readonly notesToggleBtnEl: HTMLButtonElement | null = null;
+	private readonly copyPngBtnEl: HTMLButtonElement | null = null;
 	private readonly focusToggleBtnEl: HTMLButtonElement | null = null;
+	private readonly fullscreenToggleBtnEl: HTMLButtonElement | null = null;
 	private readonly focusFloatingBarEl: HTMLElement | null = null;
 	private readonly focusPrevBtnEl: HTMLButtonElement | null = null;
 	private readonly focusCounterEl: HTMLElement | null = null;
 	private readonly focusNextBtnEl: HTMLButtonElement | null = null;
+	private readonly focusFullscreenBtnEl: HTMLButtonElement | null = null;
 	private readonly outline: DocumentOutlineItem[];
 	private readonly renderedThumbs = new Map<number, RenderedThumbEntry>();
 	private readonly pendingThumbQueue: number[] = [];
@@ -165,6 +265,7 @@ export class PptRenderSession implements FormatRenderSession {
 	private equationsBarVisible = true;
 	private speakerNotesVisible = false;
 	private focusMode = false;
+	private fullscreenActive = false;
 	private focusAncestorEl: HTMLElement | null = null;
 	private fitScale = 1;
 	private zoom = 1;
@@ -175,6 +276,8 @@ export class PptRenderSession implements FormatRenderSession {
 	private keydownListener: ((evt: KeyboardEvent) => void) | null = null;
 	private wheelListener: ((evt: WheelEvent) => void) | null = null;
 	private railScrollListener: (() => void) | null = null;
+	private fullscreenDoc: Document | null = null;
+	private fullscreenChangeListener: (() => void) | null = null;
 	private resizeObserver: ResizeObserver | null = null;
 	private destroyed = false;
 
@@ -273,8 +376,34 @@ export class PptRenderSession implements FormatRenderSession {
 				const copyLinkBtn = makeBtn(doc, "ne-ppt-btn", t("ppt.copySlideLink"), () => {
 					void copyTextToClipboard(formatLocationLink(this.filePath, { kind: "slide", slide: this.currentSlideIndex + 1 }), t("ppt.copiedSlideLink"));
 				});
+				this.copyPngBtnEl = makeBtn(
+					doc,
+					"ne-ppt-btn ne-ppt-copy-png-btn",
+					"Copy PNG",
+					() => {
+						void this.copyActiveSlideAsPng();
+					},
+					{ "aria-label": "Copy active slide as PNG" }
+				);
 				this.focusToggleBtnEl = makeBtn(doc, "ne-ppt-btn ne-ppt-focus-toggle-btn", t("ppt.focus"), () => this.toggleFocusMode(), { "aria-pressed": "false", "aria-label": t("ppt.focusAria") });
-				actions.append(this.railToggleBtnEl, this.equationsToggleBtnEl, this.notesToggleBtnEl, copyLinkBtn, this.focusToggleBtnEl);
+				this.fullscreenToggleBtnEl = makeBtn(
+					doc,
+					"ne-ppt-btn ne-ppt-fullscreen-btn",
+					"Fullscreen",
+					() => {
+						void this.toggleFullscreen();
+					},
+					{ "aria-pressed": "false", "aria-label": "Toggle fullscreen" }
+				);
+				actions.append(
+					this.railToggleBtnEl,
+					this.equationsToggleBtnEl,
+					this.notesToggleBtnEl,
+					copyLinkBtn,
+					this.copyPngBtnEl,
+					this.focusToggleBtnEl,
+					this.fullscreenToggleBtnEl
+				);
 				navBar.appendChild(actions);
 			}
 			stageAreaEl.appendChild(navBar);
@@ -310,8 +439,23 @@ export class PptRenderSession implements FormatRenderSession {
 			this.focusPrevBtnEl = makeBtn(doc, "ne-ppt-btn ne-ppt-focus-prev-btn", t("ppt.prevShort"), () => this.stepSlide(-1), { "aria-label": t("ppt.previousAria") });
 			this.focusCounterEl = makeEl(doc, "span", "ne-ppt-focus-counter");
 			this.focusNextBtnEl = makeBtn(doc, "ne-ppt-btn ne-ppt-focus-next-btn", t("ppt.next"), () => this.stepSlide(1), { "aria-label": t("ppt.nextAria") });
+			this.focusFullscreenBtnEl = makeBtn(
+				doc,
+				"ne-ppt-btn ne-ppt-fullscreen-btn",
+				"Fullscreen",
+				() => {
+					void this.toggleFullscreen();
+				},
+				{ "aria-pressed": "false", "aria-label": "Toggle fullscreen" }
+			);
 			const focusExitBtn = makeBtn(doc, "ne-ppt-btn ne-ppt-focus-exit-btn", t("ppt.exitFocus"), () => this.toggleFocusMode(false), { "aria-label": t("ppt.exitFocusAria") });
-			this.focusFloatingBarEl.append(this.focusPrevBtnEl, this.focusCounterEl, this.focusNextBtnEl, focusExitBtn);
+			this.focusFloatingBarEl.append(
+				this.focusPrevBtnEl,
+				this.focusCounterEl,
+				this.focusNextBtnEl,
+				this.focusFullscreenBtnEl,
+				focusExitBtn
+			);
 			this.rootEl.appendChild(this.focusFloatingBarEl);
 		}
 
@@ -352,9 +496,13 @@ export class PptRenderSession implements FormatRenderSession {
 				else if (evt.key === "Escape" && this.focusMode) { evt.preventDefault(); this.toggleFocusMode(false); }
 				else if (!evt.ctrlKey && !evt.metaKey && !evt.altKey) {
 					const k = evt.key.toLowerCase();
-					if (k === "g" && this.slideInputEl && !this.focusMode) { evt.preventDefault(); this.slideInputEl.focus(); this.slideInputEl.select(); }
-					else if (k === "t" && !this.isEmbedRange) { evt.preventDefault(); this.toggleThumbnailsRail(); }
-					else if (k === "f" && !this.isEmbedRange) { evt.preventDefault(); this.toggleFocusMode(); }
+					if (k === "g" && !evt.shiftKey && this.slideInputEl && !this.focusMode) { evt.preventDefault(); this.slideInputEl.focus(); this.slideInputEl.select(); }
+					else if (k === "t" && !evt.shiftKey && !this.isEmbedRange) { evt.preventDefault(); this.toggleThumbnailsRail(); }
+					else if (k === "f" && !this.isEmbedRange) {
+						evt.preventDefault();
+						if (evt.shiftKey) void this.toggleFullscreen();
+						else this.toggleFocusMode();
+					}
 				}
 			};
 			this.rootEl.addEventListener("keydown", this.keydownListener);
@@ -365,6 +513,14 @@ export class PptRenderSession implements FormatRenderSession {
 				this.setZoom(this.zoom + (evt.deltaY < 0 ? 0.1 : -0.1));
 			};
 			this.slideViewportEl.addEventListener("wheel", this.wheelListener, { passive: false });
+		}
+		if (!this.isEmbedSingle && !this.isEmbedRange) {
+			const doc = this.rootEl.ownerDocument;
+			this.fullscreenDoc = doc;
+			this.fullscreenChangeListener = () => {
+				if (!this.destroyed) this.syncFullscreenState();
+			};
+			doc.addEventListener("fullscreenchange", this.fullscreenChangeListener);
 		}
 		if (this.railEl) {
 			// Rail scroll ONLY refreshes virtualized thumbnails; never mutates currentSlideIndex (Issue #3).
@@ -600,6 +756,7 @@ export class PptRenderSession implements FormatRenderSession {
 		if (this.nextBtnEl) this.nextBtnEl.disabled = atEnd;
 		if (this.focusPrevBtnEl) this.focusPrevBtnEl.disabled = atStart;
 		if (this.focusNextBtnEl) this.focusNextBtnEl.disabled = atEnd;
+		if (this.copyPngBtnEl) this.copyPngBtnEl.disabled = total === 0;
 	}
 
 	private updateEquationsBar(slide: PptSlideModel | null): void {
@@ -823,6 +980,165 @@ export class PptRenderSession implements FormatRenderSession {
 	isThumbnailsRailVisible(): boolean { return this.railVisible; }
 	isEquationsBarVisible(): boolean { return this.equationsBarVisible; }
 	isFocusMode(): boolean { return this.focusMode; }
+	isFullscreen(): boolean { return this.fullscreenActive; }
+
+	private syncFullscreenState(): void {
+		if (this.destroyed) return;
+		const doc = this.rootEl.ownerDocument;
+		const active = doc.fullscreenElement === this.rootEl;
+		this.fullscreenActive = active;
+		this.rootEl.classList.toggle("ne-ppt-is-fullscreen", active);
+		syncToggleBtn(this.fullscreenToggleBtnEl, active);
+		syncToggleBtn(this.focusFullscreenBtnEl, active);
+		this.scheduleFitScale();
+	}
+
+	async toggleFullscreen(enabled?: boolean): Promise<boolean> {
+		if (this.destroyed || this.isEmbedSingle || this.isEmbedRange) return false;
+		const doc = this.rootEl.ownerDocument;
+		const currentlyFullscreen = doc.fullscreenElement === this.rootEl;
+		const target = enabled ?? !currentlyFullscreen;
+		if (target) {
+			if (currentlyFullscreen) {
+				this.syncFullscreenState();
+				return true;
+			}
+			if (typeof this.rootEl.requestFullscreen !== "function") {
+				showNotice("Fullscreen mode is not supported in this environment.");
+				return false;
+			}
+			try {
+				await this.rootEl.requestFullscreen();
+				this.syncFullscreenState();
+				return true;
+			} catch {
+				if (!this.destroyed) showNotice("Could not enter fullscreen mode.");
+				return false;
+			}
+		}
+		if (!currentlyFullscreen && !this.fullscreenActive) return false;
+		if (typeof doc.exitFullscreen !== "function") {
+			this.syncFullscreenState();
+			return false;
+		}
+		try {
+			await doc.exitFullscreen();
+			this.syncFullscreenState();
+			return true;
+		} catch {
+			this.syncFullscreenState();
+			return false;
+		}
+	}
+
+	private async loadSvgAsImage(svgMarkup: string): Promise<HTMLImageElement> {
+		let objectUrl: string | null = null;
+		let src: string;
+		if (typeof Blob !== "undefined" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+			try {
+				objectUrl = URL.createObjectURL(new Blob([svgMarkup], { type: "image/svg+xml;charset=utf-8" }));
+				src = objectUrl;
+			} catch {
+				src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
+			}
+		} else {
+			src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
+		}
+
+		try {
+			return await new Promise<HTMLImageElement>((resolve, reject) => {
+				const img = new Image();
+				img.onload = () => resolve(img);
+				img.onerror = () => reject(new Error("Failed to decode slide SVG image."));
+				img.src = src;
+			});
+		} finally {
+			if (objectUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+				try {
+					URL.revokeObjectURL(objectUrl);
+				} catch {
+					// Ignore revoke failures.
+				}
+			}
+		}
+	}
+
+	async copyActiveSlideAsPng(): Promise<boolean> {
+		if (this.destroyed || this.deck.slides.length === 0) return false;
+		if (
+			typeof navigator === "undefined" ||
+			!navigator.clipboard ||
+			typeof navigator.clipboard.write !== "function" ||
+			typeof ClipboardItem === "undefined"
+		) {
+			showNotice("Clipboard PNG copy is not supported in this environment.");
+			return false;
+		}
+
+		const baseWidth = Math.max(1, this.deck.width);
+		const baseHeight = Math.max(1, this.deck.height);
+		const win = this.getOwnerWindow();
+		const rawDpr = win?.devicePixelRatio;
+		const dpr = Math.min(2, typeof rawDpr === "number" && Number.isFinite(rawDpr) && rawDpr > 0 ? rawDpr : 1);
+		const scale = baseWidth * dpr > MAX_PNG_EXPORT_WIDTH ? MAX_PNG_EXPORT_WIDTH / baseWidth : dpr;
+		const targetWidth = Math.max(1, Math.round(baseWidth * scale));
+		const targetHeight = Math.max(1, Math.round(baseHeight * scale));
+
+		const copyBtn = this.copyPngBtnEl;
+		if (copyBtn) copyBtn.disabled = true;
+
+		try {
+			const svgMarkup = buildSlideForeignObjectSvg(this.slideCanvasEl, baseWidth, baseHeight);
+			const canvas = createEl("canvas");
+			canvas.width = targetWidth;
+			canvas.height = targetHeight;
+
+			let ctx: CanvasRenderingContext2D | null = null;
+			try {
+				ctx = canvas.getContext("2d");
+			} catch {
+				ctx = null;
+			}
+			if (!ctx) {
+				showNotice("Failed to export slide PNG.");
+				return false;
+			}
+
+			const img = await this.loadSvgAsImage(svgMarkup);
+			if (this.destroyed) return false;
+
+			ctx.fillStyle = "#ffffff";
+			ctx.fillRect(0, 0, targetWidth, targetHeight);
+			ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
+
+			const blob = await new Promise<Blob | null>((resolve) => {
+				if (typeof canvas.toBlob !== "function") {
+					resolve(null);
+					return;
+				}
+				try {
+					canvas.toBlob((result) => resolve(result), "image/png");
+				} catch {
+					resolve(null);
+				}
+			});
+			if (!blob || this.destroyed) {
+				if (!this.destroyed) showNotice("Failed to export slide PNG.");
+				return false;
+			}
+
+			await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+			if (!this.destroyed) showNotice("Copied slide PNG to clipboard.");
+			return true;
+		} catch {
+			if (!this.destroyed) showNotice("Failed to copy slide PNG to clipboard.");
+			return false;
+		} finally {
+			if (copyBtn && !this.destroyed) {
+				copyBtn.disabled = this.deck.slides.length === 0;
+			}
+		}
+	}
 
 	toggleSpeakerNotes(visible: boolean): void {
 		this.speakerNotesVisible = visible;
@@ -854,6 +1170,21 @@ export class PptRenderSession implements FormatRenderSession {
 		this.rootEl.classList.remove("ne-ppt-focus-mode");
 		this.focusAncestorEl?.classList.remove("ne-ppt-focus-mode");
 		this.focusAncestorEl = null;
+		this.fullscreenActive = false;
+		this.rootEl.classList.remove("ne-ppt-is-fullscreen");
+		if (this.fullscreenDoc && this.fullscreenChangeListener) {
+			this.fullscreenDoc.removeEventListener("fullscreenchange", this.fullscreenChangeListener);
+		}
+		const fsDoc = this.fullscreenDoc;
+		this.fullscreenDoc = null;
+		this.fullscreenChangeListener = null;
+		if (fsDoc && fsDoc.fullscreenElement === this.rootEl && typeof fsDoc.exitFullscreen === "function") {
+			try {
+				void Promise.resolve(fsDoc.exitFullscreen()).catch(() => undefined);
+			} catch {
+				// Ignore fullscreen exit failures during teardown.
+			}
+		}
 		this.clearSearch();
 		if (this.keydownListener) this.rootEl.removeEventListener("keydown", this.keydownListener);
 		if (this.wheelListener) this.slideViewportEl.removeEventListener("wheel", this.wheelListener);

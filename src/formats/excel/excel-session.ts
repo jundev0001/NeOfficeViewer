@@ -64,6 +64,8 @@ export class ExcelRenderSession implements FormatRenderSession {
 	private readonly rootEl: HTMLElement;
 	private readonly addressBadgeEl: HTMLElement;
 	private readonly formulaValueEl: HTMLElement;
+	private readonly filterInputEl: HTMLInputElement;
+	private readonly filterCountEl: HTMLElement;
 	private readonly figuresToggleBtnEl: HTMLButtonElement;
 	private readonly figuresDrawerEl: HTMLElement;
 	private readonly figuresBodyEl: HTMLElement;
@@ -104,19 +106,46 @@ export class ExcelRenderSession implements FormatRenderSession {
 		this.addressBadgeEl = makeEl(doc, "span", "ne-excel-address-badge", "A1");
 		this.formulaValueEl = makeEl(doc, "div", "ne-excel-formula-value");
 		const actionsGroup = makeEl(doc, "div", "ne-excel-actions");
+		const filterWrap = makeEl(doc, "div", "ne-excel-filter-wrap");
+		this.filterInputEl = makeEl(doc, "input", "ne-excel-filter-input", undefined, {
+			type: "search",
+			placeholder: "Filter rows...",
+			"aria-label": "Filter rows",
+		});
+		this.filterCountEl = makeEl(doc, "span", "ne-excel-filter-count ne-excel-hidden", undefined, {
+			"aria-live": "polite",
+		});
+		filterWrap.append(this.filterInputEl, this.filterCountEl);
+		const onFilterInput = (): void => {
+			if (this.destroyed) return;
+			this.grid?.setRowFilter(this.filterInputEl.value);
+			this.updateFilterCountBadge();
+		};
+		this.filterInputEl.addEventListener("input", onFilterInput);
+		this.filterInputEl.addEventListener("search", onFilterInput);
+		this.filterInputEl.addEventListener("keydown", (evt: KeyboardEvent) => {
+			if (evt.key === "Escape" && this.filterInputEl.value) {
+				evt.preventDefault();
+				this.filterInputEl.value = "";
+				onFilterInput();
+			}
+		});
 		this.figuresToggleBtnEl = makeBtn(doc, "ne-excel-btn ne-excel-figures-btn ne-excel-hidden", "Sheet charts & figures", () => {
 			this.figuresOpen = !this.figuresOpen;
 			this.figuresDrawerEl.classList.toggle("ne-excel-hidden", !this.figuresOpen);
 			this.figuresToggleBtnEl.classList.toggle("is-active", this.figuresOpen);
 		});
-		const copySel = (fn: (s: ParsedSheetModel, r: CellRange) => string, msg: string) => () => {
+		const copySel = (fn: (s: ParsedSheetModel, r: CellRange, rowMap: readonly number[] | null) => string, msg: string) => () => {
 			const sheet = this.getActiveSheet();
-			if (sheet) void copyTextToClipboard(fn(sheet, this.currentSelection), msg);
+			if (!sheet) return;
+			if (this.grid && this.grid.getVisibleRowCount() === 0) return;
+			void copyTextToClipboard(fn(sheet, this.currentSelection, this.grid?.getVisibleRows() ?? null), msg);
 		};
 		actionsGroup.append(
+			filterWrap,
 			makeBtn(doc, "ne-excel-btn ne-excel-copy-md-btn", "Copy as Markdown table", copySel(rangeToMarkdownTable, "Copied selection as Markdown table.")),
 			makeBtn(doc, "ne-excel-btn ne-excel-copy-tsv-btn", "Copy as TSV", copySel(rangeToTsv, "Copied selection as TSV.")),
-			makeBtn(doc, "ne-excel-btn ne-excel-copy-embed-btn", "Copy range embed link", copySel((s, r) => formatRangeEmbedLink(this.filePath, s.name, r), "Copied range embed link.")),
+			makeBtn(doc, "ne-excel-btn ne-excel-copy-embed-btn", "Copy range embed link", copySel((s, r) => formatRangeEmbedLink(this.filePath, s.name, this.getProjectedSelectionRange(r)), "Copied range embed link.")),
 			this.figuresToggleBtnEl
 		);
 		topBar.append(this.addressBadgeEl, makeEl(doc, "span", "ne-excel-fx-label", "Fx"), this.formulaValueEl, actionsGroup);
@@ -132,6 +161,7 @@ export class ExcelRenderSession implements FormatRenderSession {
 		if (firstSheet) {
 			this.grid = new VirtualExcelGrid(mainArea, firstSheet, {
 				onSelectionChange: (a, r) => this.handleSelectionChange(a, r),
+				onViewChange: () => this.updateFilterCountBadge(),
 				onNavigateHyperlink: (target) => {
 					const stripped = target.trim().replace(/^#/, "").trim();
 					const activeSheet = this.getActiveSheet();
@@ -149,6 +179,7 @@ export class ExcelRenderSession implements FormatRenderSession {
 			});
 		} else {
 			this.grid = null;
+			this.filterInputEl.disabled = true;
 			mainArea.appendChild(makeEl(doc, "div", "ne-excel-empty", "No worksheets found in this workbook."));
 		}
 
@@ -173,11 +204,47 @@ export class ExcelRenderSession implements FormatRenderSession {
 	switchSheet(index: number): boolean {
 		if (index < 0 || index >= this.workbook.sheets.length || this.destroyed) return false;
 		this.activeSheetIndex = index;
+		this.filterInputEl.value = "";
 		const sheet = this.workbook.sheets[index];
 		if (sheet && this.grid) this.grid.setSheet(sheet);
+		this.updateFilterCountBadge();
 		this.renderSheetTabs();
 		this.refreshFiguresDrawer();
 		return true;
+	}
+
+	private updateFilterCountBadge(): void {
+		const counts = this.grid?.getFilterCounts();
+		if (!counts || !counts.active) {
+			this.filterCountEl.textContent = "";
+			this.filterCountEl.classList.add("ne-excel-hidden");
+			this.filterCountEl.classList.remove("is-empty");
+			return;
+		}
+		this.filterCountEl.textContent = `${counts.matched} / ${counts.total}`;
+		this.filterCountEl.classList.remove("ne-excel-hidden");
+		this.filterCountEl.classList.toggle("is-empty", counts.matched === 0);
+	}
+
+	private getProjectedSelectionRange(range: CellRange = this.currentSelection): CellRange {
+		const rowMap = this.grid?.getVisibleRows() ?? null;
+		if (!rowMap) return range;
+		const norm = normalizeRange(range);
+		if (rowMap.length === 0) return norm;
+		const startV = clamp(norm.s.r, 0, rowMap.length - 1);
+		const endV = clamp(norm.e.r, startV, rowMap.length - 1);
+		let minR = rowMap[startV] ?? startV;
+		let maxR = minR;
+		for (let vr = startV + 1; vr <= endV; vr += 1) {
+			const actual = rowMap[vr];
+			if (actual === undefined) continue;
+			if (actual < minR) minR = actual;
+			if (actual > maxR) maxR = actual;
+		}
+		return {
+			s: { r: minR, c: norm.s.c },
+			e: { r: maxR, c: norm.e.c },
+		};
 	}
 
 	private renderSheetTabs(): void {
@@ -193,9 +260,19 @@ export class ExcelRenderSession implements FormatRenderSession {
 		const sheet = this.getActiveSheet();
 		this.currentAnchor = anchor;
 		this.currentSelection = range;
-		this.addressBadgeEl.textContent = formatRangeAddress(range);
-		if (!sheet) { this.formulaValueEl.textContent = this.statusStatsEl.textContent = ""; return; }
-		const cell = sheet.getCell(anchor.r, anchor.c);
+		if (!sheet || (this.grid && this.grid.getVisibleRowCount() === 0)) {
+			this.addressBadgeEl.textContent = sheet ? "—" : formatRangeAddress(range);
+			this.formulaValueEl.textContent = "";
+			this.formulaValueEl.removeAttribute("data-formula");
+			this.formulaValueEl.removeAttribute("data-cell-address");
+			this.currentStats = { count: 0, numericCount: 0, sum: 0, avg: 0, min: 0, max: 0 };
+			this.statusStatsEl.textContent = sheet ? "Count: 0" : "";
+			return;
+		}
+		const rowMap = this.grid?.getVisibleRows() ?? null;
+		const actualAnchorR = rowMap ? (rowMap[anchor.r] ?? anchor.r) : anchor.r;
+		this.addressBadgeEl.textContent = formatRangeAddress(this.getProjectedSelectionRange(range));
+		const cell = sheet.getCell(actualAnchorR, anchor.c);
 		if (cell?.formula) {
 			this.formulaValueEl.textContent = cell.text ? `${cell.formula}   →   ${cell.text}` : cell.formula;
 			this.formulaValueEl.setAttribute("data-formula", cell.formula);
@@ -203,8 +280,8 @@ export class ExcelRenderSession implements FormatRenderSession {
 			this.formulaValueEl.textContent = cell?.text ?? "";
 			this.formulaValueEl.removeAttribute("data-formula");
 		}
-		this.formulaValueEl.setAttribute("data-cell-address", formatCellAddress(anchor.r, anchor.c));
-		this.currentStats = computeSelectionStats(sheet, range);
+		this.formulaValueEl.setAttribute("data-cell-address", formatCellAddress(actualAnchorR, anchor.c));
+		this.currentStats = computeSelectionStats(sheet, range, 200_000, rowMap);
 		const s = this.currentStats;
 		const parts = [`Count: ${s.count}`];
 		if (s.numericCount > 0) parts.push(`Sum: ${formatStatNumber(s.sum)}`, `Avg: ${formatStatNumber(s.avg)}`, `Min: ${formatStatNumber(s.min)}`, `Max: ${formatStatNumber(s.max)}`);
@@ -247,8 +324,8 @@ export class ExcelRenderSession implements FormatRenderSession {
 		if (this.destroyed) return null;
 		const sheet = this.getActiveSheet();
 		if (!sheet) return null;
-		if (this.grid) {
-			const range = formatRangeAddress(this.currentSelection);
+		if (this.grid && this.grid.getVisibleRowCount() > 0) {
+			const range = formatRangeAddress(this.getProjectedSelectionRange());
 			return {
 				target: { kind: "sheet-range", sheet: sheet.name, range },
 				label: `${sheet.name}!${range}`,
@@ -264,7 +341,10 @@ export class ExcelRenderSession implements FormatRenderSession {
 		const loc = this.getCurrentLocation();
 		const sheet = this.getActiveSheet();
 		if (!loc || !sheet) return null;
+		if (this.grid && this.grid.getVisibleRowCount() === 0) return null;
 
+		const rowMap = this.grid?.getVisibleRows() ?? null;
+		const rowLimit = rowMap ? rowMap.length : sheet.rowCount;
 		const norm = normalizeRange(this.currentSelection);
 		const cappedRange: CellRange = {
 			s: norm.s,
@@ -275,11 +355,13 @@ export class ExcelRenderSession implements FormatRenderSession {
 		};
 
 		let hasNonEmptyCell = false;
-		const endR = Math.min(sheet.rowCount - 1, cappedRange.e.r);
+		const endR = Math.min(rowLimit - 1, cappedRange.e.r);
 		const endC = Math.min(sheet.colCount - 1, cappedRange.e.c);
 		outer: for (let r = Math.max(0, cappedRange.s.r); r <= endR; r += 1) {
+			const actualR = rowMap ? rowMap[r] : r;
+			if (actualR === undefined) continue;
 			for (let c = Math.max(0, cappedRange.s.c); c <= endC; c += 1) {
-				if ((sheet.getCell(r, c)?.text ?? "").trim()) {
+				if ((sheet.getCell(actualR, c)?.text ?? "").trim()) {
 					hasNonEmptyCell = true;
 					break outer;
 				}
@@ -287,15 +369,17 @@ export class ExcelRenderSession implements FormatRenderSession {
 		}
 
 		if (hasNonEmptyCell) {
-			const table = rangeToMarkdownTable(sheet, cappedRange).trim();
+			const table = rangeToMarkdownTable(sheet, cappedRange, rowMap).trim();
 			if (table) {
 				return { text: table, target: loc.target, label: loc.label };
 			}
 		}
 
+		const actualAnchorR = rowMap ? (rowMap[this.currentAnchor.r] ?? this.currentAnchor.r) : this.currentAnchor.r;
+		const actualStartR = rowMap ? (rowMap[norm.s.r] ?? norm.s.r) : norm.s.r;
 		const activeCell =
-			sheet.getCell(this.currentAnchor.r, this.currentAnchor.c) ??
-			sheet.getCell(norm.s.r, norm.s.c);
+			sheet.getCell(actualAnchorR, this.currentAnchor.c) ??
+			sheet.getCell(actualStartR, norm.s.c);
 		const fallbackText =
 			(activeCell?.text || activeCell?.formula || "").trim() || getSelectedTextWithin(this.rootEl);
 		if (!fallbackText) return null;

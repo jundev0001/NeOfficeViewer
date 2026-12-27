@@ -11,6 +11,7 @@ import {
 	hasValidSfntMagic,
 } from "../src/core/ooxml";
 import {
+	extractDocxCommentsFromXml,
 	prepareDocxPackage,
 	wordFormatAdapter,
 	WordRenderSession,
@@ -1140,6 +1141,163 @@ describe("Word Viewer Suite (.docx / .docm)", () => {
 		} finally {
 			introHost.remove();
 			resultsHost.remove();
+		}
+	});
+
+	it("parses word/comments.xml excluding tracked deletions and renders collapsible Comments (2) panel in WordRenderSession", async () => {
+		expect(extractDocxCommentsFromXml("")).toEqual([]);
+		expect(extractDocxCommentsFromXml("<not-xml")).toEqual([]);
+
+		const commentsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:comment w:id="0" w:author="Alice" w:date="2026-04-15T09:30:00Z">
+    <w:p>
+      <w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:annotationRef/></w:r>
+      <w:r><w:t xml:space="preserve">Please verify </w:t></w:r>
+      <w:del w:id="10" w:author="Alice"><w:r><w:delText>OBSOLETE METRIC </w:delText></w:r></w:del>
+      <w:moveFrom w:id="11" w:author="Alice"><w:r><w:t>MOVED DRAFT </w:t></w:r></w:moveFrom>
+      <w:ins w:id="12" w:author="Alice"><w:r><w:t>final benchmark numbers</w:t></w:r></w:ins>
+      <w:r><w:t>.</w:t></w:r>
+    </w:p>
+  </w:comment>
+  <w:comment w:id="1" w:author="Bob" w:date="2026-04-16T18:45:00+09:00">
+    <w:p><w:r><w:t>Looks good overall.</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Add unit labels to table 1.</w:t></w:r></w:p>
+  </w:comment>
+  <w:comment w:id="2" w:author="Ghost" w:date="2026-04-17T00:00:00Z">
+    <w:p>
+      <w:del w:id="13" w:author="Ghost"><w:r><w:delText>ENTIRELY REMOVED COMMENT</w:delText></w:r></w:del>
+    </w:p>
+  </w:comment>
+</w:comments>`;
+
+		const parsedComments = extractDocxCommentsFromXml(commentsXml);
+		expect(parsedComments).toEqual([
+			{
+				id: "0",
+				author: "Alice",
+				date: "2026-04-15T09:30:00Z",
+				text: "Please verify final benchmark numbers.",
+			},
+			{
+				id: "1",
+				author: "Bob",
+				date: "2026-04-16T18:45:00+09:00",
+				text: "Looks good overall.\nAdd unit labels to table 1.",
+			},
+		]);
+
+		const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+  <Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>
+</Types>`;
+		const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>`;
+		const docRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+  <Relationship Id="rIdComments" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/>
+</Relationships>`;
+		const stylesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:styleId="Heading1">
+    <w:name w:val="heading 1"/>
+    <w:pPr><w:outlineLvl w:val="0"/></w:pPr>
+  </w:style>
+</w:styles>`;
+		const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p>
+      <w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+      <w:r><w:t>Review Draft</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:commentRangeStart w:id="0"/>
+      <w:r><w:t>Benchmark results table ready for sign-off.</w:t></w:r>
+      <w:commentRangeEnd w:id="0"/>
+      <w:r><w:commentReference w:id="0"/></w:r>
+    </w:p>
+    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>
+  </w:body>
+</w:document>`;
+
+		const commentedDocx = zipSync(
+			{
+				"[Content_Types].xml": utf8Encoder.encode(contentTypesXml),
+				"_rels/.rels": utf8Encoder.encode(rootRelsXml),
+				"word/_rels/document.xml.rels": utf8Encoder.encode(docRelsXml),
+				"word/styles.xml": utf8Encoder.encode(stylesXml),
+				"word/comments.xml": utf8Encoder.encode(commentsXml),
+				"word/document.xml": utf8Encoder.encode(documentXml),
+			},
+			{ level: 1 }
+		);
+
+		const prepared = await prepareDocxPackage(commentedDocx, { extension: "docx", fileName: "reviewed.docx" });
+		expect(prepared.comments).toEqual(parsedComments);
+
+		const session = await wordFormatAdapter.render(
+			makeWordContext(hostEl, commentedDocx, { filePath: "docs/reviewed.docx", fileName: "reviewed.docx" })
+		);
+		expect(session).toBeInstanceOf(WordRenderSession);
+
+		const metaBar = hostEl.querySelector<HTMLElement>(".ne-word-meta-bar");
+		expect(metaBar).not.toBeNull();
+		expect(metaBar?.querySelector(".ne-word-inline-toc-bar")).not.toBeNull();
+
+		const toggleBtn = metaBar?.querySelector<HTMLButtonElement>(".ne-word-comments-toggle");
+		const panelEl = metaBar?.querySelector<HTMLElement>(".ne-word-comments-panel");
+		expect(toggleBtn).not.toBeNull();
+		expect(panelEl).not.toBeNull();
+		expect(toggleBtn?.textContent).toBe("Comments (2)");
+		expect(toggleBtn?.getAttribute("aria-expanded")).toBe("false");
+		expect(panelEl?.classList.contains("ne-word-comments-collapsed")).toBe(true);
+
+		toggleBtn?.click();
+		expect(toggleBtn?.getAttribute("aria-expanded")).toBe("true");
+		expect(panelEl?.classList.contains("ne-word-comments-collapsed")).toBe(false);
+
+		const items = Array.from(panelEl?.querySelectorAll<HTMLElement>(".ne-word-comment-item") ?? []);
+		expect(items).toHaveLength(2);
+		expect(items[0]?.querySelector(".ne-word-comment-author")?.textContent).toBe("Alice");
+		expect(items[0]?.querySelector(".ne-word-comment-date")?.textContent).toBe("2026-04-15");
+		expect(items[0]?.querySelector(".ne-word-comment-text")?.textContent).toBe("Please verify final benchmark numbers.");
+		expect(items[0]?.textContent).not.toContain("OBSOLETE METRIC");
+		expect(items[0]?.textContent).not.toContain("MOVED DRAFT");
+
+		expect(items[1]?.querySelector(".ne-word-comment-author")?.textContent).toBe("Bob");
+		expect(items[1]?.querySelector(".ne-word-comment-date")?.textContent).toBe("2026-04-16");
+		expect(items[1]?.querySelector(".ne-word-comment-text")?.textContent).toBe("Looks good overall.\nAdd unit labels to table 1.");
+		expect(panelEl?.textContent).not.toContain("ENTIRELY REMOVED COMMENT");
+
+		toggleBtn?.click();
+		expect(toggleBtn?.getAttribute("aria-expanded")).toBe("false");
+		expect(panelEl?.classList.contains("ne-word-comments-collapsed")).toBe(true);
+
+		session.destroy();
+		expect(hostEl.querySelector(".ne-word-meta-bar")).toBeNull();
+		expect(hostEl.querySelector(".ne-word-comments-panel")).toBeNull();
+
+		// Embeds hide the meta bar (both TOC and comments)
+		const embedHost = document.createElement("div");
+		document.body.appendChild(embedHost);
+		try {
+			const embedSession = await wordFormatAdapter.renderEmbed({
+				...makeWordContext(embedHost, commentedDocx, { filePath: "docs/reviewed.docx", fileName: "reviewed.docx" }),
+				target: parseEmbedSubpath("#Review Draft", "word"),
+			});
+			expect(embedHost.querySelector(".ne-word-meta-bar")).toBeNull();
+			expect(embedHost.querySelector(".ne-word-comments-toggle")).toBeNull();
+			embedSession.destroy();
+		} finally {
+			embedHost.remove();
 		}
 	});
 });

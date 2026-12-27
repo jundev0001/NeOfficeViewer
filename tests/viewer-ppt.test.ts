@@ -18,6 +18,7 @@ import {
 	pptFormatAdapter,
 	PptRenderSession,
 } from "../src/formats/ppt";
+import { buildSlideForeignObjectSvg } from "../src/formats/ppt/ppt-session";
 import { clearAllSharedDocumentCaches } from "../src/utils/document-cache";
 
 const utf8Encoder = new TextEncoder();
@@ -2006,5 +2007,349 @@ describe("PowerPoint Viewer Suite (.pptx / .pptm)", () => {
 		expect(onPptEquationsBarToggle).toHaveBeenLastCalledWith(false);
 
 		session.destroy();
+	});
+
+	it("buildSlideForeignObjectSvg serializes HTML slides and legacy SVG slides into well-formed SVG while stripping scripts and event attributes", () => {
+		const htmlSlide = createEl("div", { cls: "ne-ppt-slide-canvas" });
+		const heading = createEl("h1", { text: "Physics & optics" });
+		const para = createEl("p", {
+			text: "First line",
+			attr: { onclick: "alert('xss')", "data-safe": "yes" },
+		});
+		para.appendChild(createEl("br"));
+		para.appendChild(document.createTextNode("Second line"));
+		const link = createEl("a", {
+			text: "Unsafe link",
+			attr: { href: "  JaVaScRiPt:alert(1)", onmouseover: "steal()" },
+		});
+		const scriptEl = createEl("script");
+		scriptEl.appendChild(document.createTextNode("window.__xss = 1;"));
+		htmlSlide.append(heading, para, link, scriptEl);
+
+		const htmlSvgMarkup = buildSlideForeignObjectSvg(htmlSlide, 960, 540);
+		// Original DOM is untouched (pure helper)
+		expect(htmlSlide.querySelector("script")).not.toBeNull();
+		expect(para.getAttribute("onclick")).toBe("alert('xss')");
+
+		expect(htmlSvgMarkup).toContain('<foreignObject width="960" height="540">');
+		expect(htmlSvgMarkup).toContain('xmlns="http://www.w3.org/1999/xhtml"');
+
+		const parsedHtmlSvg = new DOMParser().parseFromString(htmlSvgMarkup, "image/svg+xml");
+		expect(parsedHtmlSvg.querySelector("parsererror")).toBeNull();
+		expect(parsedHtmlSvg.documentElement.localName).toBe("svg");
+		expect(parsedHtmlSvg.documentElement.getAttribute("width")).toBe("960");
+		expect(parsedHtmlSvg.documentElement.getAttribute("height")).toBe("540");
+		expect(parsedHtmlSvg.querySelector("foreignObject")?.getAttribute("width")).toBe("960");
+		expect(parsedHtmlSvg.querySelector("foreignObject")?.getAttribute("height")).toBe("540");
+		expect(parsedHtmlSvg.documentElement.textContent).toContain("Physics & optics");
+		expect(parsedHtmlSvg.documentElement.textContent).toContain("Second line");
+		expect(parsedHtmlSvg.querySelector("script")).toBeNull();
+		expect(parsedHtmlSvg.querySelector("[onclick]")).toBeNull();
+		expect(parsedHtmlSvg.querySelector("[onmouseover]")).toBeNull();
+		expect(parsedHtmlSvg.querySelector("a")?.getAttribute("href")).toBeNull();
+		expect(parsedHtmlSvg.querySelector("p")?.getAttribute("data-safe")).toBe("yes");
+
+		// Legacy single .ne-ppt-legacy-svg slide serializes <svg> directly without <foreignObject>
+		const legacyHost = createEl("div", { cls: "ne-ppt-legacy-svg-host" });
+		const parsedRawLegacy = new DOMParser().parseFromString(
+			'<svg xmlns="http://www.w3.org/2000/svg" class="ne-ppt-legacy-svg" viewBox="0 0 720 540" onload="evil()"><script>bad()</script><rect width="100" height="50" onclick="nope()" /><text x="10" y="25">Legacy Slide Text</text></svg>',
+			"image/svg+xml"
+		);
+		legacyHost.appendChild(document.importNode(parsedRawLegacy.documentElement, true));
+
+		const legacySvgMarkup = buildSlideForeignObjectSvg(legacyHost, 720, 540);
+		expect(legacySvgMarkup).not.toContain("<foreignObject");
+		const parsedLegacySvg = new DOMParser().parseFromString(legacySvgMarkup, "image/svg+xml");
+		expect(parsedLegacySvg.querySelector("parsererror")).toBeNull();
+		expect(parsedLegacySvg.documentElement.localName).toBe("svg");
+		expect(parsedLegacySvg.documentElement.getAttribute("xmlns")).toBe("http://www.w3.org/2000/svg");
+		expect(parsedLegacySvg.documentElement.getAttribute("width")).toBe("720");
+		expect(parsedLegacySvg.documentElement.getAttribute("height")).toBe("540");
+		expect(parsedLegacySvg.documentElement.getAttribute("viewBox")).toBe("0 0 720 540");
+		expect(parsedLegacySvg.documentElement.getAttribute("onload")).toBeNull();
+		expect(parsedLegacySvg.querySelector("script")).toBeNull();
+		expect(parsedLegacySvg.querySelector("rect")?.getAttribute("onclick")).toBeNull();
+		expect(parsedLegacySvg.documentElement.textContent).toContain("Legacy Slide Text");
+	});
+
+	it("Copy PNG button appears only in full viewer mode, degrades cleanly in jsdom, and exports capped PNG to clipboard", async () => {
+		const deckBytes = buildSyntheticPptx([
+			{ title: "Export Slide", bodyShapesXml: buildSimpleBodyShapeXml("Slide ready for PNG export.") },
+			{ title: "Second Slide", bodyShapesXml: buildSimpleBodyShapeXml("Another slide.") },
+		]);
+
+		const session = (await pptFormatAdapter.render(
+			makePptContext(hostEl, deckBytes, { filePath: "slides/copy-png.pptx" })
+		)) as PptRenderSession;
+
+		const copyPngBtn = hostEl.querySelector<HTMLButtonElement>(".ne-ppt-nav-bar .ne-ppt-copy-png-btn");
+		expect(copyPngBtn).not.toBeNull();
+		expect(copyPngBtn?.textContent).toBe("Copy PNG");
+
+		// Clicking in default jsdom (without navigator.clipboard.write / ClipboardItem) must not throw
+		expect(() => copyPngBtn?.click()).not.toThrow();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+
+		// Full PNG export pipeline verification with mocked canvas, Image, ClipboardItem, and clipboard.write
+		const clipboardWrite = vi.fn().mockResolvedValue(undefined);
+		const drawImage = vi.fn();
+		const fillRect = vi.fn();
+		const createdItems: Array<Record<string, Blob>> = [];
+		const pngBlob = new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" });
+		let capturedWidth = 0;
+		let capturedHeight = 0;
+
+		const origClipboardItem = (globalThis as unknown as { ClipboardItem?: unknown }).ClipboardItem;
+		const origImage = globalThis.Image;
+		const origDprDesc = Object.getOwnPropertyDescriptor(window, "devicePixelRatio");
+		const origCreateObjectURLDesc = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+		const origRevokeObjectURLDesc = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
+
+		class MockClipboardItem {
+			readonly items: Record<string, Blob>;
+			constructor(items: Record<string, Blob>) {
+				this.items = items;
+				createdItems.push(items);
+			}
+		}
+
+		class MockImage {
+			onload: (() => void) | null = null;
+			onerror: (() => void) | null = null;
+			private _src = "";
+			get src(): string {
+				return this._src;
+			}
+			set src(value: string) {
+				this._src = value;
+				queueMicrotask(() => this.onload?.());
+			}
+		}
+
+		const revokeSpy = vi.fn();
+		Object.defineProperty(navigator, "clipboard", {
+			value: { writeText: clipboardWriteText, write: clipboardWrite },
+			configurable: true,
+		});
+		Object.defineProperty(globalThis, "ClipboardItem", {
+			value: MockClipboardItem,
+			configurable: true,
+			writable: true,
+		});
+		Object.defineProperty(globalThis, "Image", {
+			value: MockImage,
+			configurable: true,
+			writable: true,
+		});
+		Object.defineProperty(window, "devicePixelRatio", {
+			value: 3,
+			configurable: true,
+		});
+		Object.defineProperty(URL, "createObjectURL", {
+			value: vi.fn(() => "blob:mock-slide-svg"),
+			configurable: true,
+			writable: true,
+		});
+		Object.defineProperty(URL, "revokeObjectURL", {
+			value: revokeSpy,
+			configurable: true,
+			writable: true,
+		});
+
+		const getContextSpy = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function (this: HTMLCanvasElement) {
+			capturedWidth = this.width;
+			capturedHeight = this.height;
+			return {
+				fillStyle: "",
+				fillRect,
+				drawImage,
+			} as unknown as CanvasRenderingContext2D;
+		});
+		const toBlobSpy = vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((cb) => {
+			cb(pngBlob);
+		});
+
+		try {
+			copyPngBtn?.click();
+			await new Promise((resolve) => setTimeout(resolve, 10));
+
+			expect(getContextSpy).toHaveBeenCalledWith("2d");
+			expect(capturedWidth).toBeLessThanOrEqual(1920);
+			expect(capturedWidth).toBeGreaterThan(0);
+			expect(capturedHeight).toBeGreaterThan(0);
+			expect(fillRect).toHaveBeenCalledWith(0, 0, capturedWidth, capturedHeight);
+			expect(drawImage).toHaveBeenCalledTimes(1);
+			expect(toBlobSpy).toHaveBeenCalledWith(expect.any(Function), "image/png");
+			expect(clipboardWrite).toHaveBeenCalledTimes(1);
+			expect(createdItems.length).toBe(1);
+			expect(createdItems[0]?.["image/png"]).toBe(pngBlob);
+			expect(revokeSpy).toHaveBeenCalledWith("blob:mock-slide-svg");
+		} finally {
+			if (origClipboardItem === undefined) {
+				Reflect.deleteProperty(globalThis, "ClipboardItem");
+			} else {
+				Object.defineProperty(globalThis, "ClipboardItem", {
+					value: origClipboardItem,
+					configurable: true,
+					writable: true,
+				});
+			}
+			Object.defineProperty(globalThis, "Image", {
+				value: origImage,
+				configurable: true,
+				writable: true,
+			});
+			if (origDprDesc) {
+				Object.defineProperty(window, "devicePixelRatio", origDprDesc);
+			} else {
+				Reflect.deleteProperty(window, "devicePixelRatio");
+			}
+			if (origCreateObjectURLDesc) {
+				Object.defineProperty(URL, "createObjectURL", origCreateObjectURLDesc);
+			} else {
+				Reflect.deleteProperty(URL, "createObjectURL");
+			}
+			if (origRevokeObjectURLDesc) {
+				Object.defineProperty(URL, "revokeObjectURL", origRevokeObjectURLDesc);
+			} else {
+				Reflect.deleteProperty(URL, "revokeObjectURL");
+			}
+		}
+
+		session.destroy();
+
+		// Embeds (single & range) must NOT render the Copy PNG button
+		const embedHost = createEl("div");
+		document.body.appendChild(embedHost);
+		try {
+			const rangeSession = await pptFormatAdapter.renderEmbed({
+				...makePptContext(embedHost, deckBytes),
+				target: parseEmbedSubpath("#slide=1-2", "ppt"),
+			});
+			expect(embedHost.querySelector(".ne-ppt-copy-png-btn")).toBeNull();
+			rangeSession.destroy();
+		} finally {
+			embedHost.remove();
+		}
+	});
+
+	it("toggles Fullscreen via nav button, focus bar button, and Shift+F, recalculates fit scale on fullscreenchange, and cleans up on destroy", async () => {
+		const deckBytes = buildSyntheticPptx([
+			{ title: "Fullscreen Slide", bodyShapesXml: buildSimpleBodyShapeXml("Presentation mode body.") },
+		]);
+
+		let viewportW = 500;
+		let viewportH = 300;
+		vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(() => viewportW);
+		vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(() => viewportH);
+
+		const addDocListenerSpy = vi.spyOn(document, "addEventListener");
+		const removeDocListenerSpy = vi.spyOn(document, "removeEventListener");
+
+		const session = (await pptFormatAdapter.render(
+			makePptContext(hostEl, deckBytes, { filePath: "slides/fullscreen.pptx" })
+		)) as PptRenderSession;
+
+		const rootEl = hostEl.querySelector<HTMLElement>(".ne-ppt-root")!;
+		const navFsBtn = hostEl.querySelector<HTMLButtonElement>(".ne-ppt-nav-bar .ne-ppt-fullscreen-btn")!;
+		const focusFsBtn = hostEl.querySelector<HTMLButtonElement>(".ne-ppt-focus-floating-bar .ne-ppt-fullscreen-btn")!;
+		const slideInput = hostEl.querySelector<HTMLInputElement>(".ne-ppt-slide-input")!;
+		const frame = hostEl.querySelector<HTMLElement>(".ne-ppt-slide-frame")!;
+
+		expect(navFsBtn).not.toBeNull();
+		expect(focusFsBtn).not.toBeNull();
+		expect(navFsBtn.classList.contains("is-active")).toBe(false);
+		expect(focusFsBtn.classList.contains("is-active")).toBe(false);
+		expect(addDocListenerSpy).toHaveBeenCalledWith("fullscreenchange", expect.any(Function));
+
+		const origFsElementDesc = Object.getOwnPropertyDescriptor(document, "fullscreenElement");
+		const origExitFsDesc = Object.getOwnPropertyDescriptor(document, "exitFullscreen");
+		let mockFsEl: Element | null = null;
+		Object.defineProperty(document, "fullscreenElement", {
+			get: () => mockFsEl,
+			configurable: true,
+		});
+		const requestFullscreenMock = vi.fn().mockImplementation(() => {
+			mockFsEl = rootEl;
+			return Promise.resolve();
+		});
+		const exitFullscreenMock = vi.fn().mockImplementation(() => {
+			mockFsEl = null;
+			return Promise.resolve();
+		});
+		Object.defineProperty(rootEl, "requestFullscreen", {
+			value: requestFullscreenMock,
+			configurable: true,
+			writable: true,
+		});
+		Object.defineProperty(document, "exitFullscreen", {
+			value: exitFullscreenMock,
+			configurable: true,
+			writable: true,
+		});
+
+		try {
+			const initialScale = Number(frame.style.getPropertyValue("--ne-ppt-effective-scale"));
+
+			// Shift+F inside slide input is ignored
+			slideInput.dispatchEvent(new KeyboardEvent("keydown", { key: "F", shiftKey: true, bubbles: true }));
+			expect(requestFullscreenMock).not.toHaveBeenCalled();
+
+			// Clicking Fullscreen nav button enters fullscreen
+			navFsBtn.click();
+			await Promise.resolve();
+			expect(requestFullscreenMock).toHaveBeenCalledTimes(1);
+
+			// Fullscreen transition updates classes, button states, and recalculates fit scale
+			viewportW = 1200;
+			viewportH = 800;
+			document.dispatchEvent(new Event("fullscreenchange"));
+			expect(rootEl.classList.contains("ne-ppt-is-fullscreen")).toBe(true);
+			expect(navFsBtn.classList.contains("is-active")).toBe(true);
+			expect(focusFsBtn.classList.contains("is-active")).toBe(true);
+			expect(navFsBtn.getAttribute("aria-pressed")).toBe("true");
+			expect(focusFsBtn.getAttribute("aria-pressed")).toBe("true");
+			const fsScale = Number(frame.style.getPropertyValue("--ne-ppt-effective-scale"));
+			expect(fsScale).toBeGreaterThan(initialScale);
+
+			// Clicking Fullscreen button inside focus floating bar exits fullscreen
+			focusFsBtn.click();
+			await Promise.resolve();
+			expect(exitFullscreenMock).toHaveBeenCalledTimes(1);
+
+			viewportW = 500;
+			viewportH = 300;
+			document.dispatchEvent(new Event("fullscreenchange"));
+			expect(rootEl.classList.contains("ne-ppt-is-fullscreen")).toBe(false);
+			expect(navFsBtn.classList.contains("is-active")).toBe(false);
+			expect(focusFsBtn.classList.contains("is-active")).toBe(false);
+
+			// Pressing Shift+F on rootEl requests fullscreen without toggling focus mode
+			rootEl.dispatchEvent(new KeyboardEvent("keydown", { key: "F", shiftKey: true, bubbles: true }));
+			await Promise.resolve();
+			expect(requestFullscreenMock).toHaveBeenCalledTimes(2);
+			expect(session.isFocusMode()).toBe(false);
+
+			// destroy() removes the fullscreenchange listener and cleans up classes
+			session.destroy();
+			expect(removeDocListenerSpy).toHaveBeenCalledWith("fullscreenchange", expect.any(Function));
+			expect(rootEl.classList.contains("ne-ppt-is-fullscreen")).toBe(false);
+
+			// Subsequent fullscreenchange events do not mutate destroyed session DOM
+			mockFsEl = rootEl;
+			document.dispatchEvent(new Event("fullscreenchange"));
+			expect(rootEl.classList.contains("ne-ppt-is-fullscreen")).toBe(false);
+		} finally {
+			if (origFsElementDesc) {
+				Object.defineProperty(document, "fullscreenElement", origFsElementDesc);
+			} else {
+				Reflect.deleteProperty(document, "fullscreenElement");
+			}
+			if (origExitFsDesc) {
+				Object.defineProperty(document, "exitFullscreen", origExitFsDesc);
+			} else {
+				Reflect.deleteProperty(document, "exitFullscreen");
+			}
+		}
 	});
 });

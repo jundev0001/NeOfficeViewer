@@ -80,6 +80,11 @@ export interface SelectionStats {
 	min: number;
 	max: number;
 }
+export type ExcelSortDirection = "asc" | "desc";
+export interface ExcelSortState {
+	col: number | null;
+	dir: ExcelSortDirection | null;
+}
 
 export const DEFAULT_COL_WIDTH_PX = 104;
 export const DEFAULT_ROW_HEIGHT_PX = 26;
@@ -192,22 +197,123 @@ export function findOffsetIndex(offsets: Float64Array, target: number): number {
 	return clamp(lo, 0, count - 1);
 }
 
-function clampRangeBounds(sheet: ParsedSheetModel, range: CellRange) {
+function clampRangeBounds(
+	sheet: ParsedSheetModel,
+	range: CellRange,
+	rowMap?: readonly number[] | null
+) {
 	const norm = normalizeRange(range);
+	const rowCount = rowMap ? rowMap.length : sheet.rowCount;
 	return {
 		startR: Math.max(0, norm.s.r),
-		endR: Math.min(sheet.rowCount - 1, norm.e.r),
+		endR: Math.min(rowCount - 1, norm.e.r),
 		startC: Math.max(0, norm.s.c),
 		endC: Math.min(sheet.colCount - 1, norm.e.c),
 	};
 }
 
+export function getSheetHeaderRowCount(sheet: ParsedSheetModel): number {
+	if (sheet.rowCount <= 0) return 0;
+	return sheet.frozenRows > 0
+		? Math.min(sheet.frozenRows, sheet.rowCount)
+		: sheet.rowCount > 1
+			? 1
+			: 0;
+}
+
+const EXCEL_SORT_COLLATOR = new Intl.Collator(undefined, { sensitivity: "base" });
+
+interface RowSortEntry {
+	row: number;
+	blank: boolean;
+	num: number | null;
+	text: string;
+}
+
+function toRowSortEntry(row: number, cell: SheetCellData | undefined): RowSortEntry {
+	if (!cell) return { row, blank: true, num: null, text: "" };
+	if (typeof cell.raw === "number" && Number.isFinite(cell.raw)) {
+		return { row, blank: false, num: cell.raw, text: cell.text };
+	}
+	const trimmed = cell.text.trim();
+	if (trimmed.length === 0 && !(cell.raw instanceof Date) && typeof cell.raw !== "boolean") {
+		return { row, blank: true, num: null, text: "" };
+	}
+	return { row, blank: false, num: null, text: trimmed || cell.text };
+}
+
+export function buildProjectedRowIndices(
+	sheet: ParsedSheetModel,
+	sortCol: number | null,
+	sortDir: ExcelSortDirection | null,
+	filterNeedle: string
+): number[] | null {
+	const hasSort =
+		sortCol !== null &&
+		sortDir !== null &&
+		sortCol >= 0 &&
+		sortCol < sheet.colCount;
+	const hasFilter = filterNeedle.length > 0;
+	if ((!hasSort && !hasFilter) || sheet.rowCount === 0) return null;
+
+	const headerRows = getSheetHeaderRowCount(sheet);
+	const projected: number[] = [];
+	for (let r = 0; r < headerRows; r += 1) projected.push(r);
+
+	const dataRows: number[] = [];
+	for (let r = headerRows; r < sheet.rowCount; r += 1) {
+		if (!hasFilter) {
+			dataRows.push(r);
+			continue;
+		}
+		for (let c = 0; c < sheet.colCount; c += 1) {
+			const cell = sheet.getCell(r, c);
+			if (cell && cell.text.toLowerCase().includes(filterNeedle)) {
+				dataRows.push(r);
+				break;
+			}
+		}
+	}
+
+	if (hasSort && dataRows.length > 1) {
+		const entries: RowSortEntry[] = new Array<RowSortEntry>(dataRows.length);
+		for (let i = 0; i < dataRows.length; i += 1) {
+			const rowIdx = dataRows[i]!;
+			entries[i] = toRowSortEntry(rowIdx, sheet.getCell(rowIdx, sortCol));
+		}
+		const mul = sortDir === "asc" ? 1 : -1;
+		entries.sort((a, b) => {
+			if (a.blank !== b.blank) return a.blank ? 1 : -1;
+			if (a.blank && b.blank) return a.row - b.row;
+			if (a.num !== null && b.num !== null) {
+				const diff = a.num - b.num;
+				if (diff !== 0) return diff * mul;
+				return a.row - b.row;
+			}
+			if (a.num !== null || b.num !== null) {
+				return (a.num !== null ? -1 : 1) * mul;
+			}
+			const cmp = EXCEL_SORT_COLLATOR.compare(a.text, b.text);
+			if (cmp !== 0) return cmp * mul;
+			return a.row - b.row;
+		});
+		for (let i = 0; i < entries.length; i += 1) {
+			projected.push(entries[i]!.row);
+		}
+		return projected;
+	}
+
+	for (let i = 0; i < dataRows.length; i += 1) projected.push(dataRows[i]!);
+	return projected;
+}
+
 export function computeSelectionStats(
 	sheet: ParsedSheetModel,
 	range: CellRange,
-	maxCells = 200_000
+	maxCells = 200_000,
+	rowMap?: readonly number[] | null
 ): SelectionStats {
-	const { startR, endR, startC, endC } = clampRangeBounds(sheet, range);
+	const { startR, endR, startC, endC } = clampRangeBounds(sheet, range, rowMap);
 	let count = 0;
 	let numericCount = 0;
 	let sum = 0;
@@ -216,9 +322,11 @@ export function computeSelectionStats(
 	let visited = 0;
 
 	outer: for (let r = startR; r <= endR; r += 1) {
+		const actualR = rowMap ? rowMap[r] : r;
+		if (actualR === undefined) continue;
 		for (let c = startC; c <= endC; c += 1) {
 			if (++visited > maxCells) break outer;
-			const cell = sheet.getCell(r, c);
+			const cell = sheet.getCell(actualR, c);
 			if (!cell || cell.text.trim() === "") continue;
 			count += 1;
 			if (cell.type === "n" && typeof cell.raw === "number" && Number.isFinite(cell.raw)) {
@@ -239,15 +347,21 @@ export function computeSelectionStats(
 	};
 }
 
-export function rangeToMarkdownTable(sheet: ParsedSheetModel, range: CellRange): string {
-	const { startR, endR, startC, endC } = clampRangeBounds(sheet, range);
+export function rangeToMarkdownTable(
+	sheet: ParsedSheetModel,
+	range: CellRange,
+	rowMap?: readonly number[] | null
+): string {
+	const { startR, endR, startC, endC } = clampRangeBounds(sheet, range, rowMap);
 	if (endR < startR || endC < startC) return "";
 	const colCount = endC - startC + 1;
 	const lines: string[] = [];
 	for (let r = startR; r <= endR; r += 1) {
+		const actualR = rowMap ? rowMap[r] : r;
+		if (actualR === undefined) continue;
 		const rowCells: string[] = [];
 		for (let c = startC; c <= endC; c += 1) {
-			rowCells.push(escapeMarkdownTableCell(sheet.getCell(r, c)?.text ?? ""));
+			rowCells.push(escapeMarkdownTableCell(sheet.getCell(actualR, c)?.text ?? ""));
 		}
 		lines.push(`| ${rowCells.join(" | ")} |`);
 		if (r === startR) lines.push(`| ${Array<string>(colCount).fill("---").join(" | ")} |`);
@@ -255,14 +369,20 @@ export function rangeToMarkdownTable(sheet: ParsedSheetModel, range: CellRange):
 	return lines.join("\n");
 }
 
-export function rangeToTsv(sheet: ParsedSheetModel, range: CellRange): string {
-	const { startR, endR, startC, endC } = clampRangeBounds(sheet, range);
+export function rangeToTsv(
+	sheet: ParsedSheetModel,
+	range: CellRange,
+	rowMap?: readonly number[] | null
+): string {
+	const { startR, endR, startC, endC } = clampRangeBounds(sheet, range, rowMap);
 	if (endR < startR || endC < startC) return "";
 	const lines: string[] = [];
 	for (let r = startR; r <= endR; r += 1) {
+		const actualR = rowMap ? rowMap[r] : r;
+		if (actualR === undefined) continue;
 		const cols: string[] = [];
 		for (let c = startC; c <= endC; c += 1) {
-			cols.push((sheet.getCell(r, c)?.text ?? "").replace(/\t|\r?\n/g, " "));
+			cols.push((sheet.getCell(actualR, c)?.text ?? "").replace(/\t|\r?\n/g, " "));
 		}
 		lines.push(cols.join("\t"));
 	}

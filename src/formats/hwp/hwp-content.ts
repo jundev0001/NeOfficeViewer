@@ -3,7 +3,7 @@ import DOMPurify from "dompurify";
 import type { DocumentOutlineItem, IndexedDocumentSection } from "../../contracts/types";
 import { createMathWidget, formatLatexForClipboard, hwpEquationToLatex } from "../../core/math";
 import { isExternalNetworkUrl, sanitizeSvgWithReport } from "../../core/media";
-import { clamp, escapeMarkdownTableCell, makeEl, tryParseJson } from "../../utils/dom";
+import { clamp, copyTextToClipboard, escapeMarkdownTableCell, makeBtn, makeEl, tryParseJson } from "../../utils/dom";
 import { getDomParser } from "../../utils/ooxml-helpers";
 import { parsePageControlLayout, type HwpExtractedEquation, type HwpPageControlItem } from "./equation-extractor";
 
@@ -253,7 +253,23 @@ export function renderReflowedHwpPageHtml(
 	Array.from(bodyRoot.querySelectorAll("table")).forEach((tableEl, idx) => {
 		const st = tableEl.getAttribute("style") ?? "";
 		const ctrl = tableControls[idx];
-		blocks.push({ top: parsePixelStyle(st, "top") ?? ctrl?.y ?? order * 20, left: parsePixelStyle(st, "left") ?? ctrl?.x ?? 0, order: order++, node: buildFlowTable(tableEl, ctrl, targetDoc).element });
+		const { element: tableNode, rows } = buildFlowTable(tableEl, ctrl, targetDoc);
+		const wrapEl = makeEl(targetDoc, "div", "ne-hwp-flow-table-wrap");
+		const markdown = hwpTableRowsToMarkdown(rows);
+		if (markdown) {
+			const copyBtn = makeBtn(
+				targetDoc,
+				"ne-office-btn ne-hwp-table-copy-btn",
+				"Copy table",
+				() => {
+					void copyTextToClipboard(hwpTableRowsToMarkdown(rows), "Copied table as Markdown.");
+				},
+				{ "aria-label": "Copy table as Markdown", title: "Copy table as Markdown" }
+			);
+			wrapEl.appendChild(copyBtn);
+		}
+		wrapEl.appendChild(tableNode);
+		blocks.push({ top: parsePixelStyle(st, "top") ?? ctrl?.y ?? order * 20, left: parsePixelStyle(st, "left") ?? ctrl?.x ?? 0, order: order++, node: wrapEl });
 	});
 
 	for (const imgEl of Array.from(bodyRoot.querySelectorAll("img"))) {
@@ -322,7 +338,7 @@ export function renderReflowedHwpPageHtml(
 	return { element: sectionEl, externalRefsBlocked };
 }
 
-function formatMarkdownTable(rows: readonly string[][]): string {
+export function hwpTableRowsToMarkdown(rows: readonly (readonly string[])[]): string {
 	const nonEmpty = rows.filter((r) => r.length > 0);
 	const colCount = nonEmpty.length > 0 ? Math.max(...nonEmpty.map((r) => r.length)) : 0;
 	if (colCount <= 0) return "";
@@ -347,7 +363,7 @@ function extractPageMarkdownAndText(
 		const ctrl = tableControls[idx];
 		const top = parsePixelStyle(tableEl.getAttribute("style") ?? "", "top") ?? ctrl?.y ?? order * 20;
 		const { rows } = buildFlowTable(tableEl, ctrl, parsedDoc);
-		const mdTable = formatMarkdownTable(rows);
+		const mdTable = hwpTableRowsToMarkdown(rows);
 		if (mdTable) blocks.push({ top, order: order++, md: mdTable, plain: rows.map((r) => r.join(" ")).join("\n").trim() });
 	});
 

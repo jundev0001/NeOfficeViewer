@@ -10,14 +10,24 @@
 .ne-word-root.ne-word-layout-continuous .ne-word-content .ne-legacy-doc { width: 100%; max-width: 1040px; min-height: 0; margin: 0; padding: 20px 32px; box-shadow: none; border-radius: 0; border-bottom: 1px dashed rgba(0, 0, 0, 0.12); }
 .ne-word-layout-continuous .ne-word-content section.ne-docx:last-child { border-bottom: none; }
 
-/* Inline TOC */
-.ne-word-inline-toc-bar { width: min(860px, 100%); display: flex; flex-direction: column; gap: 6px; }
-.ne-word-layout-continuous .ne-word-inline-toc-bar { width: min(1040px, 100%); }
-.ne-word-toc-toggle { align-self: flex-start; padding: 4px 10px; border-radius: var(--radius-s, 4px); border: 1px solid var(--background-modifier-border); background-color: var(--background-secondary); color: var(--text-normal); font-size: var(--font-ui-small, 12px); cursor: pointer; }
-.ne-word-toc-toggle:hover, .ne-word-toc-item:hover { background-color: var(--background-modifier-hover); }
-.ne-word-toc-panel { padding: 8px 10px; border-radius: var(--radius-s, 4px); border: 1px solid var(--background-modifier-border); background-color: var(--background-primary); max-height: 240px; overflow-y: auto; }
-.ne-word-toc-collapsed { display: none; }
-.ne-word-toc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+/* Inline TOC & Comments */
+.ne-word-meta-bar { width: min(860px, 100%); display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 8px; }
+.ne-word-layout-continuous .ne-word-meta-bar { width: min(1040px, 100%); }
+.ne-word-inline-toc-bar, .ne-word-comments-bar { display: flex; flex-direction: column; gap: 6px; max-width: 100%; }
+.ne-word-inline-toc-bar.is-open, .ne-word-comments-bar.is-open { flex: 1 1 100%; width: 100%; }
+.ne-word-toc-toggle, .ne-word-comments-toggle { align-self: flex-start; padding: 4px 10px; border-radius: var(--radius-s, 4px); border: 1px solid var(--background-modifier-border); background-color: var(--background-secondary); color: var(--text-normal); font-size: var(--font-ui-small, 12px); cursor: pointer; }
+.ne-word-toc-toggle:hover, .ne-word-toc-item:hover, .ne-word-comments-toggle:hover { background-color: var(--background-modifier-hover); }
+.ne-word-toc-toggle:focus-visible, .ne-word-comments-toggle:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 1px; }
+.ne-word-toc-panel, .ne-word-comments-panel { padding: 8px 10px; border-radius: var(--radius-s, 4px); border: 1px solid var(--background-modifier-border); background-color: var(--background-primary); max-height: 240px; overflow-y: auto; }
+.ne-word-comments-panel { max-height: 280px; }
+.ne-word-toc-collapsed, .ne-word-comments-collapsed { display: none; }
+.ne-word-toc-list, .ne-word-comments-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.ne-word-comments-list { gap: 8px; }
+.ne-word-comment-item { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: var(--radius-s, 4px); border: 1px solid var(--background-modifier-border); background-color: var(--background-secondary); }
+.ne-word-comment-header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px; }
+.ne-word-comment-author { font-size: var(--font-ui-small, 12px); font-weight: 600; color: var(--text-normal); }
+.ne-word-comment-date { font-size: var(--font-ui-smaller, 11px); font-variant-numeric: tabular-nums; color: var(--text-muted); }
+.ne-word-comment-text { margin: 0; font-size: var(--font-ui-small, 12px); line-height: 1.45; color: var(--text-normal); white-space: pre-wrap; word-break: break-word; }
 .ne-word-toc-item { display: block; width: 100%; text-align: left; padding: 4px 8px 4px calc(8px + (var(--ne-toc-depth, 0) * 14px)); border: none; border-radius: var(--radius-s, 4px); background: transparent; color: var(--text-normal); font-size: var(--font-ui-small, 12px); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ne-word-toc-item.is-active { background-color: var(--interactive-accent); color: var(--text-on-accent); font-weight: 600; }
 
