@@ -54,6 +54,10 @@ function extractNodeCleanText(node: Node, out: string[]): void {
 	if (node.nodeType !== 1) return;
 	const el = node as HTMLElement;
 	const tag = el.tagName.toUpperCase();
+	if (tag === "BR") {
+		out.push(" ");
+		return;
+	}
 	if (tag === "STYLE" || tag === "SCRIPT" || tag === "SVG") return;
 	if (el.classList.contains("ne-math-copy-badge")) return;
 	if (el.classList.contains("ne-math-widget")) {

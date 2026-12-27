@@ -1,4 +1,4 @@
-import type { TFile } from "obsidian";
+import type { MarkdownView, TFile } from "obsidian";
 import { isOfficeExtension } from "../contracts/types";
 import { getEnabledExtensions } from "../settings";
 import { clamp, setCssVars } from "../utils/dom";
@@ -201,7 +201,10 @@ export class OfficeLinkHoverPreviewController {
 		const extracted = extractOfficeHoverTarget(linkEl);
 		if (!extracted) return;
 
-		const sourcePath = this.host.app.workspace.getActiveFile()?.path ?? "";
+		const { workspace } = this.host.app;
+		const owner = workspace.getLeavesOfType("markdown")
+			.find(({ view }) => view.containerEl.contains(linkEl));
+		const sourcePath = (owner?.view as MarkdownView | undefined)?.file?.path ?? workspace.getActiveFile()?.path ?? "";
 		const file = this.host.app.metadataCache.getFirstLinkpathDest(extracted.linkPath, sourcePath);
 		if (!file) return;
 

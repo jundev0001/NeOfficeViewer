@@ -1474,15 +1474,22 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 			render: renderEmbedSpy,
 			renderEmbed: renderEmbedSpy,
 		});
+		const pane = window.document.createElement("div");
+		const getFirstLinkpathDest = vi.fn(() => pptFile);
 		const mockApp = {
 			vault: { readBinary: vi.fn(() => Promise.resolve(new ArrayBuffer(8))) },
-			metadataCache: { getFirstLinkpathDest: vi.fn(() => pptFile) },
-			workspace: { getActiveFile: () => null, openLinkText: vi.fn(() => Promise.resolve(undefined)) },
+			metadataCache: { getFirstLinkpathDest },
+			workspace: {
+				getActiveFile: () => ({ path: "A/note.md" }),
+				getLeavesOfType: () => [{ view: { containerEl: pane, file: { path: "B/note.md" } } }],
+				openLinkText: vi.fn(() => Promise.resolve(undefined)),
+			},
 		} as unknown as App;
 
 		const host = { app: mockApp, registry, settings: { ...DEFAULT_SETTINGS, enableHoverPreview: true } };
 		const controller = new OfficeLinkHoverPreviewController(host, window.document, { openDelayMs: 0, closeDelayMs: 0 });
-		window.document.body.appendChild(linkEl);
+		pane.appendChild(linkEl);
+		window.document.body.appendChild(pane);
 
 		// Without Ctrl/Meta -> no popover
 		linkEl.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, ctrlKey: false }));
@@ -1492,6 +1499,7 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 		// With Ctrl -> popover mounts and hydrates embed
 		linkEl.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, ctrlKey: true, clientX: 120, clientY: 140 }));
 		await new Promise((r) => setTimeout(r, 25));
+		expect(getFirstLinkpathDest).toHaveBeenCalledWith("Lectures/CV-03.pptx", "B/note.md");
 		const popover = window.document.querySelector(".ne-hover-preview-popover");
 		expect(popover).not.toBeNull();
 		expect(renderEmbedSpy).toHaveBeenCalledTimes(1);
@@ -1502,6 +1510,6 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 		expect(destroySpy).toHaveBeenCalledTimes(1);
 
 		controller.destroy();
-		linkEl.remove();
+		pane.remove();
 	});
 });
