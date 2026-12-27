@@ -662,6 +662,13 @@ describe("Excel & CSV Virtualized Viewer Suite (.xlsx / .xlsm / .csv)", () => {
 		);
 		expect(Array.from(scannedMixed.entries())).toEqual([["B2", 1]]);
 
+		// Single-entry style table with non-empty style at index 0 is preserved for s="0"
+		const scannedZero = scanWorksheetStyleIndices(
+			utf8Encoder.encode(`<worksheet><sheetData><row r="1"><c r="A1" s="0"><v>1</v></c></row></sheetData></worksheet>`),
+			[{ bold: true, textColor: "#112233" }]
+		);
+		expect(Array.from(scannedZero.entries())).toEqual([["A1", 0]]);
+
 		session.destroy();
 	});
 

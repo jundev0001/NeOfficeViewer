@@ -23,7 +23,7 @@ import {
 	transcodeOfficeImage,
 } from "../../utils/ooxml-helpers";
 import { parseDelimitedSheet } from "./csv-parser";
-import { parseOoxmlStylesXml, scanWorksheetStyleIndices } from "./excel-styles";
+import { hasNonEmptyCellStyle, parseOoxmlStylesXml, scanWorksheetStyleIndices } from "./excel-styles";
 import {
 	buildCumulativeOffsets,
 	DEFAULT_COL_WIDTH_PX,
@@ -360,6 +360,7 @@ function convertWorksheetToModel(sheetName: string, ws: WorksheetWithExtras, ext
 
 	const sheetStyleIndices = extras?.styleIndicesBySheetName.get(sheetName);
 	const ooxmlStyles = extras?.cellStyles;
+	const defaultStyle = ooxmlStyles && hasNonEmptyCellStyle(ooxmlStyles[0]) ? ooxmlStyles[0] : undefined;
 	const cellCache = new Map<number, SheetCellData | undefined>();
 	const stride = Math.max(1, colCount);
 	const getCell = (r: number, c: number): SheetCellData | undefined => {
@@ -368,9 +369,12 @@ function convertWorksheetToModel(sheetName: string, ws: WorksheetWithExtras, ext
 		if (cellCache.has(key)) return cellCache.get(key);
 		const rawCell = denseData ? denseData[r]?.[c] : (ws[XLSX.utils.encode_cell({ r, c })] as XLSX.CellObject | undefined);
 		let ooxmlStyle: CellStyleMeta | undefined;
-		if (sheetStyleIndices && ooxmlStyles && sheetStyleIndices.size > 0) {
-			const styleIdx = sheetStyleIndices.get(formatCellAddress(r, c));
+		if (ooxmlStyles && ooxmlStyles.length > 0) {
+			const styleIdx = sheetStyleIndices && sheetStyleIndices.size > 0
+				? sheetStyleIndices.get(formatCellAddress(r, c))
+				: undefined;
 			if (styleIdx !== undefined) ooxmlStyle = ooxmlStyles[styleIdx];
+			else if (rawCell && defaultStyle) ooxmlStyle = defaultStyle;
 		}
 		const converted = convertXlsxCell(rawCell, ooxmlStyle);
 		if (cellCache.size > 20_000) cellCache.clear();

@@ -1198,6 +1198,8 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 								const baseAttr = lineAlign === 1 ? ' dominant-baseline="central"' : lineAlign === 2 ? ' dominant-baseline="text-after-edge"' : ' dominant-baseline="text-before-edge"';
 								const xfAttr = buildTextTransformAttr(t, sx, sy);
 								const noWrap = ((sf?.flags ?? 0) & 0x00001000) !== 0;
+								const lineLimit = ((sf?.flags ?? 0) & 0x00002000) !== 0;
+								const noClip = ((sf?.flags ?? 0) & 0x00004000) !== 0;
 								const maxLineW = !noWrap && lw > 0 ? lw * (Math.hypot(t.m11, t.m12) || 1) : 0;
 								const charW = (ch: string): number => {
 									const cp = ch.codePointAt(0) ?? 32;
@@ -1253,11 +1255,18 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 								} else {
 									lines.push(...rawLines);
 								}
+								const lineStep = fs * 1.2;
+								if (lineLimit && lh > 0) {
+									const maxLayoutH = lh * (Math.hypot(t.m21, t.m22) || 1);
+									const maxLines = Math.max(0, Math.floor((maxLayoutH + 1e-4) / lineStep));
+									if (maxLines === 0) break;
+									if (lines.length > maxLines) lines.length = maxLines;
+								}
+								let textMarkup: string;
 								if (lines.length <= 1) {
 									const styled = formatTextStyleAttrs(font, lines[0] ?? "");
-									emit(`<text x="${fmtNum(sx)}" y="${fmtNum(sy)}"${fill} font-family="${escXml(styled.fontFamily, true)}" font-size="${fmtNum(fs)}"${styled.extraAttrs}${anchorAttr}${baseAttr}${xfAttr}>${styled.innerMarkup}</text>`);
+									textMarkup = `<text x="${fmtNum(sx)}" y="${fmtNum(sy)}"${fill} font-family="${escXml(styled.fontFamily, true)}" font-size="${fmtNum(fs)}"${styled.extraAttrs}${anchorAttr}${baseAttr}${xfAttr}>${styled.innerMarkup}</text>`;
 								} else {
-									const lineStep = fs * 1.2;
 									const startY = lineAlign === 1
 										? sy - ((lines.length - 1) * lineStep) / 2
 										: lineAlign === 2
@@ -1270,7 +1279,24 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 											? `<tspan x="${fmtNum(sx)}" dy="0">${s.innerMarkup}</tspan>`
 											: `<tspan x="${fmtNum(sx)}" dy="${fmtNum(lineStep)}">${s.innerMarkup}</tspan>`;
 									}).join("");
-									emit(`<text x="${fmtNum(sx)}" y="${fmtNum(startY)}"${fill} font-family="${escXml(firstStyled.fontFamily, true)}" font-size="${fmtNum(fs)}"${firstStyled.extraAttrs}${anchorAttr}${baseAttr}${xfAttr}>${tspans}</text>`);
+									textMarkup = `<text x="${fmtNum(sx)}" y="${fmtNum(startY)}"${fill} font-family="${escXml(firstStyled.fontFamily, true)}" font-size="${fmtNum(fs)}"${firstStyled.extraAttrs}${anchorAttr}${baseAttr}${xfAttr}>${tspans}</text>`;
+								}
+								if (!noClip && lw > 0 && lh > 0) {
+									const cid = `ec${nextClip++}`;
+									if (Math.abs(t.m12) < 1e-6 && Math.abs(t.m21) < 1e-6) {
+										const [cx0, cy0] = applyMat(t, lx, ly);
+										const [cx2, cy2] = applyMat(t, lx + lw, ly + lh);
+										defs.push(`<clipPath id="${cid}"><rect x="${fmtNum(Math.min(cx0, cx2))}" y="${fmtNum(Math.min(cy0, cy2))}" width="${fmtNum(Math.abs(cx2 - cx0))}" height="${fmtNum(Math.abs(cy2 - cy0))}"/></clipPath>`);
+									} else {
+										const [cx0, cy0] = applyMat(t, lx, ly);
+										const [cx1, cy1] = applyMat(t, lx + lw, ly);
+										const [cx2, cy2] = applyMat(t, lx + lw, ly + lh);
+										const [cx3, cy3] = applyMat(t, lx, ly + lh);
+										defs.push(`<clipPath id="${cid}"><path d="M${fmtNum(cx0)} ${fmtNum(cy0)}L${fmtNum(cx1)} ${fmtNum(cy1)}L${fmtNum(cx2)} ${fmtNum(cy2)}L${fmtNum(cx3)} ${fmtNum(cy3)}Z"/></clipPath>`);
+									}
+									emit(`<g clip-path="url(#${cid})">${textMarkup}</g>`);
+								} else {
+									emit(textMarkup);
 								}
 							}
 						}

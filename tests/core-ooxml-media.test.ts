@@ -2593,23 +2593,30 @@ describe("Composite EMF+ Vector & Image Rendering Engine", () => {
 		expect(onlyImgA).not.toBeNull();
 		expect(Array.from(fastImg!.bytes)).toEqual(Array.from(onlyImgA!.bytes));
 
-		// 1e) DrawString wraps long text to layout width unless StringFormatNoWrap (0x1000) is set
-		const noWrapSf = buildEmfPlusRecord(0x4008, (7 << 8) | 5, u32Buf([0xdbc01002, 0x1000, 0x0409, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+		// 1e) DrawString wraps long text to layout width unless StringFormatNoWrap (0x1000) is set,
+		// clips to layout rect unless StringFormatNoClip (0x4000) is set, and respects StringFormatLineLimit (0x2000)
+		const noWrapNoClipSf = buildEmfPlusRecord(0x4008, (7 << 8) | 5, u32Buf([0xdbc01002, 0x5000, 0x0409, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+		const lineLimitSf = buildEmfPlusRecord(0x4008, (7 << 8) | 6, u32Buf([0xdbc01002, 0x2000, 0x0409, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
 		const wrapEmf = buildEmfFromRecords(200, 120, 0, 0, [
 			buildEmrCommentEmfPlus([
 				buildEmfPlusHeader(96, 96),
 				buildFontObj(2, 14, "Arial", { sizeUnit: 2, styleFlags: 0 }),
-				noWrapSf,
+				noWrapNoClipSf,
+				lineLimitSf,
 				buildDrawStringRec(2, 0xff000000, true, 0xffffffff, [0, 0, 45, 80], "alpha beta gamma delta"),
 				buildDrawStringRec(2, 0xff000000, true, 5, [0, 80, 45, 30], "alpha beta gamma delta"),
+				buildDrawStringRec(2, 0xff000000, true, 6, [60, 0, 120, 20], "one\ntwo\nthree"),
 				buildEmfPlusEof(),
 			]),
 		]);
 		const wrapDoc = new DOMParser().parseFromString(decodeMetafileToSvg(wrapEmf, "emf").svgString, "image/svg+xml");
 		const wrapTexts = wrapDoc.getElementsByTagName("text");
-		expect(wrapTexts).toHaveLength(2);
+		expect(wrapTexts).toHaveLength(3);
 		expect(wrapTexts[0]?.getElementsByTagName("tspan").length).toBeGreaterThan(1);
+		expect(wrapTexts[0]?.parentElement?.getAttribute("clip-path")).toMatch(/^url\(#ec\d+\)$/);
 		expect(wrapTexts[1]?.getElementsByTagName("tspan").length).toBe(0);
+		expect(wrapTexts[1]?.parentElement?.tagName).toBe("svg"); // NoClip -> not wrapped in clip <g>
+		expect(wrapTexts[2]?.textContent).toBe("one"); // LineLimit fits only 1 line inside 20px height at 14px*1.2=16.8px lineStep
 
 		// 2) Transparent Clear erases prior shapes; translucent Clear replaces prior shapes
 		const clearTransparentEmf = buildEmfFromRecords(200, 100, 5080, 2540, [

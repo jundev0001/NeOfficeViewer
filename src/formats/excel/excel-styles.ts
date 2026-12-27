@@ -381,13 +381,13 @@ export function scanWorksheetStyleIndices(
 	styles: readonly CellStyleMeta[]
 ): Map<string, number> {
 	const result = new Map<string, number>();
-	if (sheetBytes.byteLength === 0 || sheetBytes.byteLength > MAX_SCAN_SHEET_BYTES || styles.length <= 1) {
+	if (sheetBytes.byteLength === 0 || sheetBytes.byteLength > MAX_SCAN_SHEET_BYTES || styles.length === 0) {
 		return result;
 	}
 
 	const nonEmpty = new Uint8Array(styles.length);
 	let hasAnyStyled = false;
-	for (let i = 1; i < styles.length; i += 1) {
+	for (let i = 0; i < styles.length; i += 1) {
 		if (hasNonEmptyCellStyle(styles[i])) {
 			nonEmpty[i] = 1;
 			hasAnyStyled = true;
@@ -418,7 +418,7 @@ export function scanWorksheetStyleIndices(
 
 	for (let m = styleAttrRe.exec(xml); m !== null && m.index < scanEnd; m = styleAttrRe.exec(xml)) {
 		const styleIdx = Number.parseInt(m[1] ?? "0", 10);
-		if (styleIdx <= 0 || styleIdx >= nonEmpty.length || nonEmpty[styleIdx] === 0) continue;
+		if (styleIdx < 0 || styleIdx >= nonEmpty.length || nonEmpty[styleIdx] === 0) continue;
 
 		const tagStart = xml.lastIndexOf("<", m.index);
 		if (tagStart < scanStart) continue;
