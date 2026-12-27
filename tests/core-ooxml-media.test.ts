@@ -2562,6 +2562,25 @@ describe("Composite EMF+ Vector & Image Rendering Engine", () => {
 		expect(unionSvg).toContain("#123456");
 		expect(unionSvg).not.toContain("<clipPath");
 
+		// 1b2) Unioning onto a finite clip combines both regions into one clipPath (and distributes across intersections)
+		const unionFiniteEmf = buildEmfFromRecords(200, 100, 5080, 2540, [
+			buildEmrCommentEmfPlus([
+				buildEmfPlusHeader(96, 96),
+				buildEmfPlusRecord(0x4032, 0x0000, f32Buf([0, 0, 20, 20])), // Replace with (0,0,20,20)
+				buildEmfPlusRecord(0x4032, 0x0200, f32Buf([100, 0, 20, 20])), // Union with (100,0,20,20)
+				fillRect(0xff1188ee, 100, 0, 20, 20),
+				buildEmfPlusEof(),
+			]),
+		]);
+		const unionFiniteDoc = new DOMParser().parseFromString(decodeMetafileToSvg(unionFiniteEmf, "emf").svgString, "image/svg+xml");
+		const unionRect = Array.from(unionFiniteDoc.getElementsByTagName("rect")).find((r) => r.getAttribute("fill") === "#1188ee");
+		const unionClipId = unionRect?.parentElement?.getAttribute("clip-path")?.match(/^url\(#([^)]+)\)$/)?.[1];
+		expect(unionClipId).toBeDefined();
+		const activeClipEl = Array.from(unionFiniteDoc.getElementsByTagName("clipPath")).find((c) => c.getAttribute("id") === unionClipId);
+		const clipRects = activeClipEl ? Array.from(activeClipEl.getElementsByTagName("rect")) : [];
+		expect(clipRects).toHaveLength(2);
+		expect(clipRects.map((r) => r.getAttribute("x"))).toEqual(["0", "100"]);
+
 		// 1c) Replacing an object slot with an unsupported object type invalidates the stale object
 		const staleSlotEmf = buildEmfFromRecords(200, 100, 5080, 2540, [
 			buildEmrCommentEmfPlus([

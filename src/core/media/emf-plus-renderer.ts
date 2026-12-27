@@ -591,6 +591,7 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 	const objects = new Map<number, EmfPlusObject>();
 	const defs: string[] = [];
 	const body: string[] = [];
+	const clipInnerById = new Map<string, string>();
 	let activeClips: string[] = [];
 	let nextGrad = 1;
 	let nextClip = 1;
@@ -638,8 +639,25 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 
 	const applyClip = (inner: string, combineMode: number): void => {
 		if (combineMode === 1 && state.clipEmpty) return;
-		if (combineMode !== 0 && combineMode !== 1 && !(combineMode === 2 && state.clipEmpty)) return;
+		if (combineMode === 2 && !state.clipEmpty && state.clipIds.length === 0) return;
+		if (combineMode !== 0 && combineMode !== 1 && combineMode !== 2) return;
+		if (combineMode === 2 && !state.clipEmpty) {
+			// Distributive law: (A1 ∩ ... ∩ Ak) ∪ C === (A1 ∪ C) ∩ ... ∩ (Ak ∪ C)
+			const nextIds: string[] = [];
+			for (const prevId of state.clipIds) {
+				const prevInner = clipInnerById.get(prevId);
+				if (!prevInner || prevInner.length + inner.length > 262_144) continue;
+				const cid = `ec${nextClip++}`;
+				const combined = prevInner + inner;
+				clipInnerById.set(cid, combined);
+				defs.push(`<clipPath id="${cid}">${combined}</clipPath>`);
+				nextIds.push(cid);
+			}
+			state.clipIds = nextIds;
+			return;
+		}
 		const cid = `ec${nextClip++}`;
+		clipInnerById.set(cid, inner);
 		defs.push(`<clipPath id="${cid}">${inner}</clipPath>`);
 		if (combineMode === 1) {
 			state.clipIds = [...state.clipIds, cid];
