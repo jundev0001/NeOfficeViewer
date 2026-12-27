@@ -882,6 +882,7 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 			default: break;
 		}
 		if (parsed) objects.set(slot, parsed);
+		else objects.delete(slot);
 	};
 
 	const assembler = createEmfPlusObjectAssembler(registerObject);

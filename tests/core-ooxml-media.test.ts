@@ -2550,6 +2550,22 @@ describe("Composite EMF+ Vector & Image Rendering Engine", () => {
 		expect(unionSvg).toContain("#123456");
 		expect(unionSvg).not.toContain("<clipPath");
 
+		// 1c) Replacing an object slot with an unsupported object type invalidates the stale object
+		const staleSlotEmf = buildEmfFromRecords(200, 100, 5080, 2540, [
+			buildEmrCommentEmfPlus([
+				buildEmfPlusHeader(96, 96),
+				buildSolidBrushObj(1, 0xffff0000),
+				// Brush type 2 (TextureBrush, unsupported) in same slot 1 -> invalidates red brush
+				buildEmfPlusRecord(0x4008, (1 << 8) | 1, u32Buf([0xdbc01002, 2, 0, 0])),
+				buildEmfPlusRecord(0x400a, 0x0000, concatBytes(u32Buf([1, 1]), f32Buf([10, 10, 80, 40]))),
+				fillRect(0xff00aa00, 100, 10, 50, 40),
+				buildEmfPlusEof(),
+			]),
+		]);
+		const staleSlotSvg = decodeMetafileToSvg(staleSlotEmf, "emf").svgString;
+		expect(staleSlotSvg).not.toContain("#ff0000");
+		expect(staleSlotSvg).toContain("#00aa00");
+
 		// 2) Transparent Clear erases prior shapes; translucent Clear replaces prior shapes
 		const clearTransparentEmf = buildEmfFromRecords(200, 100, 5080, 2540, [
 			buildEmrCommentEmfPlus([
