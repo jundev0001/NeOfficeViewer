@@ -178,7 +178,7 @@ export class WordFormatAdapter implements FormatRendererAdapter {
 		context.containerEl.appendChild(rootEl);
 
 		const session = new WordRenderSession({
-			rootEl, stageEl, contentEl, outline: docModel.outline, markdown: docModel.toMarkdown(),
+			rootEl, stageEl, contentEl, fileName: context.fileName, outline: docModel.outline, markdown: docModel.toMarkdown(),
 			sanitizationReport: report, layoutMode: context.wordLayout, themeMode: context.themeMode, blobUrls, onOutlineChange: context.onOutlineChange,
 		});
 		if (context.initialTarget && context.initialTarget.kind !== "none") session.navigateTo(context.initialTarget);
@@ -238,7 +238,7 @@ export class WordFormatAdapter implements FormatRendererAdapter {
 			styleHostEl.querySelectorAll("style").forEach((el) => { for (const m of (el.textContent ?? "").matchAll(/blob:[^)"'\s]+/g)) track(m[0]); });
 
 			const session = new WordRenderSession({
-				rootEl, stageEl, contentEl, outline: prepared.outline, headings: prepared.headings, markdown: prepared.markdown,
+				rootEl, stageEl, contentEl, fileName: context.fileName, outline: prepared.outline, headings: prepared.headings, markdown: prepared.markdown,
 				sanitizationReport: prepared.sanitizationReport, layoutMode: context.wordLayout, themeMode: context.themeMode,
 				blobUrls: Array.from(blobUrlSet), embeddedFontFaces: prepared.embeddedFontFaces,
 				onRelease: () => lease.release(), onOutlineChange: context.onOutlineChange,

@@ -21,8 +21,11 @@ import {
 import UTIF from "utif2";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
+	countLatexEquations,
 	createOrOpenCompanionNote,
 	exportDocumentToMarkdownClipboard,
+	formatCitedQuoteCallout,
+	formatCompanionNoteMarkdown,
 } from "../src/companion/companion-note";
 import {
 	ALL_SUPPORTED_EXTENSIONS,
@@ -34,7 +37,9 @@ import {
 import {
 	createLivePreviewEmbedExtension,
 	createOfficeEmbedPostProcessor,
+	extractOfficeHoverTarget,
 	findOfficeEmbedSpansInMarkdown,
+	OfficeLinkHoverPreviewController,
 } from "../src/embeds";
 import { ensureRhwpInitialized, setRhwpWasmBytesForTest } from "../src/formats/hwp";
 import NeOfficeViewerPlugin, { NeOfficeFileView } from "../src/main";
@@ -1386,5 +1391,117 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 		]);
 		expect(spans[0]?.isStandaloneLine).toBe(true);
 		expect(spans[1]?.isStandaloneLine).toBe(false);
+	});
+
+	it("13. supports Phase 1 knowledge workflow: cited quotes, structured companion metadata, and hover preview", async () => {
+		// 1) countLatexEquations & enriched YAML properties in companion notes
+		const sampleMd = "Inline $E=mc^2$ and $\\alpha + \\beta$ plus block:\n$$\n\\sum_{i=1}^n x_i\n$$\nPrice is $100.";
+		expect(countLatexEquations(sampleMd)).toBe(3);
+
+		const companionMd = formatCompanionNoteMarkdown({
+			filePath: "Lectures/CV-03.pptx",
+			basename: "CV-03",
+			extension: "pptx",
+			extractedAtIso: "2026-12-27T09:00:00.000Z",
+			outline: [
+				{ id: "s1", title: "Slide 1", level: 1, subpath: "#slide=1", target: { kind: "slide", slide: 1 } },
+				{ id: "s2", title: "Slide 2", level: 1, subpath: "#slide=2", target: { kind: "slide", slide: 2 } },
+			],
+			extractedMarkdown: sampleMd,
+		});
+		expect(companionMd).toContain("family: ppt");
+		expect(companionMd).toContain("sections: 2");
+		expect(companionMd).toContain("equations: 3");
+
+		// 2) formatCitedQuoteCallout produces navigable Obsidian callout
+		const callout = formatCitedQuoteCallout({
+			filePath: "Lectures/CV-03.pptx",
+			fileName: "CV-03.pptx",
+			target: { kind: "slide", slide: 2 },
+			label: "Slide 2",
+			text: "Projection equation:\n$x' = K[R|t]X$",
+		});
+		expect(callout).toBe(
+			"> [!quote] [[Lectures/CV-03.pptx#slide=2|CV-03.pptx · Slide 2]]\n> Projection equation:\n> $x' = K[R|t]X$"
+		);
+
+		// 3) extractOfficeHoverTarget parses internal Office/Hangul links and ignores Markdown/external links
+		const linkEl = window.document.createElement("a");
+		linkEl.className = "internal-link";
+		linkEl.setAttribute("data-href", "Lectures/CV-03.pptx#slide=2");
+		expect(extractOfficeHoverTarget(linkEl)).toEqual({
+			linkPath: "Lectures/CV-03.pptx",
+			rawSubpath: "#slide=2",
+		});
+
+		const mdLinkEl = window.document.createElement("a");
+		mdLinkEl.className = "internal-link";
+		mdLinkEl.setAttribute("data-href", "Notes/Summary.md#Heading");
+		expect(extractOfficeHoverTarget(mdLinkEl)).toBeNull();
+
+		const extLinkEl = window.document.createElement("a");
+		extLinkEl.className = "external-link";
+		extLinkEl.setAttribute("href", "https://example.com/file.pptx");
+		expect(extractOfficeHoverTarget(extLinkEl)).toBeNull();
+
+		// 4) OfficeLinkHoverPreviewController mounts popover on Ctrl+hover and cleans up on Escape / destroy
+		const pptFile = Object.assign(new TFile(), {
+			path: "Lectures/CV-03.pptx",
+			name: "CV-03.pptx",
+			basename: "CV-03",
+			extension: "pptx",
+			stat: { ctime: 1000, mtime: 1000, size: 8 },
+		});
+		const registry = new AdapterRegistry();
+		const destroySpy = vi.fn();
+		const renderEmbedSpy = vi.fn((ctx: { containerEl: HTMLElement }) => {
+			ctx.containerEl.textContent = "Slide 2 preview";
+			return Promise.resolve({
+				family: "ppt" as const,
+				getOutline: () => [],
+				navigateTo: () => true,
+				search: () => [],
+				highlightMatch: () => {},
+				clearSearch: () => {},
+				toMarkdown: () => "",
+				destroy: destroySpy,
+			});
+		});
+		registry.registerFormatAdapter({
+			id: "mock-ppt",
+			family: "ppt",
+			extensions: ["pptx"],
+			render: renderEmbedSpy,
+			renderEmbed: renderEmbedSpy,
+		});
+		const mockApp = {
+			vault: { readBinary: vi.fn(() => Promise.resolve(new ArrayBuffer(8))) },
+			metadataCache: { getFirstLinkpathDest: vi.fn(() => pptFile) },
+			workspace: { getActiveFile: () => null, openLinkText: vi.fn(() => Promise.resolve(undefined)) },
+		} as unknown as App;
+
+		const host = { app: mockApp, registry, settings: { ...DEFAULT_SETTINGS, enableHoverPreview: true } };
+		const controller = new OfficeLinkHoverPreviewController(host, window.document, { openDelayMs: 0, closeDelayMs: 0 });
+		window.document.body.appendChild(linkEl);
+
+		// Without Ctrl/Meta -> no popover
+		linkEl.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, ctrlKey: false }));
+		await new Promise((r) => setTimeout(r, 15));
+		expect(window.document.querySelector(".ne-hover-preview-popover")).toBeNull();
+
+		// With Ctrl -> popover mounts and hydrates embed
+		linkEl.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, ctrlKey: true, clientX: 120, clientY: 140 }));
+		await new Promise((r) => setTimeout(r, 25));
+		const popover = window.document.querySelector(".ne-hover-preview-popover");
+		expect(popover).not.toBeNull();
+		expect(renderEmbedSpy).toHaveBeenCalledTimes(1);
+
+		// Escape closes popover and destroys session
+		window.document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+		expect(window.document.querySelector(".ne-hover-preview-popover")).toBeNull();
+		expect(destroySpy).toHaveBeenCalledTimes(1);
+
+		controller.destroy();
+		linkEl.remove();
 	});
 });

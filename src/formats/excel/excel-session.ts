@@ -6,6 +6,8 @@ import {
 	type EmbedSubpathTarget,
 	type FormatRenderSession,
 	type SanitizationReport,
+	type SessionLocationInfo,
+	type SessionQuoteExcerpt,
 	type ViewerThemeMode,
 } from "../../contracts/types";
 import { renderOoxmlChartToSvg } from "../../core/ooxml-charts";
@@ -16,6 +18,7 @@ import {
 	formatRangeAddress,
 	formatRangeEmbedLink,
 	formatStatNumber,
+	normalizeRange,
 	parseA1Range,
 	rangeToMarkdownTable,
 	rangeToTsv,
@@ -29,7 +32,17 @@ import type { ParsedWorkbookModel } from "./workbook-loader";
 
 const MAX_MD_ROWS = 200;
 const MAX_MD_COLS = 30;
+const MAX_QUOTE_ROWS = 50;
+const MAX_QUOTE_COLS = 20;
 const MAX_SEARCH_MATCHES = 2000;
+
+function getSelectedTextWithin(rootEl: HTMLElement): string {
+	const win = rootEl.ownerDocument.defaultView ?? (typeof window !== "undefined" ? window : null);
+	if (!win || typeof win.getSelection !== "function") return "";
+	const sel = win.getSelection();
+	if (!sel || sel.isCollapsed || !sel.anchorNode || !rootEl.contains(sel.anchorNode)) return "";
+	return sel.toString().replace(/\r\n?/g, "\n").trim();
+}
 
 const SHEET_LOCAL_RANGE_RE = /^(?:\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d+)?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?\d+:\$?\d+)$/;
 
@@ -58,6 +71,7 @@ export class ExcelRenderSession implements FormatRenderSession {
 	private readonly statusStatsEl: HTMLElement;
 	private readonly grid: VirtualExcelGrid | null;
 	private activeSheetIndex = 0;
+	private currentAnchor: CellCoord = { r: 0, c: 0 };
 	private currentSelection: CellRange = { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
 	private currentStats: SelectionStats = { count: 0, numericCount: 0, sum: 0, avg: 0, min: 0, max: 0 };
 	private figuresOpen = false;
@@ -177,6 +191,7 @@ export class ExcelRenderSession implements FormatRenderSession {
 
 	private handleSelectionChange(anchor: CellCoord, range: CellRange): void {
 		const sheet = this.getActiveSheet();
+		this.currentAnchor = anchor;
 		this.currentSelection = range;
 		this.addressBadgeEl.textContent = formatRangeAddress(range);
 		if (!sheet) { this.formulaValueEl.textContent = this.statusStatsEl.textContent = ""; return; }
@@ -227,6 +242,65 @@ export class ExcelRenderSession implements FormatRenderSession {
 	}
 
 	getOutline(): DocumentOutlineItem[] { return this.outline.map((item) => ({ ...item })); }
+
+	getCurrentLocation(): SessionLocationInfo | null {
+		if (this.destroyed) return null;
+		const sheet = this.getActiveSheet();
+		if (!sheet) return null;
+		if (this.grid) {
+			const range = formatRangeAddress(this.currentSelection);
+			return {
+				target: { kind: "sheet-range", sheet: sheet.name, range },
+				label: `${sheet.name}!${range}`,
+			};
+		}
+		return {
+			target: { kind: "sheet", sheet: sheet.name },
+			label: sheet.name,
+		};
+	}
+
+	getQuoteExcerpt(): SessionQuoteExcerpt | null {
+		const loc = this.getCurrentLocation();
+		const sheet = this.getActiveSheet();
+		if (!loc || !sheet) return null;
+
+		const norm = normalizeRange(this.currentSelection);
+		const cappedRange: CellRange = {
+			s: norm.s,
+			e: {
+				r: Math.min(norm.e.r, norm.s.r + MAX_QUOTE_ROWS - 1),
+				c: Math.min(norm.e.c, norm.s.c + MAX_QUOTE_COLS - 1),
+			},
+		};
+
+		let hasNonEmptyCell = false;
+		const endR = Math.min(sheet.rowCount - 1, cappedRange.e.r);
+		const endC = Math.min(sheet.colCount - 1, cappedRange.e.c);
+		outer: for (let r = Math.max(0, cappedRange.s.r); r <= endR; r += 1) {
+			for (let c = Math.max(0, cappedRange.s.c); c <= endC; c += 1) {
+				if ((sheet.getCell(r, c)?.text ?? "").trim()) {
+					hasNonEmptyCell = true;
+					break outer;
+				}
+			}
+		}
+
+		if (hasNonEmptyCell) {
+			const table = rangeToMarkdownTable(sheet, cappedRange).trim();
+			if (table) {
+				return { text: table, target: loc.target, label: loc.label };
+			}
+		}
+
+		const activeCell =
+			sheet.getCell(this.currentAnchor.r, this.currentAnchor.c) ??
+			sheet.getCell(norm.s.r, norm.s.c);
+		const fallbackText =
+			(activeCell?.text || activeCell?.formula || "").trim() || getSelectedTextWithin(this.rootEl);
+		if (!fallbackText) return null;
+		return { text: fallbackText, target: loc.target, label: loc.label };
+	}
 
 	navigateTo(target: EmbedSubpathTarget): boolean {
 		if (this.destroyed || (target.kind !== "sheet" && target.kind !== "sheet-range")) return false;

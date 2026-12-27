@@ -73,6 +73,11 @@
 .ne-embed-status--locked { color: var(--text-accent); }
 .ne-embed-status--error { color: var(--text-error); }
 
+/* Hover Page Preview Popover */
+.ne-hover-preview-popover { position: fixed; left: var(--ne-hover-x, 16px); top: var(--ne-hover-y, 16px); width: min(520px, calc(100vw - 24px)); max-height: min(460px, calc(100vh - 24px)); z-index: 60; display: flex; flex-direction: column; background-color: var(--background-secondary); border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m, 8px); box-shadow: var(--shadow-l, 0 12px 32px rgba(0, 0, 0, 0.28)); overflow: hidden; box-sizing: border-box; }
+.ne-hover-preview-popover .ne-embed-card { margin: 0; border: none; border-radius: 0; min-height: 0; flex: 1 1 auto; }
+.ne-hover-preview-popover .ne-embed-body { max-height: min(418px, calc(100vh - 66px)); min-height: 0; flex: 1 1 auto; }
+
 /* Vault-Wide Search Modal */
 .ne-vault-search-modal { display: flex; flex-direction: column; gap: 10px; min-height: 360px; }
 .ne-vault-search-input-row { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m, 6px); background-color: var(--background-primary); }

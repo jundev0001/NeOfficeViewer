@@ -6,6 +6,7 @@ import {
 	parseEmbedSubpath,
 	PasswordRequiredError,
 	type DocumentOutlineItem,
+	type EmbedSubpathTarget,
 	type FormatRenderSession,
 } from "../contracts/types";
 import { t } from "../i18n";
@@ -81,12 +82,75 @@ export function resolveCompanionNotePath(file: Pick<TFile, "basename" | "parent"
 	return { folder, path: normalizePath(folder ? `${folder}/${file.basename}.md` : `${file.basename}.md`) };
 }
 
+export interface CitedQuoteOptions {
+	filePath: string;
+	fileName: string;
+	target: EmbedSubpathTarget;
+	label?: string;
+	text: string;
+}
+
+/** Counts display (`$$...$$`) and inline (`$...$`) LaTeX equations in extracted Markdown. */
+export function countLatexEquations(markdown: string): number {
+	if (!markdown) return 0;
+	let count = 0;
+	const stripped = markdown.replace(/\$\$[\s\S]+?\$\$/g, () => {
+		count += 1;
+		return " ";
+	});
+	for (let i = 0; i < stripped.length; i += 1) {
+		if (stripped[i] !== "$" || (i > 0 && stripped[i - 1] === "\\")) continue;
+		const next = stripped[i + 1];
+		if (!next || next === " " || next === "\t" || next === "\n" || next === "\r" || next === "$") continue;
+		let close = -1;
+		for (let j = i + 1; j < stripped.length; j += 1) {
+			const ch = stripped[j];
+			if (ch === "\n" || ch === "\r") break;
+			if (ch === "$" && stripped[j - 1] !== "\\") {
+				const prev = stripped[j - 1];
+				if (prev && prev !== " " && prev !== "\t") close = j;
+				break;
+			}
+		}
+		if (close > i + 1) {
+			count += 1;
+			i = close;
+		}
+	}
+	return count;
+}
+
+/** Formats an excerpt with a navigable source wikilink as an Obsidian quote callout. */
+export function formatCitedQuoteCallout(options: CitedQuoteOptions): string {
+	const cleaned = options.text.replace(/\r\n?/g, "\n").trim();
+	if (!cleaned) return "";
+	const safeLabel = (options.label ?? "").replace(/\|/g, "\\|").replace(/\]\]/g, "\\]\\]").trim();
+	const alias = safeLabel ? `${options.fileName} · ${safeLabel}` : options.fileName;
+	const link = formatLocationLink(options.filePath, options.target, alias);
+	const bodyLines = cleaned.split("\n").map((line) => (line.length > 0 ? `> ${line}` : ">"));
+	return [`> [!quote] ${link}`, ...bodyLines].join("\n");
+}
+
 export function formatCompanionNoteMarkdown(options: FormatCompanionNoteOptions): string {
 	const ext = options.extension.trim().toLowerCase();
 	const family = getFormatFamily(ext) ?? undefined;
 	const sourceLink = formatLocationLink(options.filePath, { kind: "none" }).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-	const lines = ["---", `source: "${sourceLink}"`, `format: ${ext}`, `extracted: ${options.extractedAtIso ?? new Date().toISOString()}`, "---", "", `# ${options.basename}`, ""];
 	const outline = options.outline ?? [];
+	const body = (options.extractedMarkdown ?? "").trim();
+	const equationCount = countLatexEquations(body);
+	const lines = [
+		"---",
+		`source: "${sourceLink}"`,
+		`format: ${ext}`,
+		...(family ? [`family: ${family}`] : []),
+		`sections: ${outline.length}`,
+		`equations: ${equationCount}`,
+		`extracted: ${options.extractedAtIso ?? new Date().toISOString()}`,
+		"---",
+		"",
+		`# ${options.basename}`,
+		"",
+	];
 	if (outline.length > 0) {
 		lines.push("## Outline", "");
 		for (const item of outline) {
@@ -101,7 +165,6 @@ export function formatCompanionNoteMarkdown(options: FormatCompanionNoteOptions)
 		}
 		lines.push("");
 	}
-	const body = (options.extractedMarkdown ?? "").trim();
 	if (body) lines.push(body, "");
 	return lines.join("\n");
 }

@@ -16,6 +16,8 @@ import {
 	type IndexedDocumentSection,
 	type OfficeExtension,
 	type SanitizationReport,
+	type SessionLocationInfo,
+	type SessionQuoteExcerpt,
 	type ViewerThemeMode,
 	type WordLayoutMode,
 } from "../../contracts/types";
@@ -38,6 +40,7 @@ import {
 import { extractEquationsByPage, isHwpDistributionDocument, type HwpExtractedEquation } from "./equation-extractor";
 import {
 	buildHwpOutline,
+	decodeRhwpJsonText,
 	extractHwpMarkdownFromDocument,
 	extractHwpSearchSectionsFromDocument,
 	getHwpPageDimensions,
@@ -49,7 +52,79 @@ import { ensureRhwpInitialized } from "./rhwp-loader";
 
 const INITIAL_EAGER_AHEAD = 2;
 const COPIED_CHIP_MS = 1500;
+const MAX_QUOTE_LENGTH = 600;
 type HwpZoomFitMode = "custom" | "fit-width" | "fit-page";
+
+function getSelectedTextWithin(rootEl: HTMLElement): string {
+	const win = rootEl.ownerDocument.defaultView ?? (typeof window !== "undefined" ? window : null);
+	if (!win || typeof win.getSelection !== "function") return "";
+	const sel = win.getSelection();
+	if (!sel || sel.isCollapsed || !sel.anchorNode || !rootEl.contains(sel.anchorNode)) return "";
+	return sel.toString().replace(/\r\n?/g, "\n").trim();
+}
+
+function truncateExcerpt(text: string, maxLength = MAX_QUOTE_LENGTH): string {
+	const cleaned = text.replace(/\r\n?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+	if (cleaned.length <= maxLength) return cleaned;
+	const limit = Math.max(1, maxLength - 1);
+	const slice = cleaned.slice(0, limit);
+	const lastBreak = Math.max(slice.lastIndexOf("\n"), slice.lastIndexOf(" "));
+	const cut = lastBreak > limit * 0.6 ? slice.slice(0, lastBreak) : slice;
+	return `${cut.trimEnd()}…`;
+}
+
+function extractHwpNodeText(node: Node, out: string[]): void {
+	if (node.nodeType === 3) {
+		if (node.nodeValue) out.push(node.nodeValue);
+		return;
+	}
+	if (node.nodeType !== 1) return;
+	const el = node as HTMLElement;
+	const tag = el.tagName.toUpperCase();
+	if (tag === "STYLE" || tag === "SCRIPT") return;
+	if (
+		el.classList.contains("ne-hwp-page-card-header") ||
+		el.classList.contains("ne-hwp-page-placeholder") ||
+		el.classList.contains("ne-hwp-equation-bar") ||
+		el.classList.contains("ne-math-copy-badge")
+	) {
+		return;
+	}
+	if (el.classList.contains("ne-math-widget")) {
+		const latex = el.getAttribute("data-latex")?.trim();
+		if (latex) {
+			const display = el.getAttribute("data-display") === "true";
+			out.push(formatLatexForClipboard(latex, display));
+			return;
+		}
+	}
+	for (let child = el.firstChild; child; child = child.nextSibling) {
+		extractHwpNodeText(child, out);
+	}
+	if (tag === "P" || tag === "TR" || tag === "DIV" || tag === "SECTION" || tag === "HEADER" || tag === "FOOTER") {
+		out.push("\n");
+	}
+}
+
+function extractHwpSlotDomText(slotEl: HTMLElement): string {
+	const flowBody = slotEl.querySelector<HTMLElement>(".ne-hwp-flow-body");
+	if (flowBody) {
+		const parts: string[] = [];
+		extractHwpNodeText(flowBody, parts);
+		return parts.join("").replace(/\u00a0/g, " ").replace(/[ \t]+/g, " ").replace(/ *\n */g, "\n").trim();
+	}
+	const svgTextNodes = Array.from(slotEl.querySelectorAll(".ne-hwp-page-paper svg text"));
+	if (svgTextNodes.length > 0) {
+		return svgTextNodes
+			.map((n) => (n.textContent ?? "").replace(/\s+/g, " ").trim())
+			.filter(Boolean)
+			.join("\n")
+			.trim();
+	}
+	const parts: string[] = [];
+	extractHwpNodeText(slotEl, parts);
+	return parts.join("").replace(/\u00a0/g, " ").replace(/[ \t]+/g, " ").replace(/ *\n */g, "\n").trim();
+}
 
 interface InternalHwpSearchMatch {
 	match: DocumentSearchMatch;
@@ -401,6 +476,57 @@ class HwpViewerSession implements FormatRenderSession {
 	}
 
 	getOutline(): DocumentOutlineItem[] { return [...this.outline]; }
+
+	getCurrentLocation(): SessionLocationInfo | null {
+		if (this.disposed || this.pageCount <= 0) return null;
+		const page = clamp(this.currentPageIndex, 0, this.pageCount - 1) + 1;
+		return {
+			target: { kind: "page", page },
+			label: `Page ${page}`,
+		};
+	}
+
+	getQuoteExcerpt(): SessionQuoteExcerpt | null {
+		const loc = this.getCurrentLocation();
+		if (!loc) return null;
+
+		const selected = getSelectedTextWithin(this.rootEl);
+		if (selected) {
+			return { text: selected, target: loc.target, label: loc.label };
+		}
+
+		const pageIndex = clamp(this.currentPageIndex, 0, this.pageCount - 1);
+		let raw = "";
+		if (this.doc) {
+			try {
+				raw = extractHwpMarkdownFromDocument(this.doc, this.equationsByPage, [pageIndex]);
+			} catch {
+				raw = "";
+			}
+			if (!raw) {
+				try {
+					raw = decodeRhwpJsonText(this.doc.getPageText(pageIndex)).trim();
+				} catch {
+					raw = "";
+				}
+				const eqs = this.equationsByPage.get(pageIndex) ?? [];
+				if (eqs.length > 0) {
+					const eqText = eqs.map((eq) => formatLatexForClipboard(eq.latex, eq.display)).join("\n");
+					raw = raw ? `${raw}\n\n${eqText}` : eqText;
+				}
+			}
+		}
+
+		if (!raw) {
+			const slotEl = this.pageSlots.get(pageIndex);
+			if (slotEl) raw = extractHwpSlotDomText(slotEl);
+		}
+
+		const excerpt = truncateExcerpt(raw, MAX_QUOTE_LENGTH);
+		if (!excerpt) return null;
+		return { text: excerpt, target: loc.target, label: loc.label };
+	}
+
 	navigateTo(target: EmbedSubpathTarget): boolean {
 		const first = resolveHwpTargetPages(target, this.pageCount, this.outline)[0];
 		return first !== undefined ? this.jumpToPage(first) : false;

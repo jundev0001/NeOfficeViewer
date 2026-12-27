@@ -1,7 +1,12 @@
 import { FileView, Notice, Plugin, TFile, type Menu, type TAbstractFile, type WorkspaceLeaf } from "obsidian";
-import { createOrOpenCompanionNote, exportDocumentToMarkdownClipboard } from "./companion/companion-note";
+import {
+	createOrOpenCompanionNote,
+	exportDocumentToMarkdownClipboard,
+	formatCitedQuoteCallout,
+} from "./companion/companion-note";
 import {
 	CorruptedDocumentError,
+	formatLocationLink,
 	getFormatBadgeLabel,
 	getFormatFamily,
 	isOfficeExtension,
@@ -18,7 +23,11 @@ import {
 	type ViewerThemeMode,
 	type WordLayoutMode,
 } from "./contracts/types";
-import { createLivePreviewEmbedExtension, createOfficeEmbedPostProcessor } from "./embeds";
+import {
+	createLivePreviewEmbedExtension,
+	createOfficeEmbedPostProcessor,
+	OfficeLinkHoverPreviewController,
+} from "./embeds";
 import { ExcelFormatAdapter } from "./formats/excel";
 import { HwpFormatAdapter } from "./formats/hwp";
 import { PptFormatAdapter } from "./formats/ppt";
@@ -41,7 +50,7 @@ import {
 	clearAllSharedDocumentCaches,
 	invalidateSharedDocumentCachesByPath,
 } from "./utils/document-cache";
-import { clamp } from "./utils/dom";
+import { clamp, copyTextToClipboard } from "./utils/dom";
 import { getVaultCacheId, openFileWithDefaultApp } from "./utils/obsidian-bridge";
 
 export const VIEW_TYPE_NE_OFFICE = "ne-office-viewer";
@@ -112,6 +121,8 @@ export class NeOfficeFileView extends FileView {
 			onSearchPrev: () => this.stepSearch(-1),
 			onSearchClose: () => this.clearSearch(),
 			onToggleThemeMode: () => this.toggleThemeMode(),
+			onCopyLocationLink: (asEmbed) => void this.copyCurrentLocationLink(asEmbed),
+			onCopyCitedQuote: () => void this.copyCurrentCitedQuote(),
 			onCopyMarkdown: () => void this.copyMarkdownToClipboard(),
 			onCreateCompanionNote: () => void this.createCompanionNote(),
 			onOpenDefaultApp: () => void this.openCurrentFileInDefaultApp(),
@@ -218,6 +229,70 @@ export class NeOfficeFileView extends FileView {
 		this.applyViewportClasses();
 		this.session?.setThemeMode?.(this.themeMode);
 		this.syncToolbar();
+	}
+
+	async copyCurrentLocationLink(asEmbed = false): Promise<string | null> {
+		if (!this.file) return null;
+		const location = this.session?.getCurrentLocation?.() ?? null;
+		const target: EmbedSubpathTarget = location?.target ?? { kind: "none" };
+		const baseLink = formatLocationLink(this.file.path, target);
+		const link = asEmbed ? `!${baseLink}` : baseLink;
+		const copied = await copyTextToClipboard(link);
+		if (!copied) return null;
+		new Notice(t("toast.locationLinkCopied", { link }));
+		return link;
+	}
+
+	async copyCurrentCitedQuote(): Promise<string | null> {
+		if (!this.file) {
+			new Notice(t("toast.quoteUnavailable"));
+			return null;
+		}
+		let excerpt = this.session?.getQuoteExcerpt?.() ?? null;
+		if (!excerpt || !excerpt.text.trim()) {
+			const selectedText = this.getSelectedStageText();
+			if (selectedText) {
+				const location = this.session?.getCurrentLocation?.() ?? null;
+				excerpt = {
+					text: selectedText,
+					target: location?.target ?? { kind: "none" },
+					label: location?.label ?? "",
+				};
+			}
+		}
+		if (!excerpt || !excerpt.text.trim()) {
+			new Notice(t("toast.quoteUnavailable"));
+			return null;
+		}
+		const callout = formatCitedQuoteCallout({
+			filePath: this.file.path,
+			fileName: this.file.name,
+			target: excerpt.target,
+			label: excerpt.label,
+			text: excerpt.text,
+		});
+		if (!callout) {
+			new Notice(t("toast.quoteUnavailable"));
+			return null;
+		}
+		const copied = await copyTextToClipboard(callout);
+		if (!copied) {
+			new Notice(t("toast.quoteUnavailable"));
+			return null;
+		}
+		new Notice(t("toast.quoteCopied"));
+		return callout;
+	}
+
+	private getSelectedStageText(): string {
+		if (!this.stageEl) return "";
+		const selection = this.stageEl.ownerDocument.defaultView?.getSelection?.();
+		if (!selection || selection.isCollapsed || selection.rangeCount === 0) return "";
+		const anchor = selection.anchorNode;
+		const focus = selection.focusNode;
+		if (!anchor || !focus) return "";
+		if (!this.stageEl.contains(anchor) || !this.stageEl.contains(focus)) return "";
+		return selection.toString().trim();
 	}
 
 	private setLayoutMode(mode: WordLayoutMode): void {
@@ -534,6 +609,7 @@ export default class NeOfficeViewerPlugin extends Plugin implements NeOfficeSett
 	readonly skippedExtensions = new Set<OfficeExtension>();
 	cache!: NeOfficeCacheStore;
 	indexer!: VaultOfficeIndexer;
+	private hoverPreview: OfficeLinkHoverPreviewController | null = null;
 	private initialIndexTimer: number | null = null;
 	private initialIndexIdleHandle: number | null = null;
 	private unloaded = false;
@@ -549,6 +625,8 @@ export default class NeOfficeViewerPlugin extends Plugin implements NeOfficeSett
 		this.registerEnabledExtensions();
 		this.registerMarkdownPostProcessor(createOfficeEmbedPostProcessor(this));
 		this.registerEditorExtension(createLivePreviewEmbedExtension(this));
+		this.hoverPreview?.destroy();
+		this.hoverPreview = new OfficeLinkHoverPreviewController(this);
 		this.addSettingTab(new NeOfficeSettingTab(this.app, this));
 		this.addRibbonIcon("file-search", t("command.searchVault"), () => this.openVaultSearchModal());
 
@@ -562,6 +640,36 @@ export default class NeOfficeViewerPlugin extends Plugin implements NeOfficeSett
 				const activeView = this.app.workspace.getActiveViewOfType(NeOfficeFileView);
 				if (!activeView) return false;
 				if (!checking) activeView.toggleThemeMode();
+				return true;
+			},
+		});
+		this.addCommand({
+			id: "copy-location-link",
+			name: t("command.copyLocationLink"),
+			checkCallback: (checking) => {
+				const activeView = this.app.workspace.getActiveViewOfType(NeOfficeFileView);
+				if (!activeView?.getActiveFile()) return false;
+				if (!checking) void activeView.copyCurrentLocationLink(false);
+				return true;
+			},
+		});
+		this.addCommand({
+			id: "copy-embed-link",
+			name: t("command.copyEmbedLink"),
+			checkCallback: (checking) => {
+				const activeView = this.app.workspace.getActiveViewOfType(NeOfficeFileView);
+				if (!activeView?.getActiveFile()) return false;
+				if (!checking) void activeView.copyCurrentLocationLink(true);
+				return true;
+			},
+		});
+		this.addCommand({
+			id: "copy-cited-quote",
+			name: t("command.copyCitedQuote"),
+			checkCallback: (checking) => {
+				const activeView = this.app.workspace.getActiveViewOfType(NeOfficeFileView);
+				if (!activeView?.getActiveFile()) return false;
+				if (!checking) void activeView.copyCurrentCitedQuote();
 				return true;
 			},
 		});
@@ -619,6 +727,8 @@ export default class NeOfficeViewerPlugin extends Plugin implements NeOfficeSett
 
 	override onunload(): void {
 		this.unloaded = true;
+		this.hoverPreview?.destroy();
+		this.hoverPreview = null;
 		this.cancelInitialVaultIndex();
 		clearAllSharedDocumentCaches();
 		this.indexer?.dispose();

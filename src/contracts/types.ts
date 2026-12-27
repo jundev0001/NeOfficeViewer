@@ -311,10 +311,23 @@ export interface FormatRenderContext {
 	onSanitizationReport?: (report: SanitizationReport) => void;
 }
 
+export interface SessionLocationInfo {
+	target: EmbedSubpathTarget;
+	label: string;
+}
+
+export interface SessionQuoteExcerpt {
+	text: string;
+	target: EmbedSubpathTarget;
+	label: string;
+}
+
 export interface FormatRenderSession {
 	readonly family: OfficeFormatFamily;
 	readonly sanitizationReport?: SanitizationReport;
 	getOutline(): DocumentOutlineItem[];
+	getCurrentLocation?(): SessionLocationInfo | null;
+	getQuoteExcerpt?(): SessionQuoteExcerpt | null;
 	navigateTo(target: EmbedSubpathTarget): Promise<boolean> | boolean;
 	search(query: string): DocumentSearchMatch[];
 	highlightMatch(matchIndex: number): void;
