@@ -678,6 +678,9 @@ describe("Excel & CSV Virtualized Viewer Suite (.xlsx / .xlsm / .csv)", () => {
 		setLinkCell("B1", "Mail Link", { Target: "mailto:hello@example.com" });
 		setLinkCell("C1", "Jump Sheet2", { Target: "#Sheet2!B2", Tooltip: "Go to Sheet2 B2" });
 		setLinkCell("D1", "Jump Quoted", { Target: "#'Summary Sheet'!A2" });
+		setLinkCell("E1", "Jump Local", { Target: "#$B$3" });
+		ws1["B3"] = { t: "s", v: "LocalTarget" };
+		ws1["!ref"] = "A1:E3";
 		setLinkCell("A2", "Bad JS", { Target: "javascript:alert(1)" });
 		setLinkCell("B2", "Bad Data", { Target: "data:text/html,<script>alert(1)</script>" });
 		setLinkCell("C2", "Bad VBS", { Target: "vbscript:msgbox(1)" });
@@ -766,6 +769,16 @@ describe("Excel & CSV Virtualized Viewer Suite (.xlsx / .xlsm / .csv)", () => {
 		expect(session.getActiveSheetIndex()).toBe(2);
 		expect(session.getActiveSheet()?.name).toBe("Summary Sheet");
 		expect(hostEl.querySelector(".ne-excel-address-badge")?.textContent).toBe("A2");
+
+		// Switch back to Main and click sheet-local range link #$B$3 -> stays on Main and selects B3
+		session.switchSheet(0);
+		const localLink = hostEl.querySelector<HTMLAnchorElement>('.ne-excel-cell[data-r="0"][data-c="4"] a.ne-excel-link');
+		expect(localLink).not.toBeNull();
+		localLink?.click();
+		expect(session.getActiveSheetIndex()).toBe(0);
+		expect(session.getActiveSheet()?.name).toBe("Main");
+		expect(hostEl.querySelector(".ne-excel-address-badge")?.textContent).toBe("B3");
+		expect(hostEl.querySelector(".ne-excel-formula-value")?.textContent).toBe("LocalTarget");
 
 		session.destroy();
 	});

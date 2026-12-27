@@ -2537,6 +2537,19 @@ describe("Composite EMF+ Vector & Image Rendering Engine", () => {
 		expect(clipSvg).toContain("#00aa00");
 		expect(clipSvg).not.toContain("#0000ff");
 
+		// 1b) Unioning onto an unrestricted clip leaves clipping unrestricted (no clipPath added)
+		const unionUnrestrictedEmf = buildEmfFromRecords(200, 100, 5080, 2540, [
+			buildEmrCommentEmfPlus([
+				buildEmfPlusHeader(96, 96),
+				buildEmfPlusRecord(0x4032, 0x0200, f32Buf([0, 0, 10, 10])), // Union onto unrestricted clip
+				fillRect(0xff123456, 50, 50, 80, 40),
+				buildEmfPlusEof(),
+			]),
+		]);
+		const unionSvg = decodeMetafileToSvg(unionUnrestrictedEmf, "emf").svgString;
+		expect(unionSvg).toContain("#123456");
+		expect(unionSvg).not.toContain("<clipPath");
+
 		// 2) Transparent Clear erases prior shapes; translucent Clear replaces prior shapes
 		const clearTransparentEmf = buildEmfFromRecords(200, 100, 5080, 2540, [
 			buildEmrCommentEmfPlus([

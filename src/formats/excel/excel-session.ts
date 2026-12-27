@@ -31,6 +31,8 @@ const MAX_MD_ROWS = 200;
 const MAX_MD_COLS = 30;
 const MAX_SEARCH_MATCHES = 2000;
 
+const SHEET_LOCAL_RANGE_RE = /^(?:\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d+)?|\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}|\$?\d+:\$?\d+)$/;
+
 export interface ExcelSessionInit {
 	containerEl: HTMLElement;
 	filePath: string;
@@ -117,6 +119,17 @@ export class ExcelRenderSession implements FormatRenderSession {
 			this.grid = new VirtualExcelGrid(mainArea, firstSheet, {
 				onSelectionChange: (a, r) => this.handleSelectionChange(a, r),
 				onNavigateHyperlink: (target) => {
+					const stripped = target.trim().replace(/^#/, "").trim();
+					const activeSheet = this.getActiveSheet();
+					if (
+						activeSheet &&
+						!stripped.includes("!") &&
+						SHEET_LOCAL_RANGE_RE.test(stripped) &&
+						!this.workbook.sheets.some((s) => s.name.toLowerCase() === stripped.toLowerCase())
+					) {
+						this.navigateTo({ kind: "sheet-range", sheet: activeSheet.name, range: stripped, raw: target });
+						return;
+					}
 					this.navigateTo(parseEmbedSubpath(target, "excel"));
 				},
 			});

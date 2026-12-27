@@ -638,7 +638,7 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 
 	const applyClip = (inner: string, combineMode: number): void => {
 		if (combineMode === 1 && state.clipEmpty) return;
-		if (combineMode !== 0 && combineMode !== 1 && !(combineMode === 2 && (state.clipIds.length === 0 || state.clipEmpty))) return;
+		if (combineMode !== 0 && combineMode !== 1 && !(combineMode === 2 && state.clipEmpty)) return;
 		const cid = `ec${nextClip++}`;
 		defs.push(`<clipPath id="${cid}">${inner}</clipPath>`);
 		if (combineMode === 1) {
