@@ -657,27 +657,53 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 		return obj?.kind === "brush" ? obj : null;
 	};
 
+	const isIdentityMat = (m: EmfAffine): boolean =>
+		Math.abs(m.m11 - 1) <= 1e-4 && Math.abs(m.m12) <= 1e-4 &&
+		Math.abs(m.m21) <= 1e-4 && Math.abs(m.m22 - 1) <= 1e-4 &&
+		Math.abs(m.dx) <= 1e-4 && Math.abs(m.dy) <= 1e-4;
+
+	const isNonUniformOrSheared = (m: EmfAffine): boolean => {
+		const sx = Math.hypot(m.m11, m.m12);
+		const sy = Math.hypot(m.m21, m.m22);
+		const dot = m.m11 * m.m21 + m.m12 * m.m22;
+		return Math.abs(sx - sy) > 1e-3 * Math.max(1, sx, sy) || Math.abs(dot) > 1e-3 * Math.max(1, sx * sy);
+	};
+
+	const invertMat = (m: EmfAffine): EmfAffine | null => {
+		const det = m.m11 * m.m22 - m.m12 * m.m21;
+		if (Math.abs(det) < 1e-9) return null;
+		return {
+			m11: m.m22 / det,
+			m12: -m.m12 / det,
+			m21: -m.m21 / det,
+			m22: m.m11 / det,
+			dx: (m.m21 * m.dy - m.m22 * m.dx) / det,
+			dy: (m.m12 * m.dx - m.m11 * m.dy) / det,
+		};
+	};
+
+	const formatMatAttr = (attrName: string, m: EmfAffine): string =>
+		isIdentityMat(m) ? "" : ` ${attrName}="matrix(${fmtNum(m.m11)} ${fmtNum(m.m12)} ${fmtNum(m.m21)} ${fmtNum(m.m22)} ${fmtNum(m.dx)} ${fmtNum(m.dy)})"`;
+
 	const emitLinearGradDef = (brush: Extract<EmfPlusBrush, { brushType: "linearGradient" }>, t: EmfAffine): string | null => {
-		let sx = brush.rx;
-		let sy = brush.ry;
-		let ex = brush.rx + brush.rw;
-		let ey = brush.ry + brush.rh;
-		if (brush.transform) {
-			[sx, sy] = applyMat(brush.transform, sx, sy);
-			[ex, ey] = applyMat(brush.transform, ex, ey);
-		}
-		const [gx1, gy1] = applyMat(t, sx, sy);
-		const [gx2, gy2] = applyMat(t, ex, ey);
-		if (Math.hypot(gx2 - gx1, gy2 - gy1) < 1e-4) return null;
+		const x1 = brush.rx;
+		const y1 = brush.ry;
+		const x2 = brush.rx + brush.rw;
+		const y2 = brush.ry + brush.rh;
+		const gMat = brush.transform ? mulMat(brush.transform, t) : t;
+		const [gx1, gy1] = applyMat(gMat, x1, y1);
+		const [gx2, gy2] = applyMat(gMat, x2, y2);
+		if (Math.hypot(x2 - x1, y2 - y1) < 1e-4 || Math.hypot(gx2 - gx1, gy2 - gy1) < 1e-4) return null;
 		const id = `eg${nextGrad++}`;
 		const spread = brush.wrapMode === 0 ? ' spreadMethod="repeat"'
 			: brush.wrapMode >= 1 && brush.wrapMode <= 3 ? ' spreadMethod="reflect"' : "";
+		const gradXf = formatMatAttr("gradientTransform", gMat);
 		const stopsMarkup = brush.stops.map((st) => {
 			const pct = fmtNum(st.offset * 100);
 			const op = st.color.alpha < 0.998 ? ` stop-opacity="${fmtOpacity(st.color.alpha)}"` : "";
 			return `<stop offset="${pct}%" stop-color="${st.color.hex}"${op}/>`;
 		}).join("");
-		defs.push(`<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${fmtNum(gx1)}" y1="${fmtNum(gy1)}" x2="${fmtNum(gx2)}" y2="${fmtNum(gy2)}"${spread}>${stopsMarkup}</linearGradient>`);
+		defs.push(`<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${fmtNum(x1)}" y1="${fmtNum(y1)}" x2="${fmtNum(x2)}" y2="${fmtNum(y2)}"${gradXf}${spread}>${stopsMarkup}</linearGradient>`);
 		return id;
 	};
 
@@ -697,8 +723,11 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 		return ` fill="${fallback.hex}"${op}${ruleAttr}`;
 	};
 
-	const penStrokeAttrs = (pen: EmfPlusPen | null, t: EmfAffine): string | null => {
+	const resolvePenStroke = (pen: EmfPlusPen | null, t: EmfAffine): { geomMat: EmfAffine; attrs: string } | null => {
 		if (!pen) return null;
+		const useElementXf = pen.unit === 0 && pen.width > 0 && isNonUniformOrSheared(t)
+			&& Math.abs(t.m11 * t.m22 - t.m12 * t.m21) > 1e-9;
+		const paintMat = useElementXf ? ID_MAT : t;
 		let strokePaint: string;
 		let strokeOpacity = "";
 		if (pen.brush.brushType === "solid") {
@@ -706,7 +735,7 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 			strokePaint = pen.brush.color.hex;
 			if (pen.brush.color.alpha < 0.998) strokeOpacity = ` stroke-opacity="${fmtOpacity(pen.brush.color.alpha)}"`;
 		} else {
-			const gid = emitLinearGradDef(pen.brush, t);
+			const gid = emitLinearGradDef(pen.brush, paintMat);
 			if (gid) strokePaint = `url(#${gid})`;
 			else {
 				const fb = pen.brush.stops[0]?.color;
@@ -718,11 +747,13 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 
 		const devSc = (Math.abs(devToSvg.m11) + Math.abs(devToSvg.m22)) / 2;
 		const avgSc = (Math.hypot(t.m11, t.m12) + Math.hypot(t.m21, t.m22)) / 2;
-		const sw = pen.width <= 0
-			? Math.max(0.5, devSc)
-			: pen.unit === 0
-				? Math.max(0.25, pen.width * avgSc)
-				: Math.max(0.25, pen.width * emfPlusUnitToPx(pen.unit, (dpiX + dpiY) / 2) * devSc);
+		const sw = useElementXf
+			? pen.width
+			: pen.width <= 0
+				? Math.max(0.5, devSc)
+				: pen.unit === 0
+					? Math.max(0.25, pen.width * avgSc)
+					: Math.max(0.25, pen.width * emfPlusUnitToPx(pen.unit, (dpiX + dpiY) / 2) * devSc);
 
 		let a = ` fill="none" stroke="${strokePaint}"${strokeOpacity} stroke-width="${fmtNum(sw)}"`;
 		if (pen.lineCap !== "butt") a += ` stroke-linecap="${pen.lineCap}"`;
@@ -730,10 +761,13 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 		if (pen.miterLimit !== undefined && pen.lineJoin === "miter") a += ` stroke-miterlimit="${fmtNum(pen.miterLimit)}"`;
 		const pat = pen.lineStyle === 5 && pen.dashArray?.length ? pen.dashArray : PEN_DASH_PATTERNS[pen.lineStyle];
 		if (pat) {
-			a += ` stroke-dasharray="${pat.map((d) => fmtNum(Math.max(0.5, d * Math.max(1, sw)))).join(" ")}"`;
-			if (pen.dashOffset !== 0) a += ` stroke-dashoffset="${fmtNum(pen.dashOffset * Math.max(1, sw))}"`;
+			const dashUnit = useElementXf ? sw : Math.max(1, sw);
+			const dashMin = useElementXf ? 1e-4 : 0.5;
+			a += ` stroke-dasharray="${pat.map((d) => fmtNum(Math.max(dashMin, d * dashUnit))).join(" ")}"`;
+			if (pen.dashOffset !== 0) a += ` stroke-dashoffset="${fmtNum(pen.dashOffset * dashUnit)}"`;
 		}
-		return a;
+		if (useElementXf) a += formatMatAttr("transform", t);
+		return { geomMat: useElementXf ? ID_MAT : t, attrs: a };
 	};
 
 	const emitRectShape = (rect: [number, number, number, number], t: EmfAffine, paintAttrs: string): void => {
@@ -849,19 +883,20 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 		return { fontFamily, innerMarkup, extraAttrs: `${wt}${it}${deco}` };
 	};
 
-	const buildTextTransformAttr = (t: EmfAffine, sx: number, sy: number): string => {
+	const buildTextTransform = (t: EmfAffine, sx: number, sy: number): { attr: string; mat: EmfAffine | null } => {
 		const scY = Math.hypot(t.m21, t.m22);
-		if (scY <= 1e-6) return "";
+		if (scY <= 1e-6) return { attr: "", mat: null };
 		const a = t.m11 / scY;
 		const b = t.m12 / scY;
 		const c = t.m21 / scY;
 		const d = t.m22 / scY;
 		if (Math.abs(a - 1) <= 1e-3 && Math.abs(b) <= 1e-3 && Math.abs(c) <= 1e-3 && Math.abs(d - 1) <= 1e-3) {
-			return "";
+			return { attr: "", mat: null };
 		}
 		const e = sx - a * sx - c * sy;
 		const f = sy - b * sx - d * sy;
-		return ` transform="matrix(${fmtNum(a)} ${fmtNum(b)} ${fmtNum(c)} ${fmtNum(d)} ${fmtNum(e)} ${fmtNum(f)})"`;
+		const mat: EmfAffine = { m11: a, m12: b, m21: c, m22: d, dx: e, dy: f };
+		return { attr: ` transform="matrix(${fmtNum(a)} ${fmtNum(b)} ${fmtNum(c)} ${fmtNum(d)} ${fmtNum(e)} ${fmtNum(f)})"`, mat };
 	};
 
 	const registerObject = (id: number, type: number, data: Uint8Array): void => {
@@ -955,14 +990,14 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 					if (slice.byteLength >= 4) {
 						const penObj = objects.get(flags & 0xff);
 						const t = getXf();
-						const stroke = penObj?.kind === "pen" ? penStrokeAttrs(penObj, t) : null;
+						const stroke = penObj?.kind === "pen" ? resolvePenStroke(penObj, t) : null;
 						const count = Math.min(dv.getUint32(0, true), MAX_RECTS);
 						const comp = (flags & 0x4000) !== 0;
 						const step = comp ? 8 : 16;
 						if (stroke && count > 0) {
 							for (let i = 0; i < count && 4 + (i + 1) * step <= slice.byteLength && drawables < MAX_DRAWABLES; i++) {
 								const rect = readRect(dv, 4 + i * step, comp);
-								if (rect) emitRectShape(rect, t, stroke);
+								if (rect) emitRectShape(rect, stroke.geomMat, stroke.attrs);
 							}
 						}
 					}
@@ -988,16 +1023,16 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 					if (slice.byteLength >= 4) {
 						const penObj = objects.get(flags & 0xff);
 						const t = getXf();
-						const stroke = penObj?.kind === "pen" ? penStrokeAttrs(penObj, t) : null;
+						const stroke = penObj?.kind === "pen" ? resolvePenStroke(penObj, t) : null;
 						const count = dv.getUint32(0, true);
 						const pts = stroke ? readPoints(slice, dv, 4, count, flags)?.points : null;
 						if (stroke && pts && pts.length >= 2) {
 							const closed = (flags & 0x2000) !== 0;
 							const d = pts.map((p, idx) => {
-								const [sx, sy] = applyMat(t, p[0], p[1]);
+								const [sx, sy] = applyMat(stroke.geomMat, p[0], p[1]);
 								return `${idx === 0 ? "M" : "L"}${fmtNum(sx)} ${fmtNum(sy)}`;
 							}).join("") + (closed ? "Z" : "");
-							emit(`<path d="${d}"${stroke}/>`);
+							emit(`<path d="${d}"${stroke.attrs}/>`);
 						}
 					}
 					break;
@@ -1011,16 +1046,23 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 						const rxL = Math.abs(w) / 2, ryL = Math.abs(h) / 2;
 						if (rxL > 0 && ryL > 0) {
 							const t = getXf();
-							const paint = isFill
-								? (slice.byteLength >= 4 ? brushFillAttrs(resolveBrushObj(flags, dv.getUint32(0, true)), t) : null)
-								: (() => { const p = objects.get(flags & 0xff); return p?.kind === "pen" ? penStrokeAttrs(p, t) : null; })();
+							let geomMat = t;
+							let paint: string | null;
+							if (isFill) {
+								paint = slice.byteLength >= 4 ? brushFillAttrs(resolveBrushObj(flags, dv.getUint32(0, true)), t) : null;
+							} else {
+								const p = objects.get(flags & 0xff);
+								const stroke = p?.kind === "pen" ? resolvePenStroke(p, t) : null;
+								paint = stroke?.attrs ?? null;
+								if (stroke) geomMat = stroke.geomMat;
+							}
 							if (paint) {
 								const cxL = x + w / 2, cyL = y + h / 2;
-								if (Math.abs(t.m12) > 1e-6 || Math.abs(t.m21) > 1e-6) {
-									emit(`<path d="${buildEllipsePathD(t, cxL, cyL, rxL, ryL)}"${paint}/>`);
+								if (Math.abs(geomMat.m12) > 1e-6 || Math.abs(geomMat.m21) > 1e-6) {
+									emit(`<path d="${buildEllipsePathD(geomMat, cxL, cyL, rxL, ryL)}"${paint}/>`);
 								} else {
-									const [cx, cy] = applyMat(t, cxL, cyL);
-									emit(`<ellipse cx="${fmtNum(cx)}" cy="${fmtNum(cy)}" rx="${fmtNum(rxL * Math.abs(t.m11))}" ry="${fmtNum(ryL * Math.abs(t.m22))}"${paint}/>`);
+									const [cx, cy] = applyMat(geomMat, cxL, cyL);
+									emit(`<ellipse cx="${fmtNum(cx)}" cy="${fmtNum(cy)}" rx="${fmtNum(rxL * Math.abs(geomMat.m11))}" ry="${fmtNum(ryL * Math.abs(geomMat.m22))}"${paint}/>`);
 								}
 							}
 						}
@@ -1041,10 +1083,17 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 							const rxL = Math.abs(w) / 2, ryL = Math.abs(h) / 2;
 							if (rxL > 0 && ryL > 0) {
 								const t = getXf();
-								const paint = isFill
-									? brushFillAttrs(resolveBrushObj(flags, dv.getUint32(0, true)), t)
-									: (() => { const p = objects.get(flags & 0xff); return p?.kind === "pen" ? penStrokeAttrs(p, t) : null; })();
-								const d = paint ? buildArcPathD(t, x + w / 2, y + h / 2, rxL, ryL, startAngle, sweepAngle, isPie) : "";
+								let geomMat = t;
+								let paint: string | null;
+								if (isFill) {
+									paint = brushFillAttrs(resolveBrushObj(flags, dv.getUint32(0, true)), t);
+								} else {
+									const p = objects.get(flags & 0xff);
+									const stroke = p?.kind === "pen" ? resolvePenStroke(p, t) : null;
+									paint = stroke?.attrs ?? null;
+									if (stroke) geomMat = stroke.geomMat;
+								}
+								const d = paint ? buildArcPathD(geomMat, x + w / 2, y + h / 2, rxL, ryL, startAngle, sweepAngle, isPie) : "";
 								if (paint && d) emit(`<path d="${d}"${paint}/>`);
 							}
 						}
@@ -1069,9 +1118,9 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 						const penObj = objects.get(dv.getUint32(0, true) & 0xff);
 						if (pathObj?.kind === "path" && penObj?.kind === "pen") {
 							const t = getXf();
-							const stroke = penStrokeAttrs(penObj, t);
-							const d = stroke ? buildPathD(pathObj, t) : "";
-							if (stroke && d) emit(`<path d="${d}"${stroke}/>`);
+							const stroke = resolvePenStroke(penObj, t);
+							const d = stroke ? buildPathD(pathObj, stroke.geomMat) : "";
+							if (stroke && d) emit(`<path d="${d}"${stroke.attrs}/>`);
 						}
 					}
 					break;
@@ -1095,13 +1144,13 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 					if (slice.byteLength >= 8) {
 						const penObj = objects.get(flags & 0xff);
 						const t = getXf();
-						const stroke = penObj?.kind === "pen" ? penStrokeAttrs(penObj, t) : null;
+						const stroke = penObj?.kind === "pen" ? resolvePenStroke(penObj, t) : null;
 						const tension = dv.getFloat32(0, true);
 						const count = dv.getUint32(4, true);
 						const pts = stroke ? readPoints(slice, dv, 8, count, flags)?.points : null;
 						if (stroke && pts && pts.length >= 2) {
-							const d = buildCardinalSplineD(t, pts, tension, true);
-							if (d) emit(`<path d="${d}"${stroke}/>`);
+							const d = buildCardinalSplineD(stroke.geomMat, pts, tension, true);
+							if (d) emit(`<path d="${d}"${stroke.attrs}/>`);
 						}
 					}
 					break;
@@ -1110,15 +1159,15 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 					if (slice.byteLength >= 16) {
 						const penObj = objects.get(flags & 0xff);
 						const t = getXf();
-						const stroke = penObj?.kind === "pen" ? penStrokeAttrs(penObj, t) : null;
+						const stroke = penObj?.kind === "pen" ? resolvePenStroke(penObj, t) : null;
 						const tension = dv.getFloat32(0, true);
 						const startIdx = dv.getUint32(4, true);
 						const numSegs = dv.getUint32(8, true);
 						const count = dv.getUint32(12, true);
 						const pts = stroke ? readPoints(slice, dv, 16, count, flags)?.points : null;
 						if (stroke && pts && pts.length >= 2) {
-							const d = buildCardinalSplineD(t, pts, tension, false, startIdx, numSegs);
-							if (d) emit(`<path d="${d}"${stroke}/>`);
+							const d = buildCardinalSplineD(stroke.geomMat, pts, tension, false, startIdx, numSegs);
+							if (d) emit(`<path d="${d}"${stroke.attrs}/>`);
 						}
 					}
 					break;
@@ -1127,20 +1176,20 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 					if (slice.byteLength >= 4) {
 						const penObj = objects.get(flags & 0xff);
 						const t = getXf();
-						const stroke = penObj?.kind === "pen" ? penStrokeAttrs(penObj, t) : null;
+						const stroke = penObj?.kind === "pen" ? resolvePenStroke(penObj, t) : null;
 						const count = dv.getUint32(0, true);
 						const pts = stroke ? readPoints(slice, dv, 4, count, flags)?.points : null;
 						if (stroke && pts && pts.length >= 4) {
 							const p0 = pts[0]!;
-							const [sx0, sy0] = applyMat(t, p0[0], p0[1]);
+							const [sx0, sy0] = applyMat(stroke.geomMat, p0[0], p0[1]);
 							const segs: string[] = [`M${fmtNum(sx0)} ${fmtNum(sy0)}`];
 							for (let i = 1; i + 2 < pts.length; i += 3) {
-								const [x1, y1] = applyMat(t, pts[i]![0], pts[i]![1]);
-								const [x2, y2] = applyMat(t, pts[i + 1]![0], pts[i + 1]![1]);
-								const [x3, y3] = applyMat(t, pts[i + 2]![0], pts[i + 2]![1]);
+								const [x1, y1] = applyMat(stroke.geomMat, pts[i]![0], pts[i]![1]);
+								const [x2, y2] = applyMat(stroke.geomMat, pts[i + 1]![0], pts[i + 1]![1]);
+								const [x3, y3] = applyMat(stroke.geomMat, pts[i + 2]![0], pts[i + 2]![1]);
 								segs.push(`C${fmtNum(x1)} ${fmtNum(y1)} ${fmtNum(x2)} ${fmtNum(y2)} ${fmtNum(x3)} ${fmtNum(y3)}`);
 							}
-							if (segs.length > 1) emit(`<path d="${segs.join("")}"${stroke}/>`);
+							if (segs.length > 1) emit(`<path d="${segs.join("")}"${stroke.attrs}/>`);
 						}
 					}
 					break;
@@ -1181,13 +1230,13 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 							? fontObj
 							: { kind: "font", emSize: 12, sizeUnit: 2, bold: false, italic: false, underline: false, strikeout: false, familyName: "sans-serif" };
 						const t = getXf();
-						const fill = brushFillAttrs(resolveBrushObj(flags, dv.getUint32(0, true)), t);
+						const brushObj = resolveBrushObj(flags, dv.getUint32(0, true));
 						const fmtId = dv.getUint32(4, true);
 						const sfObj = fmtId < 256 ? objects.get(fmtId) : undefined;
 						const sf = sfObj?.kind === "stringFormat" ? sfObj : null;
 						const charLen = dv.getUint32(8, true);
 						const layout = readRect(dv, 12, false);
-						if (fill && layout && charLen > 0) {
+						if (brushObj && layout && charLen > 0) {
 							const clean = stripCtrlChars(decodeUtf16LeLen(slice, 28, charLen));
 							if (clean) {
 								const [lx, ly, lw, lh] = layout;
@@ -1199,7 +1248,11 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 								const fs = computeFontPx(font, t);
 								const anchorAttr = align === 1 ? ' text-anchor="middle"' : align === 2 ? ' text-anchor="end"' : "";
 								const baseAttr = lineAlign === 1 ? ' dominant-baseline="central"' : lineAlign === 2 ? ' dominant-baseline="text-after-edge"' : ' dominant-baseline="text-before-edge"';
-								const xfAttr = buildTextTransformAttr(t, sx, sy);
+								const textXf = buildTextTransform(t, sx, sy);
+								const xfAttr = textXf.attr;
+								const invTextMat = textXf.mat ? invertMat(textXf.mat) : null;
+								const fill = brushFillAttrs(brushObj, invTextMat ? mulMat(t, invTextMat) : t);
+								if (!fill) break;
 								const noWrap = ((sf?.flags ?? 0) & 0x00001000) !== 0;
 								const lineLimit = ((sf?.flags ?? 0) & 0x00002000) !== 0;
 								const noClip = ((sf?.flags ?? 0) & 0x00004000) !== 0;
@@ -1321,8 +1374,8 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 
 						const driverMat = matrixPresent ? (readAffine(dv, matOff) ?? ID_MAT) : ID_MAT;
 						const t = mulMat(driverMat, getXf());
-						const fill = brushFillAttrs(resolveBrushObj(flags, dv.getUint32(0, true)), t);
-						if (!fill) break;
+						const brushObj = resolveBrushObj(flags, dv.getUint32(0, true));
+						if (!brushObj) break;
 						const fontObj = objects.get(flags & 0xff);
 						const font: EmfPlusFont = fontObj?.kind === "font"
 							? fontObj
@@ -1340,15 +1393,25 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 						const gy0 = dv.getFloat32(posOff + 4, true);
 						if (!Number.isFinite(gx0) || !Number.isFinite(gy0)) break;
 						const [sx0, sy0] = applyMat(t, gx0, gy0);
-						const xfAttr = buildTextTransformAttr(t, sx0, sy0);
+						const textXf = buildTextTransform(t, sx0, sy0);
+						const xfAttr = textXf.attr;
 
 						if (realizedAdvance || glyphCount === 1) {
+							const invTextMat = textXf.mat ? invertMat(textXf.mat) : null;
+							const fill = brushFillAttrs(brushObj, invTextMat ? mulMat(t, invTextMat) : t);
+							if (!fill) break;
 							const styled = formatTextStyleAttrs(font, clean);
 							emit(`<text x="${fmtNum(sx0)}" y="${fmtNum(sy0)}"${fill} font-family="${escXml(styled.fontFamily, true)}" font-size="${fmtNum(fs)}"${styled.extraAttrs} dominant-baseline="alphabetic"${xfAttr}>${styled.innerMarkup}</text>`);
 						} else {
 							const styledBase = formatTextStyleAttrs(font, clean);
 							const scY = Math.hypot(t.m21, t.m22);
 							const useMatrix = Boolean(xfAttr) && scY > 1e-6;
+							const glyphMat: EmfAffine | null = useMatrix
+								? { m11: t.m11 / scY, m12: t.m12 / scY, m21: t.m21 / scY, m22: t.m22 / scY, dx: t.dx, dy: t.dy }
+								: null;
+							const invGlyphMat = glyphMat ? invertMat(glyphMat) : null;
+							const fill = brushFillAttrs(brushObj, invGlyphMat ? mulMat(t, invGlyphMat) : t);
+							if (!fill) break;
 							const tspans: string[] = [];
 							for (let i = 0; i < glyphCount; i++) {
 								const ch = stripCtrlChars(rawChars[i] ?? "");
@@ -1361,8 +1424,8 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 								tspans.push(`<tspan x="${fmtNum(px)}" y="${fmtNum(py)}">${s.innerMarkup}</tspan>`);
 							}
 							if (tspans.length > 0) {
-								const matAttr = useMatrix
-									? ` transform="matrix(${fmtNum(t.m11 / scY)} ${fmtNum(t.m12 / scY)} ${fmtNum(t.m21 / scY)} ${fmtNum(t.m22 / scY)} ${fmtNum(t.dx)} ${fmtNum(t.dy)})"`
+								const matAttr = glyphMat
+									? ` transform="matrix(${fmtNum(glyphMat.m11)} ${fmtNum(glyphMat.m12)} ${fmtNum(glyphMat.m21)} ${fmtNum(glyphMat.m22)} ${fmtNum(glyphMat.dx)} ${fmtNum(glyphMat.dy)})"`
 									: "";
 								emit(`<text${fill} font-family="${escXml(styledBase.fontFamily, true)}" font-size="${fmtNum(fs)}"${styledBase.extraAttrs} dominant-baseline="alphabetic"${matAttr}>${tspans.join("")}</text>`);
 							}

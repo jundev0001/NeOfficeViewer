@@ -2645,6 +2645,40 @@ describe("Composite EMF+ Vector & Image Rendering Engine", () => {
 		const scaledWrapDoc = new DOMParser().parseFromString(decodeMetafileToSvg(scaledWrapEmf, "emf").svgString, "image/svg+xml");
 		expect(scaledWrapDoc.getElementsByTagName("text")[0]?.getElementsByTagName("tspan").length).toBeGreaterThan(1);
 
+		// 1h) Nonuniform scale(2, 1) preserves full affine transform on LinearGradient via gradientTransform
+		const scaledGradEmf = buildEmfFromRecords(200, 100, 0, 0, [
+			buildEmrCommentEmfPlus([
+				buildEmfPlusHeader(96, 96),
+				buildLinearGradientBrushObj(1, [0, 0, 100, 100], 0xffff0000, 0xff0000ff),
+				buildEmfPlusRecord(0x402e, 0, f32Buf([2, 1])),
+				buildEmfPlusRecord(0x400a, 0x0000, concatBytes(u32Buf([1, 1]), f32Buf([0, 0, 100, 100]))),
+				buildEmfPlusEof(),
+			]),
+		]);
+		const scaledGradDoc = new DOMParser().parseFromString(decodeMetafileToSvg(scaledGradEmf, "emf").svgString, "image/svg+xml");
+		const scaledGrad = scaledGradDoc.getElementsByTagName("linearGradient")[0];
+		expect(scaledGrad?.getAttribute("x1")).toBe("0");
+		expect(scaledGrad?.getAttribute("y1")).toBe("0");
+		expect(scaledGrad?.getAttribute("x2")).toBe("100");
+		expect(scaledGrad?.getAttribute("y2")).toBe("100");
+		expect(scaledGrad?.getAttribute("gradientTransform")).toBe("matrix(2 0 0 1 0 0)");
+
+		// 1i) Nonuniform scale(2, 1) on a world-unit pen preserves local path + stroke-width and applies element transform
+		const scaledStrokeEmf = buildEmfFromRecords(200, 100, 0, 0, [
+			buildEmrCommentEmfPlus([
+				buildEmfPlusHeader(96, 96),
+				buildPenObj(1, 10, 0xff000000),
+				buildEmfPlusRecord(0x402e, 0, f32Buf([2, 1])),
+				buildEmfPlusRecord(0x400d, 1, concatBytes(u32Buf([2]), f32Buf([0, 50, 100, 50]))),
+				buildEmfPlusEof(),
+			]),
+		]);
+		const scaledStrokeDoc = new DOMParser().parseFromString(decodeMetafileToSvg(scaledStrokeEmf, "emf").svgString, "image/svg+xml");
+		const scaledLine = scaledStrokeDoc.getElementsByTagName("path")[0];
+		expect(scaledLine?.getAttribute("d")).toBe("M0 50L100 50");
+		expect(scaledLine?.getAttribute("stroke-width")).toBe("10");
+		expect(scaledLine?.getAttribute("transform")).toBe("matrix(2 0 0 1 0 0)");
+
 		// 2) Transparent Clear erases prior shapes; translucent Clear replaces prior shapes
 		const clearTransparentEmf = buildEmfFromRecords(200, 100, 5080, 2540, [
 			buildEmrCommentEmfPlus([
