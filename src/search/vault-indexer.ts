@@ -1,10 +1,15 @@
 import type { App, TFile } from "obsidian";
 import { isOfficeExtension, type IndexedDocumentRecord, type OfficeExtension } from "../contracts/types";
 import type { AdapterRegistry } from "../registry/adapter-registry";
-import { getEnabledExtensions, type NeOfficeViewerSettings } from "../settings";
+import {
+	DEFAULT_MAX_INDEX_FILE_SIZE_MB,
+	getEnabledExtensions,
+	resolveMaxIndexFileSizeBytes,
+	type NeOfficeViewerSettings,
+} from "../settings";
 import type { NeOfficeCacheStore } from "../storage/indexeddb-cache";
 
-export const DEFAULT_INDEX_MAX_FILE_BYTES = 40 * 1024 * 1024;
+export const DEFAULT_INDEX_MAX_FILE_BYTES = DEFAULT_MAX_INDEX_FILE_SIZE_MB * 1024 * 1024;
 
 interface SchedulerHost {
 	scheduler?: {
@@ -58,6 +63,7 @@ const fileSig = (mtime: number, size: number): string => `${mtime}::${size}`;
 
 export class VaultOfficeIndexer {
 	private readonly skippedSignatures = new Map<string, string>();
+	private readonly skippedOversizedLimits = new Map<string, { sig: string; limit: number }>();
 	private activeSync: Promise<VaultIndexSyncSummary> | null = null;
 	private disposed = false;
 
@@ -108,23 +114,38 @@ export class VaultOfficeIndexer {
 			if (!supportedPaths.has(rec.path)) {
 				await this.host.cache.deleteIndexRecord(rec.path);
 				this.skippedSignatures.delete(rec.path);
+				this.skippedOversizedLimits.delete(rec.path);
 				removedCount += 1;
 			} else {
 				existingByPath.set(rec.path, rec);
 			}
 		}
-		if (options.forceReindex) this.skippedSignatures.clear();
+		if (options.forceReindex) {
+			this.skippedSignatures.clear();
+			this.skippedOversizedLimits.clear();
+		}
+
+		const rawMaxFileSize = options.maxFileSizeBytes;
+		const maxFileSizeBytes =
+			rawMaxFileSize !== undefined && !Number.isNaN(rawMaxFileSize)
+				? Math.max(0, rawMaxFileSize)
+				: resolveMaxIndexFileSizeBytes(this.host.settings);
 
 		const pending: Array<{ file: TFile; extension: OfficeExtension }> = [];
 		let skippedCachedCount = 0;
 		for (const entry of supported) {
 			const mtime = entry.file.stat?.mtime ?? 0;
 			const size = entry.file.stat?.size ?? 0;
+			const sig = fileSig(mtime, size);
 			const existing = existingByPath.get(entry.file.path);
+			const oversizedSkip = this.skippedOversizedLimits.get(entry.file.path);
+			const stillSkippedOversized =
+				oversizedSkip !== undefined && oversizedSkip.sig === sig && maxFileSizeBytes <= oversizedSkip.limit;
 			if (
 				!options.forceReindex &&
 				((existing && existing.mtime === mtime && existing.size === size) ||
-					this.skippedSignatures.get(entry.file.path) === fileSig(mtime, size))
+					this.skippedSignatures.get(entry.file.path) === sig ||
+					stillSkippedOversized)
 			) {
 				skippedCachedCount += 1;
 				continue;
@@ -136,11 +157,6 @@ export class VaultOfficeIndexer {
 		let skippedFailedCount = 0;
 		let skippedOversizedCount = 0;
 		const shouldYield = options.yieldBetweenFiles ?? true;
-		const rawMaxFileSize = options.maxFileSizeBytes;
-		const maxFileSizeBytes =
-			rawMaxFileSize !== undefined && !Number.isNaN(rawMaxFileSize)
-				? Math.max(0, rawMaxFileSize)
-				: DEFAULT_INDEX_MAX_FILE_BYTES;
 		if (pending.length > 0) options.onProgress?.({ done: 0, total: pending.length, indexedCount: 0 });
 
 		for (let i = 0; i < pending.length && !this.disposed; i += 1) {
@@ -162,7 +178,8 @@ export class VaultOfficeIndexer {
 			if (size > maxFileSizeBytes) {
 				await purgeExistingRecord();
 				if (this.disposed) break;
-				this.skippedSignatures.set(file.path, fileSig(mtime, size));
+				this.skippedSignatures.delete(file.path);
+				this.skippedOversizedLimits.set(file.path, { sig: fileSig(mtime, size), limit: maxFileSizeBytes });
 				skippedOversizedCount += 1;
 				options.onProgress?.({ done: i + 1, total: pending.length, indexedCount, currentPath: file.path });
 				if (shouldYield && i + 1 < pending.length) {
@@ -175,6 +192,7 @@ export class VaultOfficeIndexer {
 			const markFailed = async (): Promise<void> => {
 				await purgeExistingRecord();
 				if (this.disposed) return;
+				this.skippedOversizedLimits.delete(file.path);
 				this.skippedSignatures.set(file.path, fileSig(mtime, size));
 				skippedFailedCount += 1;
 			};
@@ -192,6 +210,7 @@ export class VaultOfficeIndexer {
 					if (record) {
 						await this.host.cache.putIndexRecord(record);
 						this.skippedSignatures.delete(file.path);
+						this.skippedOversizedLimits.delete(file.path);
 						indexedCount += 1;
 						if (this.disposed) break;
 					} else {
@@ -224,6 +243,7 @@ export class VaultOfficeIndexer {
 
 	async handleFileDeleted(path: string): Promise<void> {
 		this.skippedSignatures.delete(path);
+		this.skippedOversizedLimits.delete(path);
 		await this.host.cache.deleteIndexRecord(path);
 		await this.host.cache.deleteParsedByPath(path);
 	}
@@ -231,20 +251,25 @@ export class VaultOfficeIndexer {
 	async handleFileRenamed(oldPath: string, file: TFile): Promise<void> {
 		this.skippedSignatures.delete(oldPath);
 		this.skippedSignatures.delete(file.path);
+		this.skippedOversizedLimits.delete(oldPath);
+		this.skippedOversizedLimits.delete(file.path);
 		await this.host.cache.deleteIndexRecord(oldPath);
 		await this.host.cache.deleteParsedByPath(oldPath);
 	}
 
 	handleFileChanged(file: TFile): void {
 		this.skippedSignatures.delete(file.path);
+		this.skippedOversizedLimits.delete(file.path);
 	}
 
 	clearSkippedCache(): void {
 		this.skippedSignatures.clear();
+		this.skippedOversizedLimits.clear();
 	}
 
 	dispose(): void {
 		this.disposed = true;
 		this.skippedSignatures.clear();
+		this.skippedOversizedLimits.clear();
 	}
 }

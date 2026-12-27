@@ -31,10 +31,16 @@ import {
 	yieldToMainThread,
 } from "../src/search/vault-indexer";
 import {
+	DEFAULT_MAX_INDEX_FILE_SIZE_MB,
 	DEFAULT_SETTINGS,
 	getEnabledExtensions,
+	MAX_INDEX_FILE_SIZE_MB_LIMIT,
 	mergeSettings,
+	NeOfficeSettingTab,
+	resolveMaxIndexFileSizeBytes,
 	sanitizeCompanionNoteFolder,
+	sanitizeMaxIndexFileSizeMB,
+	type NeOfficeSettingsHost,
 } from "../src/settings";
 import { buildParsedCacheKey, NeOfficeCacheStore } from "../src/storage/indexeddb-cache";
 import * as passwordModal from "../src/ui/password-modal";
@@ -1109,6 +1115,95 @@ describe("VaultOfficeIndexer oversized-file guard & main-thread yield", () => {
 		expect(pass3.skippedOversizedCount).toBe(0);
 		expect(readBinary).toHaveBeenCalledTimes(2);
 		expect(extractPpt).toHaveBeenCalledTimes(1);
+
+		indexer.dispose();
+		cache.close();
+	});
+
+	it("sanitizes maxIndexFileSizeMB setting and applies it dynamically in VaultOfficeIndexer (including 0 = unlimited)", async () => {
+		expect(DEFAULT_SETTINGS.maxIndexFileSizeMB).toBe(DEFAULT_MAX_INDEX_FILE_SIZE_MB);
+		expect(sanitizeMaxIndexFileSizeMB(undefined)).toBe(40);
+		expect(sanitizeMaxIndexFileSizeMB("")).toBe(40);
+		expect(sanitizeMaxIndexFileSizeMB(-5)).toBe(40);
+		expect(sanitizeMaxIndexFileSizeMB(Number.NaN)).toBe(40);
+		expect(sanitizeMaxIndexFileSizeMB("0")).toBe(0);
+		expect(sanitizeMaxIndexFileSizeMB(0)).toBe(0);
+		expect(sanitizeMaxIndexFileSizeMB("75.6")).toBe(76);
+		expect(sanitizeMaxIndexFileSizeMB(999_999)).toBe(MAX_INDEX_FILE_SIZE_MB_LIMIT);
+
+		expect(resolveMaxIndexFileSizeBytes({ maxIndexFileSizeMB: 40 })).toBe(40 * 1024 * 1024);
+		expect(resolveMaxIndexFileSizeBytes({ maxIndexFileSizeMB: 0 })).toBe(Infinity);
+		expect(mergeSettings({ maxIndexFileSizeMB: 120 }).maxIndexFileSizeMB).toBe(120);
+		expect(mergeSettings({ maxIndexFileSizeMB: -10 }).maxIndexFileSizeMB).toBe(40);
+
+		// Verify NeOfficeSettingTab exposes declarative control & persists sanitized updates
+		const saveSettings = vi.fn(() => Promise.resolve());
+		const settings = mergeSettings({ maxIndexFileSizeMB: 1 });
+		const host = {
+			settings,
+			saveSettings,
+			clearCache: vi.fn(() => Promise.resolve()),
+		} as unknown as NeOfficeSettingsHost;
+		const tab = new NeOfficeSettingTab({} as App, host);
+		const defs = tab.getSettingDefinitions();
+		const searchGroup = defs.find((d) => "type" in d && d.type === "group" && d.heading === t("settings.sectionSearch"));
+		const searchItems = searchGroup && "items" in searchGroup ? searchGroup.items ?? [] : [];
+		const sizeDef = searchItems.find(
+			(item) => "control" in item && item.control !== undefined && item.control.key === "maxIndexFileSizeMB"
+		);
+		expect(sizeDef && "control" in sizeDef && sizeDef.control?.type).toBe("number");
+		expect(tab.getControlValue("maxIndexFileSizeMB")).toBe(1);
+		await tab.setControlValue("maxIndexFileSizeMB", 128);
+		expect(settings.maxIndexFileSizeMB).toBe(128);
+		expect(saveSettings).toHaveBeenCalledTimes(1);
+		await tab.setControlValue("maxIndexFileSizeMB", 0);
+		expect(settings.maxIndexFileSizeMB).toBe(0);
+
+		// Verify VaultOfficeIndexer honors live settings.maxIndexFileSizeMB and re-indexes once raised without forceReindex
+		const mediumFile = {
+			path: "decks/medium.pptx",
+			name: "medium.pptx",
+			extension: "pptx",
+			stat: { mtime: 300, ctime: 300, size: 3 * 1024 * 1024 },
+		} as TFile;
+		const readBinary = vi.fn(() => Promise.resolve(new ArrayBuffer(16)));
+		const app = { vault: { getFiles: () => [mediumFile], readBinary } } as unknown as App;
+		const registry = new AdapterRegistry();
+		registry.registerFormatAdapter({
+			id: "ppt",
+			family: "ppt",
+			extensions: ["pptx"],
+			render: () => Promise.reject(new Error("unused")),
+			extractIndexData: (_data, filePath, _ext, mtime, size) =>
+				Promise.resolve<IndexedDocumentRecord>({
+					path: filePath,
+					mtime,
+					size,
+					family: "ppt",
+					title: "Medium Deck",
+					sections: [{ locationLabel: "Slide 1", subpath: "#slide=1", text: "Hello" }],
+				}),
+		});
+		const cache = new NeOfficeCacheStore({ vaultId: "indexer-setting-limit-test", forceMemory: true });
+		settings.maxIndexFileSizeMB = 1; // 1 MiB limit -> skips 3 MiB file
+		const indexer = new VaultOfficeIndexer({ app, registry, cache, settings });
+
+		const run1 = await indexer.syncVaultIndex({ yieldBetweenFiles: false });
+		expect(run1.indexedCount).toBe(0);
+		expect(run1.skippedOversizedCount).toBe(1);
+		expect(readBinary).not.toHaveBeenCalled();
+
+		// Lowering or keeping the limit stays skipped cleanly as cached
+		const run2 = await indexer.syncVaultIndex({ yieldBetweenFiles: false });
+		expect(run2.skippedCachedCount).toBe(1);
+		expect(readBinary).not.toHaveBeenCalled();
+
+		// Raising the limit in settings above 3 MiB (or setting 0 = unlimited) automatically picks it up without forceReindex
+		settings.maxIndexFileSizeMB = 0;
+		const run3 = await indexer.syncVaultIndex({ yieldBetweenFiles: false });
+		expect(run3.indexedCount).toBe(1);
+		expect(run3.skippedOversizedCount).toBe(0);
+		expect(readBinary).toHaveBeenCalledTimes(1);
 
 		indexer.dispose();
 		cache.close();
