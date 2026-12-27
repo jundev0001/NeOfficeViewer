@@ -1,6 +1,6 @@
 {
 	"name": "ne-office-viewer",
-	"version": "1.0.1",
+	"version": "1.0.2",
 	"description": "View Word, PowerPoint, Excel, Hangul (HWP/HWPX), and TIFF files offline with LaTeX math, embeds, and full-text search.",
 	"main": "main.js",
 	"type": "module",
