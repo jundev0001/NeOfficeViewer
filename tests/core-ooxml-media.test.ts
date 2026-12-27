@@ -2679,6 +2679,21 @@ describe("Composite EMF+ Vector & Image Rendering Engine", () => {
 		expect(scaledLine?.getAttribute("stroke-width")).toBe("10");
 		expect(scaledLine?.getAttribute("transform")).toBe("matrix(2 0 0 1 0 0)");
 
+		// 1j) FillPolygon honors winding flag (0x2000) -> fill-rule="nonzero" vs default "evenodd"
+		const polyPts = f32Buf([10, 10, 90, 10, 90, 90, 10, 90]);
+		const polyEmf = buildEmfFromRecords(200, 100, 0, 0, [
+			buildEmrCommentEmfPlus([
+				buildEmfPlusHeader(96, 96),
+				buildEmfPlusRecord(0x400c, 0xa000, concatBytes(u32Buf([0xffff0000, 4]), polyPts)),
+				buildEmfPlusRecord(0x400c, 0x8000, concatBytes(u32Buf([0xff0000ff, 4]), polyPts)),
+				buildEmfPlusEof(),
+			]),
+		]);
+		const polyDoc = new DOMParser().parseFromString(decodeMetafileToSvg(polyEmf, "emf").svgString, "image/svg+xml");
+		const polyPaths = polyDoc.getElementsByTagName("path");
+		expect(polyPaths[0]?.getAttribute("fill-rule")).toBe("nonzero");
+		expect(polyPaths[1]?.getAttribute("fill-rule")).toBe("evenodd");
+
 		// 2) Transparent Clear erases prior shapes; translucent Clear replaces prior shapes
 		const clearTransparentEmf = buildEmfFromRecords(200, 100, 5080, 2540, [
 			buildEmrCommentEmfPlus([

@@ -1006,7 +1006,8 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 				case 0x400c: { // FillPolygon
 					if (slice.byteLength >= 8) {
 						const t = getXf();
-						const fill = brushFillAttrs(resolveBrushObj(flags, dv.getUint32(0, true)), t, "evenodd");
+						const fillRule = (flags & 0x2000) !== 0 ? "nonzero" : "evenodd";
+						const fill = brushFillAttrs(resolveBrushObj(flags, dv.getUint32(0, true)), t, fillRule);
 						const count = dv.getUint32(4, true);
 						const pts = fill ? readPoints(slice, dv, 8, count, flags)?.points : null;
 						if (fill && pts && pts.length >= 2) {
