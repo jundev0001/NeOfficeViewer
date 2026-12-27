@@ -13,6 +13,12 @@ export {
 	type EmbedHostContext,
 } from "./embed-renderer";
 export {
+	extractOfficeHoverTarget,
+	OfficeLinkHoverPreviewController,
+	type ExtractedOfficeHoverTarget,
+	type HoverPreviewOptions,
+} from "./hover-preview";
+export {
 	buildLivePreviewEmbedDecorations,
 	createLivePreviewEmbedExtension,
 	NeOfficeEmbedWidget,

@@ -4,6 +4,8 @@ import type {
 	EmbedSubpathTarget,
 	FormatRenderSession,
 	SanitizationReport,
+	SessionLocationInfo,
+	SessionQuoteExcerpt,
 	ViewerThemeMode,
 	WordLayoutMode,
 } from "../../contracts/types";
@@ -22,12 +24,62 @@ import {
 import type { WordHeadingMeta } from "./docx-preprocessor";
 
 const SCROLL_LOCK_MS = 350;
+const MAX_QUOTE_LENGTH = 600;
+const DOCUMENT_POSITION_FOLLOWING = 4;
 const normalizeHeadingText = (text: string): string => text.replace(/\s+/g, " ").trim().toLowerCase();
+
+function getSelectedTextWithin(rootEl: HTMLElement): string {
+	const win = rootEl.ownerDocument.defaultView ?? (typeof window !== "undefined" ? window : null);
+	if (!win || typeof win.getSelection !== "function") return "";
+	const sel = win.getSelection();
+	if (!sel || sel.isCollapsed || !sel.anchorNode || !rootEl.contains(sel.anchorNode)) return "";
+	return sel.toString().replace(/\r\n?/g, "\n").trim();
+}
+
+function truncateExcerpt(text: string, maxLength = MAX_QUOTE_LENGTH): string {
+	const cleaned = text.replace(/\r\n?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+	if (cleaned.length <= maxLength) return cleaned;
+	const limit = Math.max(1, maxLength - 1);
+	const slice = cleaned.slice(0, limit);
+	const lastBreak = Math.max(slice.lastIndexOf("\n"), slice.lastIndexOf(" "));
+	const cut = lastBreak > limit * 0.6 ? slice.slice(0, lastBreak) : slice;
+	return `${cut.trimEnd()}…`;
+}
+
+function extractNodeCleanText(node: Node, out: string[]): void {
+	if (node.nodeType === 3) {
+		if (node.nodeValue) out.push(node.nodeValue);
+		return;
+	}
+	if (node.nodeType !== 1) return;
+	const el = node as HTMLElement;
+	const tag = el.tagName.toUpperCase();
+	if (tag === "STYLE" || tag === "SCRIPT" || tag === "SVG") return;
+	if (el.classList.contains("ne-math-copy-badge")) return;
+	if (el.classList.contains("ne-math-widget")) {
+		const latex = el.getAttribute("data-latex")?.trim();
+		if (latex) {
+			const display = el.getAttribute("data-display") === "true";
+			out.push(display ? `$$${latex}$$` : `$${latex}$`);
+			return;
+		}
+	}
+	for (let child = el.firstChild; child; child = child.nextSibling) {
+		extractNodeCleanText(child, out);
+	}
+}
+
+function extractElementText(el: HTMLElement): string {
+	const parts: string[] = [];
+	extractNodeCleanText(el, parts);
+	return parts.join("").replace(/\u00a0/g, " ").replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, " ").trim();
+}
 
 export interface WordSessionInit {
 	rootEl: HTMLElement;
 	stageEl: HTMLElement;
 	contentEl: HTMLElement;
+	fileName?: string;
 	outline: DocumentOutlineItem[];
 	headings?: WordHeadingMeta[];
 	markdown: string;
@@ -46,6 +98,7 @@ export class WordRenderSession implements FormatRenderSession {
 	private readonly rootEl: HTMLElement;
 	private readonly stageEl: HTMLElement;
 	private readonly contentEl: HTMLElement;
+	private readonly fileName: string;
 	private readonly outline: DocumentOutlineItem[];
 	private readonly markdown: string;
 	private readonly blobUrls: string[];
@@ -67,6 +120,7 @@ export class WordRenderSession implements FormatRenderSession {
 		this.rootEl = init.rootEl;
 		this.stageEl = init.stageEl;
 		this.contentEl = init.contentEl;
+		this.fileName = init.fileName?.trim() || "Document";
 		this.outline = init.outline;
 		this.markdown = init.markdown;
 		this.sanitizationReport = init.sanitizationReport;
@@ -193,6 +247,89 @@ export class WordRenderSession implements FormatRenderSession {
 	getActiveHeadingId(): string | null { return this.activeHeadingId; }
 	isScrollLocked(): boolean { return Date.now() < this.scrollLockUntil; }
 	getOutline(): DocumentOutlineItem[] { return this.outline.map((item) => ({ ...item })); }
+
+	getCurrentLocation(): SessionLocationInfo | null {
+		if (this.destroyed) return null;
+		if (this.activeHeadingId) {
+			const item = this.outline.find((entry) => entry.id === this.activeHeadingId);
+			if (item) {
+				const heading = item.subpath.replace(/^#/, "").trim() || item.id;
+				return {
+					target: item.target ?? { kind: "heading", heading },
+					label: item.title,
+				};
+			}
+		}
+		return { target: { kind: "none" }, label: this.fileName };
+	}
+
+	private isHeadingBlock(el: HTMLElement): boolean {
+		return el.hasAttribute("data-heading-id") || /^H[1-6]$/i.test(el.tagName);
+	}
+
+	private collectParagraphsFrom(blocks: readonly HTMLElement[], startIndex: number, stopAtHeading: boolean): string {
+		const chunks: string[] = [];
+		let totalLen = 0;
+		for (let i = startIndex; i < blocks.length; i += 1) {
+			const block = blocks[i];
+			if (!block) continue;
+			if (stopAtHeading && this.isHeadingBlock(block)) break;
+			const text = extractElementText(block);
+			if (!text) continue;
+			if (chunks.length > 0 && totalLen >= 350 && totalLen + 2 + text.length > MAX_QUOTE_LENGTH) break;
+			chunks.push(text);
+			totalLen += (chunks.length > 1 ? 2 : 0) + text.length;
+			if (totalLen >= MAX_QUOTE_LENGTH) break;
+		}
+		return truncateExcerpt(chunks.join("\n\n"), MAX_QUOTE_LENGTH);
+	}
+
+	getQuoteExcerpt(): SessionQuoteExcerpt | null {
+		const loc = this.getCurrentLocation();
+		if (!loc) return null;
+
+		const selected = getSelectedTextWithin(this.contentEl);
+		if (selected) {
+			return { text: selected, target: loc.target, label: loc.label };
+		}
+
+		const blocks = Array.from(
+			this.contentEl.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6, [data-heading-id], p, li")
+		).filter((el) => !el.closest("style, script, svg") && !(el.tagName === "LI" && el.querySelector("p")));
+
+		let excerpt = "";
+		const activeHeadingEl = this.activeHeadingId ? (this.headingElements.get(this.activeHeadingId) ?? null) : null;
+		if (activeHeadingEl) {
+			const headingIdx = blocks.indexOf(activeHeadingEl);
+			if (headingIdx >= 0) {
+				excerpt = this.collectParagraphsFrom(blocks, headingIdx + 1, true);
+			} else {
+				const followingIdx = blocks.findIndex(
+					(b) => (activeHeadingEl.compareDocumentPosition(b) & DOCUMENT_POSITION_FOLLOWING) !== 0
+				);
+				if (followingIdx >= 0) {
+					excerpt = this.collectParagraphsFrom(blocks, followingIdx, true);
+				}
+			}
+			if (!excerpt) {
+				excerpt = truncateExcerpt(extractElementText(activeHeadingEl), MAX_QUOTE_LENGTH);
+			}
+		}
+
+		if (!excerpt) {
+			const firstBodyIdx = blocks.findIndex((b) => !this.isHeadingBlock(b) && extractElementText(b).length > 0);
+			excerpt = this.collectParagraphsFrom(blocks, firstBodyIdx >= 0 ? firstBodyIdx : 0, false);
+		}
+		if (!excerpt) {
+			excerpt = truncateExcerpt(extractElementText(this.contentEl), MAX_QUOTE_LENGTH);
+		}
+		if (!excerpt) {
+			excerpt = truncateExcerpt(this.markdown, MAX_QUOTE_LENGTH);
+		}
+		if (!excerpt) return null;
+
+		return { text: excerpt, target: loc.target, label: loc.label };
+	}
 
 	private getPageElements(): HTMLElement[] {
 		const pages = Array.from(this.contentEl.querySelectorAll<HTMLElement>("section.ne-docx, section.docx"));

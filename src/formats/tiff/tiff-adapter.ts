@@ -9,6 +9,8 @@ import {
 	type FormatRenderSession,
 	type IndexedDocumentRecord,
 	type OfficeExtension,
+	type SessionLocationInfo,
+	type SessionQuoteExcerpt,
 	type ViewerThemeMode,
 } from "../../contracts/types";
 import { decodeTiffPages, rgbaToPngBytes, type TiffDecodedPage } from "../../core/media";
@@ -261,6 +263,27 @@ class TiffViewerSession implements FormatRenderSession {
 	}
 
 	getOutline(): DocumentOutlineItem[] { return [...this.outline]; }
+
+	getCurrentLocation(): SessionLocationInfo | null {
+		if (this.disposed || this.pages.length === 0) return null;
+		const pageNum = this.currentPageIndex + 1;
+		return {
+			target: { kind: "page", page: pageNum },
+			label: `Page ${pageNum}`,
+		};
+	}
+
+	getQuoteExcerpt(): SessionQuoteExcerpt | null {
+		const loc = this.getCurrentLocation();
+		const page = this.pages[this.currentPageIndex];
+		if (!loc || !page) return null;
+		return {
+			text: `TIFF image (${page.width}×${page.height} px, Page ${this.currentPageIndex + 1} / ${this.pages.length})`,
+			target: loc.target,
+			label: loc.label,
+		};
+	}
+
 	navigateTo(target: EmbedSubpathTarget): boolean {
 		const first = resolveTiffTargetPages(target, this.pages.length)[0];
 		if (first === undefined) return false;
@@ -323,6 +346,30 @@ class TiffEmbedSession implements FormatRenderSession {
 	}
 
 	getOutline(): DocumentOutlineItem[] { return []; }
+
+	getCurrentLocation(): SessionLocationInfo | null {
+		if (this.disposed) return null;
+		const first = this.displayedIndices[0];
+		if (first === undefined) return null;
+		const pageNum = first + 1;
+		return {
+			target: { kind: "page", page: pageNum },
+			label: `Page ${pageNum}`,
+		};
+	}
+
+	getQuoteExcerpt(): SessionQuoteExcerpt | null {
+		const loc = this.getCurrentLocation();
+		const first = this.displayedIndices[0];
+		const page = first !== undefined ? this.pages[first] : undefined;
+		if (!loc || first === undefined || !page) return null;
+		return {
+			text: `TIFF image (${page.width}×${page.height} px, Page ${first + 1} / ${this.pages.length})`,
+			target: loc.target,
+			label: loc.label,
+		};
+	}
+
 	navigateTo(): boolean { return false; }
 	search(): DocumentSearchMatch[] { return []; }
 	highlightMatch(): void {}

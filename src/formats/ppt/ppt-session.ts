@@ -5,6 +5,8 @@ import {
 	type EmbedSubpathTarget,
 	type FormatRenderSession,
 	type SanitizationReport,
+	type SessionLocationInfo,
+	type SessionQuoteExcerpt,
 	type ViewerThemeMode,
 } from "../../contracts/types";
 import { createMathWidget, preloadMathJax } from "../../core/math";
@@ -27,6 +29,25 @@ const PROGRAMMATIC_LOCK_MS = 450;
 const THUMB_SLOT_H = 104;
 const THUMB_OVERSCAN = 4;
 const THUMB_HYDRATE_BATCH_SIZE = 2;
+const MAX_QUOTE_LENGTH = 600;
+
+function getSelectedTextWithin(rootEl: HTMLElement): string {
+	const win = rootEl.ownerDocument.defaultView ?? (typeof window !== "undefined" ? window : null);
+	if (!win || typeof win.getSelection !== "function") return "";
+	const sel = win.getSelection();
+	if (!sel || sel.isCollapsed || !sel.anchorNode || !rootEl.contains(sel.anchorNode)) return "";
+	return sel.toString().replace(/\r\n?/g, "\n").trim();
+}
+
+function truncateExcerpt(text: string, maxLength = MAX_QUOTE_LENGTH): string {
+	const cleaned = text.replace(/\r\n?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+	if (cleaned.length <= maxLength) return cleaned;
+	const limit = Math.max(1, maxLength - 1);
+	const slice = cleaned.slice(0, limit);
+	const lastBreak = Math.max(slice.lastIndexOf("\n"), slice.lastIndexOf(" "));
+	const cut = lastBreak > limit * 0.6 ? slice.slice(0, lastBreak) : slice;
+	return `${cut.trimEnd()}…`;
+}
 
 export interface PptSessionInit {
 	containerEl: HTMLElement;
@@ -608,6 +629,61 @@ export class PptRenderSession implements FormatRenderSession {
 
 	getOutline(): DocumentOutlineItem[] {
 		return this.outline.map((item) => ({ ...item }));
+	}
+
+	getCurrentLocation(): SessionLocationInfo | null {
+		if (this.destroyed || this.deck.slides.length === 0) return null;
+		const slide = this.currentSlideIndex + 1;
+		return {
+			target: { kind: "slide", slide },
+			label: `Slide ${slide}`,
+		};
+	}
+
+	getQuoteExcerpt(): SessionQuoteExcerpt | null {
+		const loc = this.getCurrentLocation();
+		const slide = this.getCurrentSlideModel();
+		if (!loc || !slide) return null;
+
+		const selected = getSelectedTextWithin(this.rootEl);
+		if (selected) {
+			return { text: selected, target: loc.target, label: loc.label };
+		}
+
+		const title = slide.title.trim();
+		const body = slide.bodyText.trim();
+		const eqLine = slide.equations
+			.map((eq) => eq.latex.trim())
+			.filter(Boolean)
+			.map((latex) => `$${latex}$`)
+			.join(" ");
+
+		const textParts: string[] = [];
+		if (title && (!body || !body.toLowerCase().startsWith(title.toLowerCase()))) {
+			textParts.push(body || eqLine ? `**${title}**` : title);
+		}
+		if (body) textParts.push(body);
+
+		let combined = textParts.join("\n\n").trim();
+		if (eqLine) {
+			if (!combined) {
+				combined = eqLine;
+			} else if (combined.length + 2 + eqLine.length <= MAX_QUOTE_LENGTH) {
+				combined = `${combined}\n\n${eqLine}`;
+			} else if (eqLine.length <= MAX_QUOTE_LENGTH - 80) {
+				combined = `${truncateExcerpt(combined, MAX_QUOTE_LENGTH - eqLine.length - 2)}\n\n${eqLine}`;
+			} else {
+				combined = truncateExcerpt(`${combined}\n\n${eqLine}`, MAX_QUOTE_LENGTH);
+			}
+		}
+
+		if (!combined && slide.speakerNotes.trim()) {
+			combined = slide.speakerNotes.trim();
+		}
+
+		const excerpt = truncateExcerpt(combined, MAX_QUOTE_LENGTH);
+		if (!excerpt) return null;
+		return { text: excerpt, target: loc.target, label: loc.label };
 	}
 
 	navigateTo(target: EmbedSubpathTarget): boolean {

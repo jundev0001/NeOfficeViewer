@@ -19,6 +19,8 @@ export interface ViewerToolbarCallbacks {
 	onSearchPrev: () => void;
 	onSearchClose: () => void;
 	onToggleThemeMode: () => void;
+	onCopyLocationLink?: (asEmbed: boolean) => void;
+	onCopyCitedQuote?: () => void;
 	onCopyMarkdown: () => void;
 	onCreateCompanionNote: () => void;
 	onOpenDefaultApp: () => void;
@@ -69,6 +71,8 @@ export class ViewerToolbar {
 	private readonly searchPrevBtnEl: HTMLButtonElement;
 	private readonly searchNextBtnEl: HTMLButtonElement;
 	private readonly themeBtnEl: HTMLButtonElement;
+	private readonly copyLocationLinkBtnEl: HTMLButtonElement;
+	private readonly copyQuoteBtnEl: HTMLButtonElement;
 	private readonly copyMarkdownBtnEl: HTMLButtonElement;
 	private readonly companionNoteBtnEl: HTMLButtonElement;
 	private searchOpen = false;
@@ -127,6 +131,10 @@ export class ViewerToolbar {
 
 		const right = this.containerEl.createDiv({ cls: "ne-office-toolbar-group" });
 		this.themeBtnEl = this.btn(right, "moon", t("toolbar.smartDarkMode"), callbacks.onToggleThemeMode);
+		this.copyLocationLinkBtnEl = this.btn(right, "link", t("toolbar.copyLocationLink"), (evt) =>
+			callbacks.onCopyLocationLink?.(evt.shiftKey)
+		);
+		this.copyQuoteBtnEl = this.btn(right, "quote", t("toolbar.copyQuote"), () => callbacks.onCopyCitedQuote?.());
 		this.copyMarkdownBtnEl = this.btn(right, "clipboard-copy", t("toolbar.copyMarkdown"), callbacks.onCopyMarkdown);
 		this.companionNoteBtnEl = this.btn(
 			right,
@@ -137,7 +145,7 @@ export class ViewerToolbar {
 		this.btn(right, "external-link", t("toolbar.openInDefaultApp"), callbacks.onOpenDefaultApp);
 	}
 
-	private btn(parentEl: HTMLElement, iconId: string, label: string, onClick: () => void): HTMLButtonElement {
+	private btn(parentEl: HTMLElement, iconId: string, label: string, onClick: (evt: MouseEvent) => void): HTMLButtonElement {
 		const el = parentEl.createEl("button", {
 			cls: "ne-office-btn",
 			attr: { type: "button", "aria-label": label },
@@ -198,6 +206,8 @@ export class ViewerToolbar {
 		setIcon(this.themeBtnEl, isSmartDark ? "sun" : "moon");
 		setTooltip(this.themeBtnEl, themeLabel);
 
+		this.copyLocationLinkBtnEl.toggleClass("ne-office-hidden", !state.showMarkdownActions);
+		this.copyQuoteBtnEl.toggleClass("ne-office-hidden", !state.showMarkdownActions);
 		this.copyMarkdownBtnEl.toggleClass("ne-office-hidden", !state.showMarkdownActions);
 		this.companionNoteBtnEl.toggleClass("ne-office-hidden", !state.showMarkdownActions);
 

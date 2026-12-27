@@ -26,6 +26,7 @@ export interface NeOfficeViewerSettings {
 	defaultThemeMode: ViewerThemeMode;
 	defaultWordLayout: WordLayoutMode;
 	enableMathClickCopy: boolean;
+	enableHoverPreview: boolean;
 	enableBackgroundSearchIndex: boolean;
 	pptShowThumbnails: boolean;
 	pptShowEquationsBar: boolean;
@@ -42,6 +43,7 @@ export const DEFAULT_SETTINGS: Readonly<NeOfficeViewerSettings> = {
 	defaultThemeMode: "original",
 	defaultWordLayout: "page",
 	enableMathClickCopy: true,
+	enableHoverPreview: true,
 	enableBackgroundSearchIndex: true,
 	pptShowThumbnails: true,
 	pptShowEquationsBar: true,
@@ -56,6 +58,7 @@ type BooleanSettingKey =
 	| "enableHwp"
 	| "enableTiff"
 	| "enableMathClickCopy"
+	| "enableHoverPreview"
 	| "enableBackgroundSearchIndex";
 
 type SettingKey = keyof NeOfficeViewerSettings;
@@ -170,6 +173,11 @@ export class NeOfficeSettingTab extends PluginSettingTab {
 						desc: t("settings.enableMathClickCopy.desc"),
 						control: { type: "toggle", key: "enableMathClickCopy", defaultValue: true },
 					},
+					{
+						name: t("settings.enableHoverPreview.name"),
+						desc: t("settings.enableHoverPreview.desc"),
+						control: { type: "toggle", key: "enableHoverPreview", defaultValue: true },
+					},
 				],
 			},
 			{
@@ -252,6 +260,7 @@ export class NeOfficeSettingTab extends PluginSettingTab {
 			["continuous", "settings.defaultWordLayout.continuous"],
 		]);
 		this.addToggle(containerEl, "enableMathClickCopy", "settings.enableMathClickCopy.name", "settings.enableMathClickCopy.desc");
+		this.addToggle(containerEl, "enableHoverPreview", "settings.enableHoverPreview.name", "settings.enableHoverPreview.desc");
 
 		new Setting(containerEl).setName(t("settings.sectionSearch")).setHeading();
 		this.addToggle(
