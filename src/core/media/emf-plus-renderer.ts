@@ -659,13 +659,9 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 
 	const emitLinearGradDef = (brush: Extract<EmfPlusBrush, { brushType: "linearGradient" }>, t: EmfAffine): string | null => {
 		let sx = brush.rx;
-		let sy = brush.ry + brush.rh / 2;
+		let sy = brush.ry;
 		let ex = brush.rx + brush.rw;
-		let ey = brush.ry + brush.rh / 2;
-		if (Math.abs(brush.rw) < 1e-6 && Math.abs(brush.rh) > 1e-6) {
-			sy = brush.ry;
-			ey = brush.ry + brush.rh;
-		}
+		let ey = brush.ry + brush.rh;
 		if (brush.transform) {
 			[sx, sy] = applyMat(brush.transform, sx, sy);
 			[ex, ey] = applyMat(brush.transform, ex, ey);

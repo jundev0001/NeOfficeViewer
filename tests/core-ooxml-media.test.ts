@@ -2219,9 +2219,13 @@ describe("Composite EMF+ Vector & Image Rendering Engine", () => {
 		expect(blueRect).toBeDefined();
 		expect(blueRect?.getAttribute("fill-opacity")).toBe("0.502");
 
-		// LinearGradient in <defs> with 3 stops
+		// LinearGradient in <defs> with 3 stops and diagonal rect endpoints (100,50) -> (180,100)
 		const grads = doc.getElementsByTagName("linearGradient");
 		expect(grads).toHaveLength(1);
+		expect(grads[0]?.getAttribute("x1")).toBe("100");
+		expect(grads[0]?.getAttribute("y1")).toBe("50");
+		expect(grads[0]?.getAttribute("x2")).toBe("180");
+		expect(grads[0]?.getAttribute("y2")).toBe("100");
 		const stops = grads[0]?.getElementsByTagName("stop");
 		expect(stops).toHaveLength(3);
 		expect(stops?.[0]?.getAttribute("stop-color")).toBe("#ff0000");
