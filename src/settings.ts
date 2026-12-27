@@ -16,6 +16,9 @@ import {
 } from "./contracts/types";
 import { t, type TranslationKey } from "./i18n";
 
+export const DEFAULT_MAX_INDEX_FILE_SIZE_MB = 40;
+export const MAX_INDEX_FILE_SIZE_MB_LIMIT = 10240;
+
 export interface NeOfficeViewerSettings {
 	enableWord: boolean;
 	enablePpt: boolean;
@@ -28,6 +31,7 @@ export interface NeOfficeViewerSettings {
 	enableMathClickCopy: boolean;
 	enableHoverPreview: boolean;
 	enableBackgroundSearchIndex: boolean;
+	maxIndexFileSizeMB: number;
 	pptShowThumbnails: boolean;
 	pptShowEquationsBar: boolean;
 	companionNoteFolder: string;
@@ -45,6 +49,7 @@ export const DEFAULT_SETTINGS: Readonly<NeOfficeViewerSettings> = {
 	enableMathClickCopy: true,
 	enableHoverPreview: true,
 	enableBackgroundSearchIndex: true,
+	maxIndexFileSizeMB: DEFAULT_MAX_INDEX_FILE_SIZE_MB,
 	pptShowThumbnails: true,
 	pptShowEquationsBar: true,
 	companionNoteFolder: "",
@@ -87,10 +92,33 @@ export function sanitizeCompanionNoteFolder(rawFolder: string): string {
 	return normalized === "/" || normalized === "." ? "" : normalized;
 }
 
+export function sanitizeMaxIndexFileSizeMB(raw: unknown): number {
+	let parsed: number;
+	if (typeof raw === "number") {
+		parsed = raw;
+	} else if (typeof raw === "string") {
+		const trimmed = raw.trim();
+		if (!trimmed) return DEFAULT_MAX_INDEX_FILE_SIZE_MB;
+		parsed = Number(trimmed);
+	} else {
+		return DEFAULT_MAX_INDEX_FILE_SIZE_MB;
+	}
+	if (!Number.isFinite(parsed) || parsed < 0) return DEFAULT_MAX_INDEX_FILE_SIZE_MB;
+	return Math.min(MAX_INDEX_FILE_SIZE_MB_LIMIT, Math.round(parsed));
+}
+
+export function resolveMaxIndexFileSizeBytes(
+	settings: Pick<NeOfficeViewerSettings, "maxIndexFileSizeMB"> | null | undefined
+): number {
+	const mb = sanitizeMaxIndexFileSizeMB(settings?.maxIndexFileSizeMB);
+	return mb === 0 ? Infinity : mb * 1024 * 1024;
+}
+
 export function mergeSettings(saved: Partial<NeOfficeViewerSettings> | null | undefined): NeOfficeViewerSettings {
 	const merged: NeOfficeViewerSettings = { ...DEFAULT_SETTINGS, ...(saved ?? {}) };
 	merged.defaultThemeMode = merged.defaultThemeMode === "smart-dark" ? "smart-dark" : "original";
 	merged.defaultWordLayout = merged.defaultWordLayout === "continuous" ? "continuous" : "page";
+	merged.maxIndexFileSizeMB = sanitizeMaxIndexFileSizeMB(merged.maxIndexFileSizeMB);
 	merged.companionNoteFolder = sanitizeCompanionNoteFolder(merged.companionNoteFolder);
 	return merged;
 }
@@ -119,6 +147,8 @@ export class NeOfficeSettingTab extends PluginSettingTab {
 			this.host.settings.defaultThemeMode = value === "smart-dark" ? "smart-dark" : "original";
 		} else if (k === "defaultWordLayout") {
 			this.host.settings.defaultWordLayout = value === "continuous" ? "continuous" : "page";
+		} else if (k === "maxIndexFileSizeMB") {
+			this.host.settings.maxIndexFileSizeMB = sanitizeMaxIndexFileSizeMB(value);
 		} else if (k === "companionNoteFolder") {
 			this.host.settings.companionNoteFolder = sanitizeCompanionNoteFolder(typeof value === "string" ? value : "");
 		} else {
@@ -188,6 +218,23 @@ export class NeOfficeSettingTab extends PluginSettingTab {
 						name: t("settings.enableBackgroundSearchIndex.name"),
 						desc: t("settings.enableBackgroundSearchIndex.desc"),
 						control: { type: "toggle", key: "enableBackgroundSearchIndex", defaultValue: true },
+					},
+					{
+						name: t("settings.maxIndexFileSizeMB.name"),
+						desc: t("settings.maxIndexFileSizeMB.desc"),
+						control: {
+							type: "number",
+							key: "maxIndexFileSizeMB",
+							defaultValue: DEFAULT_MAX_INDEX_FILE_SIZE_MB,
+							placeholder: t("settings.maxIndexFileSizeMB.placeholder"),
+							min: 0,
+							max: MAX_INDEX_FILE_SIZE_MB_LIMIT,
+							step: 1,
+							validate: (value) =>
+								!Number.isFinite(value) || value < 0 || value > MAX_INDEX_FILE_SIZE_MB_LIMIT || !Number.isInteger(value)
+									? t("settings.maxIndexFileSizeMB.invalid")
+									: undefined,
+						},
 					},
 					{
 						name: t("settings.companionNoteFolder.name"),
@@ -269,6 +316,28 @@ export class NeOfficeSettingTab extends PluginSettingTab {
 			"settings.enableBackgroundSearchIndex.name",
 			"settings.enableBackgroundSearchIndex.desc"
 		);
+		new Setting(containerEl)
+			.setName(t("settings.maxIndexFileSizeMB.name"))
+			.setDesc(t("settings.maxIndexFileSizeMB.desc"))
+			.addText((text) => {
+				text
+					.setPlaceholder(t("settings.maxIndexFileSizeMB.placeholder"))
+					.setValue(String(this.host.settings.maxIndexFileSizeMB))
+					.onChange((raw) => {
+						const trimmed = raw.trim();
+						if (!trimmed) return;
+						const parsed = Number(trimmed);
+						if (!Number.isFinite(parsed) || parsed < 0) return;
+						void this.setControlValue("maxIndexFileSizeMB", parsed);
+					});
+				text.inputEl.type = "number";
+				text.inputEl.min = "0";
+				text.inputEl.max = String(MAX_INDEX_FILE_SIZE_MB_LIMIT);
+				text.inputEl.step = "1";
+				text.inputEl.addEventListener("blur", () => {
+					text.setValue(String(this.host.settings.maxIndexFileSizeMB));
+				});
+			});
 		new Setting(containerEl)
 			.setName(t("settings.companionNoteFolder.name"))
 			.setDesc(t("settings.companionNoteFolder.desc"))
