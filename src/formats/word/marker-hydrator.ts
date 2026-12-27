@@ -80,7 +80,7 @@ export function hydrateWordMarkers(root: HTMLElement, options: WordHydrationOpti
 		MARKER_TOKEN_RE.lastIndex = 0;
 		let match = MARKER_TOKEN_RE.exec(raw);
 		if (!match) continue;
-		const frag = doc.createDocumentFragment();
+		const frag = createFragment();
 		let lastIndex = 0;
 		while (match) {
 			if (match.index > lastIndex) frag.appendChild(doc.createTextNode(raw.slice(lastIndex, match.index)));

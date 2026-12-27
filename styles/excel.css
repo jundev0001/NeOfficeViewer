@@ -1,6 +1,7 @@
 /* NeOfficeViewer — Excel & CSV/TSV Virtualized Grid Styles */
 .ne-excel-root { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 480px; gap: 8px; box-sizing: border-box; --ne-excel-zoom: 1; }
-.ne-excel-hidden { display: none !important; }
+.ne-excel-root .ne-excel-hidden,
+.ne-excel-hidden { display: none; }
 
 /* Formula & Action Bar */
 .ne-excel-formula-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px; border-radius: var(--radius-s, 4px); border: 1px solid var(--background-modifier-border); background-color: var(--background-secondary); }
@@ -30,8 +31,8 @@
 .ne-excel-row-header { width: 52px; height: var(--ne-h, 26px); transform: translate3d(0, var(--ne-y, 0px), 0); font-variant-numeric: tabular-nums; }
 .ne-excel-col-header.is-frozen, .ne-excel-row-header.is-frozen, .ne-excel-cell--merged { z-index: 2; }
 .ne-excel-col-header.is-selected, .ne-excel-row-header.is-selected { background-color: #dbeafe; color: #1d4ed8; }
-.ne-excel-grid-shell.is-resizing-col,
-.ne-excel-grid-shell.is-resizing-col * { cursor: col-resize !important; user-select: none !important; }
+.ne-excel-root .ne-excel-grid-shell.is-resizing-col,
+.ne-excel-root .ne-excel-grid-shell.is-resizing-col * { cursor: col-resize; user-select: none; }
 .ne-excel-col-resizer { position: absolute; top: 0; right: -3px; width: 7px; height: 100%; cursor: col-resize; pointer-events: auto; z-index: 3; }
 .ne-excel-col-resizer::after { content: ""; position: absolute; top: 4px; bottom: 4px; left: 3px; width: 2px; border-radius: 1px; background-color: transparent; transition: background-color 120ms ease; }
 .ne-excel-col-resizer:hover::after,
@@ -43,9 +44,9 @@
 .ne-excel-cell--has-fg { color: var(--ne-cell-fg, #111827); }
 .ne-excel-cell--bold { font-weight: 700; }
 .ne-excel-cell--italic { font-style: italic; }
-.ne-excel-cell--underline { text-decoration-line: underline; }
-.ne-excel-cell--strike { text-decoration-line: line-through; }
-.ne-excel-cell--underline.ne-excel-cell--strike { text-decoration-line: underline line-through; }
+.ne-excel-cell--underline { text-decoration: underline; }
+.ne-excel-cell--strike { text-decoration: line-through; }
+.ne-excel-cell--underline.ne-excel-cell--strike { text-decoration: underline line-through; }
 .ne-excel-cell--right { justify-content: flex-end; text-align: right; font-variant-numeric: tabular-nums; }
 .ne-excel-cell--center { justify-content: center; text-align: center; }
 .ne-excel-cell--valign-top { align-items: flex-start; }

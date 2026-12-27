@@ -286,11 +286,10 @@ function ensureMeasureTextWidthHook(): void {
 	let lastFont = "";
 
 	win.measureTextWidth = (font: string, text: string): number => {
-		const doc = typeof activeDocument !== "undefined" ? activeDocument : typeof window !== "undefined" ? window.document : null;
-		if (!attempted && doc) {
+		if (!attempted && typeof createEl === "function") {
 			attempted = true;
 			try {
-				ctx = doc.createElement("canvas").getContext("2d");
+				ctx = createEl("canvas").getContext("2d");
 			} catch {
 				ctx = null;
 			}

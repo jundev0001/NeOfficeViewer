@@ -278,7 +278,7 @@ export class VirtualExcelGrid {
 	private renderCellRangeIntoLayer(layer: HTMLElement, doc: Document, rowStart: number, rowEnd: number, colStart: number, colEnd: number): void {
 		clearElement(layer);
 		if (rowEnd < rowStart || colEnd < colStart) return;
-		const fragment = doc.createDocumentFragment();
+		const fragment = createFragment();
 		const renderedMergeOrigins = new Set<string>();
 
 		const renderMergedCell = (merge: CellRange): void => {
@@ -411,7 +411,7 @@ export class VirtualExcelGrid {
 
 		const renderHeaders = (track: HTMLElement, isCol: boolean, visStart: number, visEnd: number, frozenCount: number): void => {
 			clearElement(track);
-			const frag = doc.createDocumentFragment();
+			const frag = createFragment();
 			const add = (idx: number, isFrozen: boolean): void => {
 				const size = (isCol ? this.sheet.colWidths[idx] : this.sheet.rowHeights[idx]) ?? 0;
 				if (size <= 0) return;

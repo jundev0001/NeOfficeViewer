@@ -159,7 +159,7 @@ const extractCellText = (cellEl: Element): string => {
 
 function buildFlowTable(tableEl: Element, tableControl: HwpPageControlItem | undefined, targetDoc: Document): { element: HTMLTableElement; rows: string[][] } {
 	const outTable = makeEl(targetDoc, "table", "ne-hwp-flow-table");
-	const tbody = targetDoc.createElement("tbody");
+	const tbody = createEl("tbody");
 	outTable.appendChild(tbody);
 	const rawCells = Array.from(tableEl.querySelectorAll("td, th"));
 	const rowGroups = new Map<number, Array<{ col: number; text: string; colSpan: number; rowSpan: number }>>();
@@ -199,7 +199,7 @@ function buildFlowTable(tableEl: Element, tableControl: HwpPageControlItem | und
 
 	const textRows: string[][] = [];
 	for (const rowNum of Array.from(rowGroups.keys()).sort((a, b) => a - b)) {
-		const tr = targetDoc.createElement("tr");
+		const tr = createEl("tr");
 		const textRow: string[] = [];
 		for (const cell of (rowGroups.get(rowNum) ?? []).sort((a, b) => a.col - b.col)) {
 			const td = makeEl(targetDoc, "td", undefined, cell.text);

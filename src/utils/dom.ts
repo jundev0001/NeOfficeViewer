@@ -76,13 +76,13 @@ export function tryParseJson<T>(raw: string | null | undefined): T | null {
 }
 
 export function makeEl<K extends keyof HTMLElementTagNameMap>(
-	doc: Document,
+	_doc: Document,
 	tag: K,
 	cls?: string,
 	text?: string,
 	attrs?: Record<string, string>
 ): HTMLElementTagNameMap[K] {
-	const el = doc.createElement(tag);
+	const el = createEl(tag);
 	if (cls) el.className = cls;
 	if (text !== undefined) el.textContent = text;
 	if (attrs) setAttrs(el, attrs);
@@ -192,7 +192,7 @@ export function highlightContainerMatches(
 		let from = 0;
 		let pos = lower.indexOf(needle, from);
 		if (pos < 0) continue;
-		const frag = doc.createDocumentFragment();
+		const frag = createFragment();
 		while (pos >= 0) {
 			if (pos > from) frag.appendChild(doc.createTextNode(raw.slice(from, pos)));
 			const mark = makeEl(doc, "mark", markClass, raw.slice(pos, pos + query.length));

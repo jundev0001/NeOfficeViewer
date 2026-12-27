@@ -127,7 +127,7 @@ export async function extractDocumentForCompanion(
 	if (!adapter || !isOfficeExtension(ext)) return null;
 
 	const data = await host.app.vault.readBinary(file);
-	const offscreen = window.document.createElement("div");
+	const offscreen = createDiv();
 	let password: string | undefined;
 	let isRetry = false;
 	while (true) {

@@ -350,6 +350,54 @@ export function setIcon(_el: HTMLElement, _iconId: string): void {
 	// No-op in test mock
 }
 
+// Install Obsidian's global DOM helpers (createEl, createDiv, createSpan, createFragment) in jsdom.
+if (typeof globalThis !== "undefined") {
+	const g = globalThis as unknown as Record<string, unknown>;
+	if (typeof g.createEl !== "function") {
+		g.createEl = <K extends keyof HTMLElementTagNameMap>(
+			tag: K,
+			o?: string | { cls?: string | string[]; text?: string | DocumentFragment; attr?: Record<string, string | number | boolean | null>; title?: string; href?: string; type?: string; value?: string },
+			callback?: (el: HTMLElementTagNameMap[K]) => void
+		): HTMLElementTagNameMap[K] => {
+			const el = getHostDocument().createElement(tag);
+			if (typeof o === "string") {
+				if (o) el.className = o;
+			} else if (o) {
+				if (o.cls) {
+					const classes = Array.isArray(o.cls) ? o.cls : o.cls.split(/\s+/);
+					for (const c of classes) if (c) el.classList.add(c);
+				}
+				if (typeof o.text === "string") el.textContent = o.text;
+				else if (o.text) el.appendChild(o.text);
+				if (o.title) el.title = o.title;
+				if (o.href && "href" in el) (el as unknown as HTMLAnchorElement).href = o.href;
+				if (o.type) el.setAttribute("type", o.type);
+				if (o.value !== undefined && "value" in el) (el as unknown as HTMLInputElement).value = o.value;
+				if (o.attr) {
+					for (const [k, v] of Object.entries(o.attr)) {
+						if (v !== null && v !== undefined) el.setAttribute(k, String(v));
+					}
+				}
+			}
+			callback?.(el);
+			return el;
+		};
+	}
+	if (typeof g.createDiv !== "function") {
+		g.createDiv = (o?: unknown, cb?: unknown) => (g.createEl as (t: string, o?: unknown, cb?: unknown) => HTMLElement)("div", o, cb);
+	}
+	if (typeof g.createSpan !== "function") {
+		g.createSpan = (o?: unknown, cb?: unknown) => (g.createEl as (t: string, o?: unknown, cb?: unknown) => HTMLElement)("span", o, cb);
+	}
+	if (typeof g.createFragment !== "function") {
+		g.createFragment = (callback?: (frag: DocumentFragment) => void): DocumentFragment => {
+			const frag = getHostDocument().createDocumentFragment();
+			callback?.(frag);
+			return frag;
+		};
+	}
+}
+
 export function setTooltip(_el: HTMLElement, _tooltip: string): void {
 	// No-op in test mock
 }

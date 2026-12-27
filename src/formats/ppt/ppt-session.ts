@@ -82,7 +82,7 @@ function hydrateFallbackMathMarkers(
 		PPT_MARKER_RE.lastIndex = 0;
 		let m = PPT_MARKER_RE.exec(raw);
 		if (!m) continue;
-		const frag = doc.createDocumentFragment();
+		const frag = createFragment();
 		let last = 0;
 		while (m) {
 			if (m.index > last) frag.appendChild(doc.createTextNode(raw.slice(last, m.index)));
