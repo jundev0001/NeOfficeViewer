@@ -1239,18 +1239,7 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 						const [sx0, sy0] = applyMat(t, gx0, gy0);
 						const xfAttr = buildTextTransformAttr(t, sx0, sy0);
 
-						let sameBaseline = true;
-						if (posCount > 1) {
-							for (let i = 1; i < posCount; i++) {
-								const gy = dv.getFloat32(posOff + i * 8 + 4, true);
-								if (!Number.isFinite(gy) || Math.abs(gy - gy0) > 0.5) {
-									sameBaseline = false;
-									break;
-								}
-							}
-						}
-
-						if (posCount === 1 || sameBaseline) {
+						if (posCount === 1) {
 							const styled = formatTextStyleAttrs(font, clean);
 							emit(`<text x="${fmtNum(sx0)}" y="${fmtNum(sy0)}"${fill} font-family="${escXml(styled.fontFamily, true)}" font-size="${fmtNum(fs)}"${styled.extraAttrs} dominant-baseline="alphabetic"${xfAttr}>${styled.innerMarkup}</text>`);
 						} else {
