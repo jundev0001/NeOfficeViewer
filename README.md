@@ -26,7 +26,7 @@ Built to replace fragile legacy viewers: zero broken OMML equations, zero missin
 | **Legacy Media & Fonts** | Decodes **TIFF, EMF / EMF+ / EMZ, WMF / WMZ, DIB** + embedded `.odttf`/`.ttf`/`.otf` fonts & Symbol/Wingdings Unicode | Blank boxes, broken arrows/bullets, or missing images |
 | **Large Spreadsheets** | 60fps virtualized grid (50,000+ rows), OOXML styles, formulas, drag-resize, live Sum/Avg/Count | Browser freezes on large `.xlsx` / `.csv` files |
 | **Korean Hangul** | Built-in offline `@rhwp/core` WebAssembly engine (`.hwp` & `.hwpx`) | Not supported |
-| **Obsidian Integration** | Inline Reading View & Live Preview embeds, IndexedDB vault-wide search, strictly opt-in companion notes | Standalone viewer only or auto-creates unwanted vault files |
+| **Obsidian Integration** | Inline Reading View & Live Preview embeds, Ctrl/Cmd hover page previews, one-click location links & cited quote callouts, IndexedDB vault-wide search, strictly opt-in companion notes | Standalone viewer only or auto-creates unwanted vault files |
 
 ---
 
@@ -34,10 +34,10 @@ Built to replace fragile legacy viewers: zero broken OMML equations, zero missin
 
 | Family | Extensions | Highlights |
 | --- | --- | --- |
-| **Word** | `.docx`, `.docm`, `.dotx`, `.dotm`, `.doc` | Paginated & continuous reading layouts, embedded `.odttf`/`.ttf`/`.otf` fonts, outline sidebar, OMML math to LaTeX, OOXML charts & SmartArt SVG, legacy binary `.doc` parser with RTF fallback |
-| **PowerPoint** | `.pptx`, `.pptm`, `.ppsx`, `.potx`, `.potm`, `.ppt` | Instant open with lazy media transcoding, virtualized thumbnail rail (`t`), direct slide jump (`g`), `Ctrl+Wheel` zoom, Focus mode (`f`/`Esc`), embedded & cross-platform fonts, OMML math & charts, composite EMF/EMF+ vector rendering, legacy `.ppt` support |
-| **Excel & Tables** | `.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.xls`, `.csv`, `.tsv` | 60fps virtualized grid (50,000+ rows), OOXML cell styles (fonts, fills, borders, theme colors), clickable external & `#Sheet!Cell` hyperlinks, drag-resizable/auto-fit columns, frozen panes, merged cells, formula bar, live Sum/Avg/Count selection stats, UTF-8 / EUC-KR (CP949) CSV decoding |
-| **Hangul (한글)** | `.hwp`, `.hwpx` | Offline [`@rhwp/core`](https://github.com/edwardkim/rhwp) WebAssembly engine (inlined gzip WASM), Page View (SVG) & Continuous Reading View (HTML), Hangul equation script to LaTeX, distribution & password-protected docs |
+| **Word** | `.docx`, `.docm`, `.dotx`, `.dotm`, `.doc` | Paginated & continuous reading layouts, collapsible `word/comments.xml` review comments panel, embedded `.odttf`/`.ttf`/`.otf` fonts, outline sidebar, OMML math to LaTeX, OOXML charts & SmartArt SVG, legacy binary `.doc` parser with RTF fallback |
+| **PowerPoint** | `.pptx`, `.pptm`, `.ppsx`, `.potx`, `.potm`, `.ppt` | Instant open with lazy media transcoding, virtualized thumbnail rail (`t`), direct slide jump (`g`), `Ctrl+Wheel` & touch pinch-to-zoom, swipe navigation, Focus mode (`f`/`Esc`), Fullscreen presentation (`Shift+F`), offline `Copy PNG` slide export, embedded & cross-platform fonts, OMML math & charts, composite EMF/EMF+ vector rendering, legacy `.ppt` support |
+| **Excel & Tables** | `.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.xls`, `.csv`, `.tsv` | 60fps virtualized grid (50,000+ rows), view-only column sort & live row filter, OOXML cell styles (fonts, fills, borders, theme colors), clickable external & `#Sheet!Cell` hyperlinks, drag-resizable/auto-fit columns, frozen panes, merged cells, formula bar, live Sum/Avg/Count selection stats, UTF-8 / EUC-KR (CP949) CSV decoding |
+| **Hangul (한글)** | `.hwp`, `.hwpx` | Offline [`@rhwp/core`](https://github.com/edwardkim/rhwp) WebAssembly engine (inlined gzip WASM), Page View (SVG) & Continuous Reading View (HTML), one-click table GFM Markdown copy, Hangul equation script to LaTeX, distribution & password-protected docs |
 | **TIFF Images** | `.tif`, `.tiff` | Pure-JS `utif2` decoder, single-page and multi-page thumbnail rail, fit/zoom/rotate (`±90°`), DPI/dimension metadata, PNG clipboard copy |
 
 ---
@@ -47,14 +47,14 @@ Built to replace fragile legacy viewers: zero broken OMML equations, zero missin
 ### PowerPoint, LaTeX Math Click-to-Copy & Focus Mode
 - Converts OOXML OMML equations (`.docx`, `.pptx`) and Hangul equation scripts (`.hwp`, `.hwpx`) into clean `$...$` / `$$...$$` LaTeX.
 - Click any rendered equation or equation chip to copy its LaTeX straight to your clipboard.
-- Jump directly to any slide number (`g`), toggle the thumbnail rail (`t`), open speaker notes, enter distraction-free **Focus Mode** (`f`/`Esc`), or enable **Smart Dark Mode** without inverting diagrams and photos.
+- Jump directly to any slide number (`g`), toggle the thumbnail rail (`t`), open speaker notes, copy the active slide as PNG offline (**Copy PNG**), enter distraction-free **Focus Mode** (`f`/`Esc`) or **Fullscreen** (`Shift+F`), swipe or pinch-to-zoom on touch screens, or enable **Smart Dark Mode** without inverting diagrams and photos.
 
 ![PowerPoint slide jump, OMML LaTeX click-to-copy, speaker notes, Focus Mode, and Smart Dark Mode](./docs/media/demo-ppt-math.gif)
 
 ### 60fps Virtualized Excel & CSV/TSV Grid
 - Smoothly scrolls spreadsheets with 50,000+ rows while rendering only visible viewport cells.
 - Preserves OOXML styles (fonts, colors, theme tints, fills, 4-side borders, alignment, text wrap), frozen panes, merged cells, and clickable `#Sheet!Cell` / external hyperlinks.
-- Inspect formulas in the formula bar, drag column edges to resize (or double-click to auto-fit), view live **Count / Sum / Avg / Min / Max** stats, and copy selections as **GFM Markdown tables** or TSV.
+- Sort columns in-place (ascending / descending / original order) and filter rows live without modifying the source file, inspect formulas in the formula bar, drag column edges to resize (or double-click to auto-fit), view live **Count / Sum / Avg / Min / Max** stats, and copy selections as **GFM Markdown tables** or TSV.
 - Automatically detects **UTF-8** and **EUC-KR (CP949)** CSV/TSV encodings without garbled Korean characters.
 
 ![Excel 60fps virtualized grid with OOXML styles, formula inspection, live Sum/Avg/Count status bar, column drag-resize, and sheet switching](./docs/media/demo-excel-grid.gif)
@@ -73,8 +73,9 @@ Embed specific slides, spreadsheet ranges, document sections, or pages directly 
 ![[scan.tiff#page=2]]
 ```
 
-- **Cursor-aware Live Preview**: Moving your cursor onto an embed line reveals raw `![[...]]` Markdown for editing; moving away restores the live inline preview card.
-- **Vault-wide IndexedDB search**: Launch **Search across Office and Hangul documents** from the Command Palette or ribbon icon. Incremental indexing (`path + mtime + size`) runs in browser **IndexedDB** with **zero cache files written to your vault**, jumping straight to the matching slide, sheet, heading, or page.
+- **Cursor-aware Live Preview & Hover Page Preview**: Moving your cursor onto an embed line reveals raw `![[...]]` Markdown for editing; holding `Ctrl` / `Cmd` while hovering any internal Office or Hangul link pops up a live inline preview popover.
+- **One-click location links & cited quote callouts**: Copy a deep link (`[[deck.pptx#slide=3]]`, or `Shift`-click for an `![[...]]` embed) or a formatted `> [!quote]` callout with source citation from any open Word, PowerPoint, Excel, Hangul, or TIFF document.
+- **Vault-wide IndexedDB search**: Launch **Search across Office and Hangul documents** from the Command Palette or ribbon icon. Incremental, main-thread-yielding indexing (`path + mtime + size`) runs in browser **IndexedDB** with **zero cache files written to your vault**, jumping straight to the matching slide, sheet, heading, or page.
 
 ![Inline Markdown embeds for PowerPoint and Excel ranges plus instant IndexedDB vault-wide search jumping directly to a matching slide](./docs/media/demo-embeds-search.gif)
 
@@ -87,7 +88,7 @@ Embed specific slides, spreadsheet ranges, document sections, or pages directly 
 ### Strictly Opt-In Companion Summary Notes & Markdown Export
 - NeOfficeViewer **never** auto-creates `.md` files when you open or browse Office documents.
 - Trigger explicitly from the viewer toolbar, File Explorer context menu (**Create companion Markdown note** / **Export to Markdown**), or Command Palette.
-- Companion notes include clean YAML frontmatter (`source`, `format`, `extracted`), navigable outline wikilinks (`[[deck.pptx#slide=1|Slide 1]]`), extracted content/tables, and `$...$` LaTeX equations. Re-running opens the existing note without overwriting your edits.
+- Companion notes include structured YAML frontmatter (`source`, `format`, `family`, `sections`, `equations`, `extracted`), navigable outline wikilinks (`[[deck.pptx#slide=1|Slide 1]]`), extracted content/tables, and `$...$` LaTeX equations. Re-running opens the existing note without overwriting your edits.
 
 ### Resilient Extension Registration
 - Toggle individual format families (`Word`, `PowerPoint`, `Excel`, `CSV/TSV`, `Hangul`, `TIFF`) in Settings.
@@ -122,6 +123,8 @@ Embed specific slides, spreadsheet ranges, document sections, or pages directly 
 npm ci
 npm run check   # typecheck + eslint (--max-warnings 0) + vitest + production build
 ```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for architecture notes, offline & Obsidian Scorecard guidelines, and PR checklists.
 
 ## License & Third-Party Credits
 
