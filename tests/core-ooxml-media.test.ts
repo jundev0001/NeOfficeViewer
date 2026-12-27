@@ -2153,15 +2153,17 @@ describe("Composite EMF+ Vector & Image Rendering Engine", () => {
 		inlineColor: boolean,
 		optsFlags: number,
 		text: string,
-		positions: ReadonlyArray<[number, number]>
+		positions: ReadonlyArray<[number, number]>,
+		matrix?: readonly number[]
 	): Uint8Array =>
 		buildEmfPlusRecord(
 			0x4036,
 			(inlineColor ? 0x8000 : 0) | fontId,
 			concatBytes(
-				u32Buf([brushIdOrArgb, optsFlags, 0, text.length]),
+				u32Buf([brushIdOrArgb, optsFlags, matrix ? 1 : 0, text.length]),
 				encodeUtf16Le(text),
-				f32Buf(positions.flatMap(([x, y]) => [x, y]))
+				f32Buf(positions.flatMap(([x, y]) => [x, y])),
+				matrix ? f32Buf(matrix) : new Uint8Array(0)
 			)
 		);
 
@@ -2422,8 +2424,10 @@ describe("Composite EMF+ Vector & Image Rendering Engine", () => {
 				buildEmfPlusRecord(0x402a, 0, new Uint8Array(new Float32Array([0, 1, -1, 0, 200, 0]).buffer)),
 				buildDrawDriverStringRec(2, 0xff000000, true, 0x01, "CD", [[10, 20], [150, 20]]),
 				buildEmfPlusRecord(0x402b, 0, new Uint8Array(0)),
+				// Multi-char RealizedAdvance + MatrixPresent -> matrix follows all GlyphCount serialized positions
+				buildDrawDriverStringRec(2, 0xff000000, true, 0x05, "EF", [[10, 20], [30, 20]], [1, 0, 0, 1, 5, 0]),
 				// DrawDriverString without CmapLookup (raw glyph indices) -> must be skipped safely
-				buildDrawDriverStringRec(4, 0xff000000, true, 0x04, "AB", [[10, 140]]),
+				buildDrawDriverStringRec(4, 0xff000000, true, 0x04, "AB", [[10, 140], [30, 140]]),
 				buildEmfPlusEof(),
 			]),
 		]);
@@ -2436,7 +2440,7 @@ describe("Composite EMF+ Vector & Image Rendering Engine", () => {
 		const doc = new DOMParser().parseFromString(decoded.svgString, "image/svg+xml");
 		expect(doc.getElementsByTagName("parsererror")).toHaveLength(0);
 		const texts = doc.getElementsByTagName("text");
-		expect(texts).toHaveLength(5);
+		expect(texts).toHaveLength(6);
 		expect(texts[3]?.textContent).toBe("AB");
 		expect(texts[3]?.children[0]?.getAttribute("x")).toBe("10");
 		expect(texts[3]?.children[1]?.getAttribute("x")).toBe("150");
@@ -2444,6 +2448,10 @@ describe("Composite EMF+ Vector & Image Rendering Engine", () => {
 		expect(texts[4]?.getAttribute("transform")).toBe("matrix(0 1 -1 0 200 0)");
 		expect(texts[4]?.children[0]?.getAttribute("x")).toBe("10");
 		expect(texts[4]?.children[1]?.getAttribute("x")).toBe("150");
+		expect(texts[5]?.textContent).toBe("EF");
+		expect(texts[5]?.getAttribute("x")).toBe("15");
+		expect(texts[5]?.getAttribute("y")).toBe("20");
+		expect(texts[5]?.getAttribute("transform")).toBeNull();
 
 		// 1) Helvetica Bold -> cross-platform sans stack + inferred weight 700 + centered layout
 		expect(texts[0]?.textContent).toBe("Vector Title");

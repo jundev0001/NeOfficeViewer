@@ -1228,9 +1228,9 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 						const matrixPresent = dv.getUint32(8, true) !== 0;
 						const glyphCount = dv.getUint32(12, true);
 						if (glyphCount === 0 || glyphCount > MAX_STRING_CHARS) break;
-						const posCount = (opts & 0x04) !== 0 ? 1 : glyphCount;
+						const realizedAdvance = (opts & 0x04) !== 0;
 						const posOff = 16 + glyphCount * 2;
-						const matOff = posOff + posCount * 8;
+						const matOff = posOff + glyphCount * 8;
 						if (matOff + (matrixPresent ? 24 : 0) > slice.byteLength) break;
 
 						const driverMat = matrixPresent ? (readAffine(dv, matOff) ?? ID_MAT) : ID_MAT;
@@ -1256,7 +1256,7 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 						const [sx0, sy0] = applyMat(t, gx0, gy0);
 						const xfAttr = buildTextTransformAttr(t, sx0, sy0);
 
-						if (posCount === 1) {
+						if (realizedAdvance || glyphCount === 1) {
 							const styled = formatTextStyleAttrs(font, clean);
 							emit(`<text x="${fmtNum(sx0)}" y="${fmtNum(sy0)}"${fill} font-family="${escXml(styled.fontFamily, true)}" font-size="${fmtNum(fs)}"${styled.extraAttrs} dominant-baseline="alphabetic"${xfAttr}>${styled.innerMarkup}</text>`);
 						} else {
