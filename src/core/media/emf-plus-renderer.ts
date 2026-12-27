@@ -102,6 +102,7 @@ interface EmfPlusState {
 	pageUnit: number;
 	pageScale: number;
 	clipIds: string[];
+	clipEmpty: boolean;
 }
 
 function parseArgb(argb: number): ParsedArgb {
@@ -584,6 +585,7 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 		pageUnit: 2,
 		pageScale: 1,
 		clipIds: [],
+		clipEmpty: false,
 	};
 	const stateStack: Array<{ stackIndex: number; state: EmfPlusState }> = [];
 	const objects = new Map<number, EmfPlusObject>();
@@ -593,6 +595,7 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 	let nextGrad = 1;
 	let nextClip = 1;
 	let drawables = 0;
+	let clearedPrior = false;
 	let cachedXf: EmfAffine | null = null;
 
 	const getPageMat = (st: EmfPlusState): EmfAffine => {
@@ -613,10 +616,11 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 		pageUnit: st.pageUnit,
 		pageScale: st.pageScale,
 		clipIds: [...st.clipIds],
+		clipEmpty: st.clipEmpty,
 	});
 
 	const emit = (markup: string): void => {
-		if (drawables >= MAX_DRAWABLES) return;
+		if (state.clipEmpty || drawables >= MAX_DRAWABLES) return;
 		if (activeClips.length !== 0 || state.clipIds.length !== 0) {
 			let common = 0;
 			while (common < activeClips.length && common < state.clipIds.length && activeClips[common] === state.clipIds[common]) {
@@ -633,10 +637,16 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 	};
 
 	const applyClip = (inner: string, combineMode: number): void => {
-		if (combineMode !== 0 && combineMode !== 1 && !(combineMode === 2 && state.clipIds.length === 0)) return;
+		if (combineMode === 1 && state.clipEmpty) return;
+		if (combineMode !== 0 && combineMode !== 1 && !(combineMode === 2 && (state.clipIds.length === 0 || state.clipEmpty))) return;
 		const cid = `ec${nextClip++}`;
 		defs.push(`<clipPath id="${cid}">${inner}</clipPath>`);
-		state.clipIds = combineMode === 1 ? [...state.clipIds, cid] : [cid];
+		if (combineMode === 1) {
+			state.clipIds = [...state.clipIds, cid];
+		} else {
+			state.clipEmpty = false;
+			state.clipIds = [cid];
+		}
 	};
 
 	const resolveBrushObj = (flags: number, brushIdOrColor: number): EmfPlusBrush | null => {
@@ -910,8 +920,14 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 					assembler.feed(flags, slice);
 					break;
 				case 0x4009: { // Clear
-					if (slice.byteLength >= 4) {
+					if (slice.byteLength >= 4 && !state.clipEmpty) {
 						const c = parseArgb(dv.getUint32(0, true));
+						if (state.clipIds.length === 0) {
+							if (drawables > 0) clearedPrior = true;
+							body.length = 0;
+							activeClips = [];
+							drawables = 0;
+						}
 						if (c.alpha > 0) {
 							const op = c.alpha < 0.998 ? ` fill-opacity="${fmtOpacity(c.alpha)}"` : "";
 							emit(`<rect x="0" y="0" width="${svgW}" height="${svgH}" fill="${c.hex}"${op}/>`);
@@ -1385,15 +1401,23 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 				}
 				case 0x4031: { // ResetClip
 					state.clipIds = [];
+					state.clipEmpty = false;
 					break;
 				}
 				case 0x4032: { // SetClipRect
 					const rect = readRect(dv, 0, false);
 					if (rect) {
 						const [x, y, w, h] = rect;
-						if (Math.abs(w) > 1e-6 && Math.abs(h) > 1e-6) {
+						const mode = (flags >>> 8) & 0x0f;
+						if (Math.abs(w) <= 1e-6 || Math.abs(h) <= 1e-6) {
+							if (mode === 0) {
+								state.clipIds = [];
+								state.clipEmpty = true;
+							} else if (mode === 1) {
+								state.clipEmpty = true;
+							}
+						} else {
 							const t = getXf();
-							const mode = (flags >>> 8) & 0x0f;
 							if (Math.abs(t.m12) < 1e-6 && Math.abs(t.m21) < 1e-6) {
 								const [x0, y0] = applyMat(t, x, y);
 								const [x2, y2] = applyMat(t, x + w, y + h);
@@ -1412,8 +1436,16 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 				case 0x4033: { // SetClipPath
 					const pathObj = objects.get(flags & 0xff);
 					if (pathObj?.kind === "path") {
+						const mode = (flags >>> 8) & 0x0f;
 						const d = buildPathD(pathObj, getXf());
-						if (d) applyClip(`<path d="${d}" clip-rule="evenodd"/>`, (flags >>> 8) & 0x0f);
+						if (d) {
+							applyClip(`<path d="${d}" clip-rule="evenodd"/>`, mode);
+						} else if (mode === 0) {
+							state.clipIds = [];
+							state.clipEmpty = true;
+						} else if (mode === 1) {
+							state.clipEmpty = true;
+						}
 					}
 					break;
 				}
@@ -1426,7 +1458,7 @@ export function tryRenderCompositeEmfPlusSvg(bytes: Uint8Array, dims: MetafileDi
 	}
 
 	assembler.finalizeAll();
-	if (drawables === 0) return null;
+	if (drawables === 0 && !clearedPrior) return null;
 	for (let i = activeClips.length - 1; i >= 0; i--) body.push("</g>");
-	return `<svg xmlns="${SVG_NS}" viewBox="0 0 ${svgW} ${svgH}" width="${svgW}px" height="${svgH}px">${defs.length ? `<defs>${defs.join("")}</defs>` : ""}${body.join("")}</svg>`;
+	return `<svg xmlns="${SVG_NS}" viewBox="0 0 ${svgW} ${svgH}" width="${svgW}px" height="${svgH}px">${defs.length && body.length ? `<defs>${defs.join("")}</defs>` : ""}${body.join("")}</svg>`;
 }

@@ -2514,6 +2514,55 @@ describe("Composite EMF+ Vector & Image Rendering Engine", () => {
 		expect(hybridDecoded.isFallback).toBe(false);
 		expect(hybridDecoded.svgString).toContain("#0ea5e9");
 	});
+
+	it("enforces empty SetClipRect regions and replaces prior artwork on Clear", () => {
+		const fillRect = (argb: number, x: number, y: number, w: number, h: number): Uint8Array =>
+			buildEmfPlusRecord(0x400a, 0x8000, concatBytes(u32Buf([argb, 1]), f32Buf([x, y, w, h])));
+
+		// 1) Empty SetClipRect(0,0,0,0) in Replace (mode 0) suppresses drawing until ResetClip
+		const clipEmf = buildEmfFromRecords(200, 100, 5080, 2540, [
+			buildEmrCommentEmfPlus([
+				buildEmfPlusHeader(96, 96),
+				buildEmfPlusRecord(0x4032, 0x0000, f32Buf([0, 0, 0, 0])), // Replace with empty rect
+				fillRect(0xffff0000, 10, 10, 80, 40), // must be clipped away
+				buildEmfPlusRecord(0x4031, 0, new Uint8Array(0)), // ResetClip
+				fillRect(0xff00aa00, 20, 20, 60, 30), // must render
+				buildEmfPlusRecord(0x4032, 0x0100, f32Buf([0, 0, 50, 0])), // Intersect with empty rect
+				fillRect(0xff0000ff, 5, 5, 40, 20), // must be clipped away
+				buildEmfPlusEof(),
+			]),
+		]);
+		const clipSvg = decodeMetafileToSvg(clipEmf, "emf").svgString;
+		expect(clipSvg).not.toContain("#ff0000");
+		expect(clipSvg).toContain("#00aa00");
+		expect(clipSvg).not.toContain("#0000ff");
+
+		// 2) Transparent Clear erases prior shapes; translucent Clear replaces prior shapes
+		const clearTransparentEmf = buildEmfFromRecords(200, 100, 5080, 2540, [
+			buildEmrCommentEmfPlus([
+				buildEmfPlusHeader(96, 96),
+				fillRect(0xffff0000, 10, 10, 80, 40),
+				buildEmfPlusRecord(0x4009, 0, u32Buf([0x00000000])),
+				buildEmfPlusEof(),
+			]),
+		]);
+		const clearedSvg = tryRenderCompositeEmfPlusSvg(clearTransparentEmf, parseEmfHeaderDimensions(clearTransparentEmf));
+		expect(clearedSvg).not.toBeNull();
+		expect(clearedSvg).not.toContain("#ff0000");
+
+		const clearTranslucentEmf = buildEmfFromRecords(200, 100, 5080, 2540, [
+			buildEmrCommentEmfPlus([
+				buildEmfPlusHeader(96, 96),
+				fillRect(0xffff0000, 10, 10, 80, 40),
+				buildEmfPlusRecord(0x4009, 0, u32Buf([0x8000ff00])),
+				buildEmfPlusEof(),
+			]),
+		]);
+		const translucentSvg = decodeMetafileToSvg(clearTranslucentEmf, "emf").svgString;
+		expect(translucentSvg).not.toContain("#ff0000");
+		expect(translucentSvg).toContain("#00ff00");
+		expect(translucentSvg).toContain('fill-opacity="0.502"');
+	});
 });
 
 describe("OOXML Encryption Detection & ECMA-376 Agile/Standard Decryption", () => {
