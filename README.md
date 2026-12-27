@@ -1,8 +1,34 @@
 # NeOfficeViewer
 
-[한국어 문서 (Korean README)](README.ko.md)
+[![Obsidian Community Plugin](https://img.shields.io/badge/Obsidian-Community%20Plugin-7C3AED?logo=obsidian&logoColor=white)](https://community.obsidian.md/plugins/ne-office-viewer)
+[![GitHub Release](https://img.shields.io/github/v/release/jundev0001/NeOfficeViewer?color=2563EB)](https://github.com/jundev0001/NeOfficeViewer/releases)
+[![Platforms](https://img.shields.io/badge/Platforms-Desktop%20%26%20Mobile-10B981)](#privacy--offline-architecture)
+[![Offline](https://img.shields.io/badge/Privacy-100%25%20Offline-0EA5E9)](#privacy--offline-architecture)
+[![License: MIT](https://img.shields.io/badge/License-MIT-F59E0B)](LICENSE)
 
-**NeOfficeViewer** is a cross-platform (`isDesktopOnly: false`), 100% offline Obsidian plugin for viewing **Microsoft Word**, **PowerPoint**, **Excel / CSV / TSV**, **Korean Hangul (HWP / HWPX)**, and **multi-page TIFF** files directly inside your vault — complete with LaTeX math click-to-copy, inline Markdown embeds (Reading View & Live Preview), opt-in companion Markdown notes, and IndexedDB-backed vault-wide full-text search.
+[한국어 문서 (Korean README)](README.ko.md) · [Obsidian Community Directory](https://community.obsidian.md/plugins/ne-office-viewer) · [GitHub Releases](https://github.com/jundev0001/NeOfficeViewer/releases)
+
+**View Microsoft Word, PowerPoint, Excel / CSV / TSV, Korean Hangul (HWP / HWPX), and multi-page TIFF files directly inside Obsidian — fast, cross-platform (`isDesktopOnly: false`), and 100% offline.**
+
+Built to replace fragile legacy viewers: zero broken OMML equations, zero missing TIFF/EMF diagrams, zero external servers, and zero auto-generated `.md` clutter in your vault.
+
+![NeOfficeViewer overview showing PowerPoint with OMML LaTeX equations and Smart Dark Mode, styled Excel virtualized grid, offline Hangul HWPX via @rhwp/core WASM, and Word with outline and OOXML charts](./docs/media/demo-hero-overview.gif)
+
+---
+
+## Why NeOfficeViewer?
+
+| Capability | NeOfficeViewer | Typical Office Viewer Plugins |
+| --- | --- | --- |
+| **Offline Privacy** | 100% local — zero network requests, zero cloud preview frames | Often rely on Microsoft/Google online viewer iframes |
+| **Desktop & Mobile** | Full support (`isDesktopOnly: false` — Windows, macOS, Linux, iOS, Android) | Frequently desktop-only (Node.js / Electron APIs) |
+| **Math Equations** | Native OMML & Hangul equation → LaTeX conversion with **one-click copy** | Broken, missing, or rasterized equations |
+| **Legacy Media & Fonts** | Decodes **TIFF, EMF / EMF+ / EMZ, WMF / WMZ, DIB** + embedded `.odttf`/`.ttf`/`.otf` fonts & Symbol/Wingdings Unicode | Blank boxes, broken arrows/bullets, or missing images |
+| **Large Spreadsheets** | 60fps virtualized grid (50,000+ rows), OOXML styles, formulas, drag-resize, live Sum/Avg/Count | Browser freezes on large `.xlsx` / `.csv` files |
+| **Korean Hangul** | Built-in offline `@rhwp/core` WebAssembly engine (`.hwp` & `.hwpx`) | Not supported |
+| **Obsidian Integration** | Inline Reading View & Live Preview embeds, IndexedDB vault-wide search, strictly opt-in companion notes | Standalone viewer only or auto-creates unwanted vault files |
+
+---
 
 ## Supported Formats (22 Extensions across 5 Families)
 
@@ -14,24 +40,27 @@
 | **Hangul (한글)** | `.hwp`, `.hwpx` | Offline [`@rhwp/core`](https://github.com/edwardkim/rhwp) WebAssembly engine (inlined gzip WASM), Page View (SVG) & Continuous Reading View (HTML), Hangul equation script to LaTeX, distribution & password-protected docs |
 | **TIFF Images** | `.tif`, `.tiff` | Pure-JS `utif2` decoder, single-page and multi-page thumbnail rail, fit/zoom/rotate (`±90°`), DPI/dimension metadata, PNG clipboard copy |
 
+---
+
 ## Key Features
 
-### LaTeX Math Extraction & Click-to-Copy
+### PowerPoint, LaTeX Math Click-to-Copy & Focus Mode
 - Converts OOXML OMML equations (`.docx`, `.pptx`) and Hangul equation scripts (`.hwp`, `.hwpx`) into clean `$...$` / `$$...$$` LaTeX.
-- Click any rendered equation or equation chip to copy its LaTeX source straight to the clipboard for pasting into Obsidian notes.
+- Click any rendered equation or equation chip to copy its LaTeX straight to your clipboard.
+- Jump directly to any slide number (`g`), toggle the thumbnail rail (`t`), open speaker notes, enter distraction-free **Focus Mode** (`f`/`Esc`), or enable **Smart Dark Mode** without inverting diagrams and photos.
 
-### Legacy Media, Fonts & Active Content Sanitization
-- Decodes embedded **TIFF**, **EMF / EMF+ / EMZ** (including composite EMF+ vector graphics, transforms, gradients, and multi-image layouts), **WMF / WMZ**, **DIB / BMP**, and **SVG** assets completely offline.
-- Extracts embedded Word/PowerPoint fonts (`.odttf`, `.ttf`, `.otf`), ships offline cross-platform font aliases, and normalizes legacy **Symbol / Wingdings / Webdings / MT Extra** glyphs to standard Unicode.
-- Strips **VBA macros** (`.docm`, `.dotm`, `.pptm`, `.potm`, `.xlsm`, `.xltm`), **ActiveX** controls, and **remote tracking pixels**; sanitizes rendered HTML and SVG with **DOMPurify** and displays a toolbar sanitization badge whenever active content was neutralized.
-- Supports ECMA-376 Agile/Standard password-encrypted OOXML files and password-protected Hangul documents via a masked password prompt.
+![PowerPoint slide jump, OMML LaTeX click-to-copy, speaker notes, Focus Mode, and Smart Dark Mode](./docs/media/demo-ppt-math.gif)
 
-### Original Paper Colors + Opt-In Smart Dark Mode
-- Renders documents with authentic white paper and original colors by default so charts, highlights, and typography stay true to the source file.
-- Toggle **Smart dark mode** per view (or set as default in settings) to comfortably invert document paper while preserving photos, canvases, and SVG charts.
+### 60fps Virtualized Excel & CSV/TSV Grid
+- Smoothly scrolls spreadsheets with 50,000+ rows while rendering only visible viewport cells.
+- Preserves OOXML styles (fonts, colors, theme tints, fills, 4-side borders, alignment, text wrap), frozen panes, merged cells, and clickable `#Sheet!Cell` / external hyperlinks.
+- Inspect formulas in the formula bar, drag column edges to resize (or double-click to auto-fit), view live **Count / Sum / Avg / Min / Max** stats, and copy selections as **GFM Markdown tables** or TSV.
+- Automatically detects **UTF-8** and **EUC-KR (CP949)** CSV/TSV encodings without garbled Korean characters.
 
-### Inline Markdown Embeds (Reading View & Live Preview)
-Embed specific slides, spreadsheet ranges, document sections, or pages directly inside your Markdown notes:
+![Excel 60fps virtualized grid with OOXML styles, formula inspection, live Sum/Avg/Count status bar, column drag-resize, and sheet switching](./docs/media/demo-excel-grid.gif)
+
+### Inline Markdown Embeds & Vault-Wide Full-Text Search
+Embed specific slides, spreadsheet ranges, document sections, or pages directly inside your Markdown notes (Reading View & CodeMirror 6 Live Preview):
 
 ```markdown
 ![[presentation.pptx#slide=3]]
@@ -44,31 +73,33 @@ Embed specific slides, spreadsheet ranges, document sections, or pages directly 
 ![[scan.tiff#page=2]]
 ```
 
-- **Sensible defaults**: Omitting `#subpath` displays slide 1, page 1, or the first worksheet automatically.
-- **Lazy hydration**: Reading View and Live Preview embeds hydrate via `IntersectionObserver`, keeping notes with many embeds responsive.
-- **Cursor-aware Live Preview (CodeMirror 6)**: Moving the cursor onto an embed line reveals the raw `![[...]]` Markdown for effortless editing; moving away restores the inline preview.
-- **Deep-linking**: Every embed card includes a compact header bar with filename, subpath badge, and an **Open at location** button that opens the document directly at that slide, sheet, heading, or page.
+- **Cursor-aware Live Preview**: Moving your cursor onto an embed line reveals raw `![[...]]` Markdown for editing; moving away restores the live inline preview card.
+- **Vault-wide IndexedDB search**: Launch **Search across Office and Hangul documents** from the Command Palette or ribbon icon. Incremental indexing (`path + mtime + size`) runs in browser **IndexedDB** with **zero cache files written to your vault**, jumping straight to the matching slide, sheet, heading, or page.
+
+![Inline Markdown embeds for PowerPoint and Excel ranges plus instant IndexedDB vault-wide search jumping directly to a matching slide](./docs/media/demo-embeds-search.gif)
+
+### Legacy Media, Embedded Fonts & Active Content Sanitization
+- Decodes embedded **TIFF**, **EMF / EMF+ / EMZ** (including composite EMF+ vector paths, transforms, gradients, and multi-image layouts), **WMF / WMZ**, **DIB / BMP**, and **SVG** assets completely offline.
+- Loads embedded Word/PowerPoint fonts (`.odttf`, `.ttf`, `.otf`), ships offline cross-platform font aliases, and normalizes legacy **Symbol / Wingdings / Webdings / MT Extra** glyphs to standard Unicode.
+- Strips **VBA macros** (`.docm`, `.dotm`, `.pptm`, `.potm`, `.xlsm`, `.xltm`), **ActiveX** controls, and **remote tracking pixels**; sanitizes all HTML/SVG with **DOMPurify** and shows a toolbar badge when active content is neutralized.
+- Opens ECMA-376 Agile/Standard password-encrypted OOXML files and password-protected Hangul documents via a masked password modal.
 
 ### Strictly Opt-In Companion Summary Notes & Markdown Export
 - NeOfficeViewer **never** auto-creates `.md` files when you open or browse Office documents.
 - Trigger explicitly from the viewer toolbar, File Explorer context menu (**Create companion Markdown note** / **Export to Markdown**), or Command Palette.
-- Companion notes include clean YAML frontmatter (`source`, `format`, `extracted`), navigable outline wikilinks (`[[deck.pptx#slide=1|Slide 1]]`), extracted content/tables, and `$...$` LaTeX equations.
-- Re-running **Create companion Markdown note** opens the existing note instead of silently overwriting your edits.
-
-### Vault-Wide IndexedDB Full-Text Search
-- Launch **Search across Office and Hangul documents** from the Command Palette or the left ribbon icon.
-- Incremental background indexing keys each document by `path + mtime + size` inside browser **IndexedDB** — **zero cache or index files are written to your vault**.
-- Automatically skips unchanged files and encrypted files cleanly, supports English and Korean search terms, and jumps straight to the matching slide, worksheet, heading, or page.
+- Companion notes include clean YAML frontmatter (`source`, `format`, `extracted`), navigable outline wikilinks (`[[deck.pptx#slide=1|Slide 1]]`), extracted content/tables, and `$...$` LaTeX equations. Re-running opens the existing note without overwriting your edits.
 
 ### Resilient Extension Registration
 - Toggle individual format families (`Word`, `PowerPoint`, `Excel`, `CSV/TSV`, `Hangul`, `TIFF`) in Settings.
-- Each extension registers independently so if another Obsidian plugin already owns `.csv` or `.tif`, NeOfficeViewer still activates cleanly for all remaining extensions.
+- Each extension registers independently so if another plugin already owns `.csv` or `.tif`, NeOfficeViewer still activates cleanly for all remaining extensions.
+
+---
 
 ## Installation
 
 ### From Obsidian Community Plugins (Recommended)
 1. Open **Settings → Community plugins** in Obsidian.
-2. Select **Browse** and search for **NeOfficeViewer**.
+2. Select **Browse** and search for **NeOfficeViewer** (or open directly via the [Obsidian Community Directory](https://community.obsidian.md/plugins/ne-office-viewer)).
 3. Click **Install**, then **Enable**.
 
 ### Manual Installation
@@ -77,8 +108,11 @@ Embed specific slides, spreadsheet ranges, document sections, or pages directly 
 3. Copy `main.js`, `manifest.json`, and `styles.css` into that folder.
 4. Reload Obsidian and enable **NeOfficeViewer** under **Settings → Community plugins**.
 
+---
+
 ## Privacy & Offline Architecture
-- **Zero network requests**: All parsing, decryption, media transcoding, WebAssembly execution, and search indexing run locally on your device.
+- **Zero network requests**: All parsing, decryption, media transcoding, WebAssembly execution, and search indexing run 100% locally on your device.
+- **Verified builds**: Release assets (`main.js`, `manifest.json`, `styles.css`) are reproducibly built via GitHub Actions with GitHub build provenance attestations.
 - **Cross-platform (`isDesktopOnly: false`)**: Built strictly on Web standards and the official Obsidian API with zero Node.js or Electron runtime imports — works on Windows, macOS, Linux, iOS, and Android.
 - **Localized UI**: Automatically adapts to English and Korean via Obsidian's language setting.
 
