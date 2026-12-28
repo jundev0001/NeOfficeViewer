@@ -12,7 +12,7 @@
 
 [![Watch the NeOfficeViewer demo showing slide 2 and an embedded spreadsheet table inside an Obsidian note.](./docs/media/earthrise.webp)](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/earthrise.mp4)
 
-[English demo · 24 seconds · 1080p MP4](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/earthrise.mp4) · [Earthrise files · ZIP](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/earthrise.zip)
+[English demo · 20 seconds · 1080p 60fps MP4](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/earthrise.mp4) · [Earthrise files · ZIP](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/earthrise.zip)
 
 Unzip the sample into one vault folder and run **Search across Office and Hangul documents** for `Earthrise`.
 

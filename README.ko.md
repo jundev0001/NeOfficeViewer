@@ -12,7 +12,7 @@
 
 [![노트 안에서 2번 슬라이드와 표를 함께 보고 원본으로 이동하는 NeOfficeViewer 데모 영상을 확인하세요.](./docs/media/eclipse.webp)](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/eclipse.mp4)
 
-[한국어 영상 · 24초 · 1080p MP4](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/eclipse.mp4) · [월식 관측회 예제 · ZIP](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/eclipse.zip)
+[한국어 영상 · 20초 · 1080p 60fps MP4](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/eclipse.mp4) · [월식 관측회 예제 · ZIP](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/eclipse.zip)
 
 압축을 옵시디언 보관함의 한 폴더에 풀고 **오피스 및 한글 문서 전체 검색** 명령으로 `월식`을 검색해 보세요.
 
