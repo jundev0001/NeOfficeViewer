@@ -8,13 +8,13 @@
 
 [한국어 문서 (Korean README)](README.ko.md) · [Obsidian Community Directory](https://community.obsidian.md/plugins/ne-office-viewer) · [GitHub Releases](https://github.com/jundev0001/NeOfficeViewer/releases)
 
-**Bring the exact slide, spreadsheet range or page into your Obsidian note.** Search the files in your vault, embed what you need and jump back to the source. NeOfficeViewer works offline on desktop and mobile.
+**NeOfficeViewer** opens 22 file types including Word, Excel, PowerPoint, Hangul, and TIFF offline inside Obsidian on desktop and mobile. Search across documents in your vault, Shift+click the link icon to copy an embed, and jump straight back to any slide or cell range from your note.
 
-[![Search for Solar Tide, embed slide 2 alongside a ticket table and reopen the original slide](./docs/media/overview.webp)](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/NeOfficeViewer.mp4)
+[![Watch the NeOfficeViewer demo showing slide 2 and an embedded spreadsheet table inside an Obsidian note.](./docs/media/earthrise.webp)](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/earthrise.mp4)
 
-[English demo · 26 seconds · 1080p MP4](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/NeOfficeViewer.mp4) · [Sample vault files · ZIP](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/Festival.zip)
+[English demo · 24 seconds · 1080p MP4](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/earthrise.mp4) · [Earthrise files · ZIP](https://github.com/jundev0001/NeOfficeViewer/raw/refs/heads/main/docs/media/earthrise.zip)
 
-To follow along, extract the sample files into the same folder in your vault. Open `Festival brief.md` and search for `Solar Tide` using **Search across Office and Hangul documents**.
+Unzip the sample into one vault folder and run **Search across Office and Hangul documents** for `Earthrise`.
 
 ---
 
@@ -47,7 +47,6 @@ To follow along, extract the sample files into the same folder in your vault. Op
 ## Key Features
 
 ### Search your vault and embed results in notes
-![Find the film in both the deck and the spreadsheet, then open the matching slide](./docs/media/search.webp)
 
 Embed specific slides, spreadsheet ranges, document sections, or pages directly inside your Markdown notes (Reading View & CodeMirror 6 Live Preview):
 
@@ -68,22 +67,16 @@ Embed specific slides, spreadsheet ranges, document sections, or pages directly 
 
 In the viewer, hold **Shift** and click the link icon to copy an embed. Paste it into a note and move the cursor to the next line. Choose **Open at location** to return to the source.
 
-![Paste a slide embed below the ticket table and jump back to slide 2](./docs/media/notes.webp)
-
 ### PowerPoint, LaTeX Math Click-to-Copy & Focus Mode
 - Converts OOXML OMML equations (`.docx`, `.pptx`) and Hangul equation scripts (`.hwp`, `.hwpx`) into clean `$...$` / `$$...$$` LaTeX.
 - Click any rendered equation or equation chip to copy its LaTeX straight to your clipboard.
 - Jump directly to any slide number (`g`), toggle the thumbnail rail (`t`), open speaker notes, copy the active slide as PNG offline (**Copy PNG**), enter distraction-free **Focus Mode** (`f`/`Esc`) or **Fullscreen** (`Shift+F`), swipe or pinch-to-zoom on touch screens, or enable **Smart Dark Mode** without inverting diagrams and photos.
-
-![Select slide 2 and view the screening schedule in Focus mode](./docs/media/slides.webp)
 
 ### 60fps Virtualized Excel & CSV/TSV Grid
 - Smoothly scrolls spreadsheets with 50,000+ rows while rendering only visible viewport cells.
 - Preserves OOXML styles (fonts, colors, theme tints, fills, 4-side borders, alignment, text wrap), frozen panes, merged cells, and clickable `#Sheet!Cell` / external hyperlinks.
 - Sort columns in-place (ascending / descending / original order) and filter rows live without modifying the source file, inspect formulas in the formula bar, drag column edges to resize (or double-click to auto-fit), view live **Count / Sum / Avg / Min / Max** stats, and copy selections as **GFM Markdown tables** or TSV.
 - Automatically detects **UTF-8** and **EUC-KR (CP949)** CSV/TSV encodings without garbled Korean characters.
-
-![Select three cells to see the sum and average in the Excel status bar](./docs/media/seats.webp)
 
 ### Legacy Media, Embedded Fonts & Active Content Sanitization
 - Decodes embedded **TIFF**, **EMF / EMF+ / EMZ** (including composite EMF+ vector paths, transforms, gradients, and multi-image layouts), **WMF / WMZ**, **DIB / BMP**, and **SVG** assets completely offline.
@@ -140,3 +133,7 @@ Licensed under the [MIT License](LICENSE).
 Special thanks to [Edward Kim](https://github.com/edwardkim) and the contributors of [**rhwp**](https://github.com/edwardkim/rhwp) (`@rhwp/core`, MIT License) for building the fast, open-source Rust/WebAssembly Hangul (`.hwp` / `.hwpx`) engine that makes offline Hangul viewing possible in NeOfficeViewer.
 
 NeOfficeViewer also bundles several other open-source libraries (including `docx-preview`, `@aiden0z/pptx-renderer`, `@file-viewer/ppt`, `@e965/xlsx`, `utif2`, `rtf.js`, `fflate`, `cfb`, `jszip`, and `dompurify`). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for complete license notices and attribution.
+
+[Earthrise](https://science.nasa.gov/resource/apollo-8s-iconic-earthrise/) was photographed by Bill Anders for NASA.
+
+Demo toolbar icons · [Lucide](https://github.com/lucide-icons/lucide) ([license](./docs/media/lucide-license.txt))
