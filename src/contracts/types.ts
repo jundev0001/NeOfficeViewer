@@ -291,12 +291,26 @@ export interface SearchIndexHit {
 	score: number;
 }
 
+export interface PersistentParsedCache {
+	getParsed<T>(path: string, mtime: number, size: number): Promise<T | null>;
+	setParsed<T>(
+		path: string,
+		mtime: number,
+		size: number,
+		payload: T,
+		byteLength?: number
+	): Promise<void>;
+}
+
 export interface FormatRenderContext {
 	containerEl: HTMLElement;
 	filePath: string;
 	fileName: string;
 	extension: OfficeExtension;
 	data: ArrayBuffer;
+	fileMtime?: number;
+	fileSize?: number;
+	persistentCache?: PersistentParsedCache;
 	password?: string;
 	themeMode: ViewerThemeMode;
 	wordLayout: WordLayoutMode;

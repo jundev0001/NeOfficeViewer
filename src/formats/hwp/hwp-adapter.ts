@@ -37,6 +37,7 @@ import {
 	showNotice,
 	unwrapMarks,
 } from "../../utils/dom";
+import { getDomParser } from "../../utils/ooxml-helpers";
 import { extractEquationsByPage, isHwpDistributionDocument, type HwpExtractedEquation } from "./equation-extractor";
 import {
 	buildHwpOutline,
@@ -53,7 +54,96 @@ import { ensureRhwpInitialized } from "./rhwp-loader";
 const INITIAL_EAGER_AHEAD = 2;
 const COPIED_CHIP_MS = 1500;
 const MAX_QUOTE_LENGTH = 600;
+const HWP_CACHE_KIND = "hwp-snapshot-v1" as const;
+const HWP_CACHE_VERSION = 1 as const;
+const HWP_CACHE_MAX_PAGES = 12;
+const HWP_CACHE_EAGER_MAX_PAGES = 6;
+const HWP_CACHE_MAX_BYTES = 8 * 1024 * 1024;
 type HwpZoomFitMode = "custom" | "fit-width" | "fit-page";
+
+export interface CachedHwpDocumentSnapshot {
+	kind: typeof HWP_CACHE_KIND;
+	version: typeof HWP_CACHE_VERSION;
+	pageCount: number;
+	pageDims: HwpPageDimensions[];
+	outline: DocumentOutlineItem[];
+	equationsByPage: Array<[number, HwpExtractedEquation[]]>;
+	pageSvgs: string[];
+	markdown: string;
+	pageMarkdowns?: string[];
+	searchSections?: IndexedDocumentSection[];
+}
+
+function isValidHwpPageDims(value: unknown): value is HwpPageDimensions {
+	if (!value || typeof value !== "object") return false;
+	const dims = value as Partial<HwpPageDimensions>;
+	return (
+		typeof dims.width === "number" &&
+		Number.isFinite(dims.width) &&
+		dims.width > 0 &&
+		typeof dims.height === "number" &&
+		Number.isFinite(dims.height) &&
+		dims.height > 0 &&
+		typeof dims.pageNumber === "number" &&
+		typeof dims.sectionIndex === "number"
+	);
+}
+
+function validateCachedHwpSnapshot(raw: unknown): CachedHwpDocumentSnapshot | null {
+	if (!raw || typeof raw !== "object") return null;
+	const rec = raw as Partial<CachedHwpDocumentSnapshot>;
+	if (rec.kind !== HWP_CACHE_KIND || rec.version !== HWP_CACHE_VERSION) return null;
+	if (typeof rec.pageCount !== "number" || !Number.isInteger(rec.pageCount) || rec.pageCount <= 0) return null;
+	if (!Array.isArray(rec.pageSvgs) || rec.pageSvgs.length !== rec.pageCount) return null;
+	if (!rec.pageSvgs.every((svg) => typeof svg === "string")) return null;
+	if (!Array.isArray(rec.pageDims) || rec.pageDims.length !== rec.pageCount) return null;
+	if (!rec.pageDims.every(isValidHwpPageDims)) return null;
+	if (!Array.isArray(rec.outline)) return null;
+	if (
+		!Array.isArray(rec.equationsByPage) ||
+		!rec.equationsByPage.every(
+			(entry) => Array.isArray(entry) && entry.length === 2 && typeof entry[0] === "number" && Array.isArray(entry[1])
+		)
+	) {
+		return null;
+	}
+	if (typeof rec.markdown !== "string") return null;
+	if (
+		rec.pageMarkdowns !== undefined &&
+		(!Array.isArray(rec.pageMarkdowns) ||
+			rec.pageMarkdowns.length !== rec.pageCount ||
+			!rec.pageMarkdowns.every((md) => typeof md === "string"))
+	) {
+		return null;
+	}
+	if (
+		rec.searchSections !== undefined &&
+		(!Array.isArray(rec.searchSections) ||
+			!rec.searchSections.every(
+				(sec) =>
+					sec !== null &&
+					typeof sec === "object" &&
+					typeof sec.locationLabel === "string" &&
+					typeof sec.subpath === "string" &&
+					typeof sec.text === "string"
+			))
+	) {
+		return null;
+	}
+	return rec as CachedHwpDocumentSnapshot;
+}
+
+function extractSvgPlainText(rawSvg: string): string {
+	try {
+		const parsed = getDomParser().parseFromString(rawSvg, "image/svg+xml");
+		return Array.from(parsed.getElementsByTagName("text"))
+			.map((node) => (node.textContent ?? "").replace(/\s+/g, " ").trim())
+			.filter(Boolean)
+			.join("\n");
+	} catch {
+		return "";
+	}
+}
 
 function getSelectedTextWithin(rootEl: HTMLElement): string {
 	const win = rootEl.ownerDocument.defaultView ?? (typeof window !== "undefined" ? window : null);
@@ -238,7 +328,16 @@ class HwpViewerSession implements FormatRenderSession {
 	readonly family = "hwp" as const;
 	readonly sanitizationReport: SanitizationReport = createEmptySanitizationReport();
 	private doc: HwpDocument | null;
+	private docPromise: Promise<HwpDocument> | null = null;
+	private readonly rawBytes: Uint8Array | null;
+	private readonly cachedPageSvgs: readonly string[] | null;
+	private readonly cachedMarkdown: string | null;
+	private readonly cachedPageMarkdowns: readonly string[] | null;
+	private readonly renderedRawSvgs = new Map<number, string>();
+	private readonly onAllPagesRendered?: (rawSvgs: string[], pageDims: HwpPageDimensions[]) => void;
+	private allPagesNotified = false;
 	private disposed = false;
+	private layoutGeneration = 0;
 	private readonly ownerDoc: Document;
 	private readonly containerEl: HTMLElement;
 	private readonly rootEl: HTMLElement;
@@ -269,30 +368,46 @@ class HwpViewerSession implements FormatRenderSession {
 	private readonly activeTimers = new Set<number>();
 	private cachedSearchSections: IndexedDocumentSection[] | null = null;
 	private activeSearchQuery = "";
+	private activeSearchMatchIndex = -1;
 	private searchMatches: InternalHwpSearchMatch[] = [];
 
 	constructor(options: {
-		doc: HwpDocument;
+		doc: HwpDocument | null;
+		rawBytes?: Uint8Array;
+		cachedSnapshot?: CachedHwpDocumentSnapshot;
 		context: FormatRenderContext;
 		equationsByPage: Map<number, HwpExtractedEquation[]>;
 		outline: DocumentOutlineItem[];
 		isDistribution: boolean;
 		isEmbed: boolean;
 		embedPageIndices: number[];
+		onAllPagesRendered?: (rawSvgs: string[], pageDims: HwpPageDimensions[]) => void;
 	}) {
 		this.doc = options.doc;
+		this.rawBytes = options.rawBytes ?? null;
+		this.cachedPageSvgs = options.cachedSnapshot ? [...options.cachedSnapshot.pageSvgs] : null;
+		this.cachedMarkdown = options.cachedSnapshot ? options.cachedSnapshot.markdown : null;
+		this.cachedPageMarkdowns = options.cachedSnapshot?.pageMarkdowns ? [...options.cachedSnapshot.pageMarkdowns] : null;
+		this.cachedSearchSections = options.cachedSnapshot?.searchSections
+			? options.cachedSnapshot.searchSections.map((sec) => ({ ...sec }))
+			: null;
+		this.onAllPagesRendered = options.onAllPagesRendered;
 		this.containerEl = options.context.containerEl;
 		this.ownerDoc = this.containerEl.ownerDocument;
 		this.onSanitizationReport = options.context.onSanitizationReport;
 		this.enableMathClickCopy = options.context.enableMathClickCopy;
 		this.isEmbed = options.isEmbed;
 		this.embedPageIndices = options.embedPageIndices;
-		this.pageCount = Math.max(0, options.doc.pageCount());
+		this.pageCount = options.cachedSnapshot
+			? options.cachedSnapshot.pageCount
+			: Math.max(0, options.doc?.pageCount() ?? 0);
 		this.equationsByPage = options.equationsByPage;
 		this.outline = options.outline;
 		this.layoutMode = options.isEmbed ? "page" : options.context.wordLayout;
 		this.themeMode = options.context.themeMode;
-		this.pageDimensions = Array.from({ length: this.pageCount }, (_, p) => getHwpPageDimensions(options.doc, p));
+		this.pageDimensions = options.cachedSnapshot
+			? options.cachedSnapshot.pageDims.map((dims) => ({ ...dims }))
+			: Array.from({ length: this.pageCount }, (_, p) => getHwpPageDimensions(options.doc!, p));
 
 		this.containerEl.replaceChildren();
 		this.rootEl = makeEl(this.ownerDoc, "div", this.isEmbed ? "ne-hwp-root ne-hwp-embed" : "ne-hwp-root", undefined, {
@@ -350,6 +465,57 @@ class HwpViewerSession implements FormatRenderSession {
 		this.updateControlsState();
 	}
 
+	getRenderedRawSvg(pageIndex: number): string | undefined {
+		return this.renderedRawSvgs.get(pageIndex);
+	}
+
+	getPageDimensionsSnapshot(): HwpPageDimensions[] {
+		return this.pageDimensions.map((dims) => ({ ...dims }));
+	}
+
+	private ensureDoc(): Promise<HwpDocument> {
+		if (this.doc) return Promise.resolve(this.doc);
+		if (this.disposed) return Promise.reject(new Error("HWP session is disposed."));
+		if (!this.rawBytes) return Promise.reject(new Error("HWP raw bytes unavailable."));
+		if (this.docPromise) return this.docPromise;
+		const bytes = this.rawBytes;
+		const pending = openRhwpDocument(bytes)
+			.then((opened) => {
+				if (this.disposed) {
+					try { opened.free(); } catch { /* ignore */ }
+					throw new Error("HWP session disposed during lazy open.");
+				}
+				this.doc = opened;
+				this.cachedSearchSections = null;
+				return opened;
+			})
+			.finally(() => {
+				if (this.docPromise === pending) this.docPromise = null;
+			});
+		this.docPromise = pending;
+		return pending;
+	}
+
+	private maybeNotifyAllPagesRendered(): void {
+		if (
+			this.disposed ||
+			this.allPagesNotified ||
+			!this.onAllPagesRendered ||
+			this.pageCount <= 0 ||
+			this.renderedRawSvgs.size < this.pageCount
+		) {
+			return;
+		}
+		const svgs: string[] = [];
+		for (let p = 0; p < this.pageCount; p += 1) {
+			const svg = this.renderedRawSvgs.get(p);
+			if (svg === undefined) return;
+			svgs.push(svg);
+		}
+		this.allPagesNotified = true;
+		this.onAllPagesRendered(svgs, this.getPageDimensionsSnapshot());
+	}
+
 	private getDisplayedPageIndices(): number[] {
 		return this.isEmbed
 			? (this.embedPageIndices.length > 0 ? [...this.embedPageIndices] : this.pageCount > 0 ? [0] : [])
@@ -357,6 +523,7 @@ class HwpViewerSession implements FormatRenderSession {
 	}
 
 	private rebuildLayout(): void {
+		this.layoutGeneration += 1;
 		this.observer?.disconnect();
 		this.observer = null;
 		this.pageSlots.clear();
@@ -417,8 +584,63 @@ class HwpViewerSession implements FormatRenderSession {
 		}
 	}
 
+	private mountPageSvgIntoTarget(rawSvg: string, pageIndex: number, targetEl: HTMLElement): void {
+		const mounted = mountSanitizedHwpSvg(rawSvg, this.ownerDoc);
+		targetEl.replaceChildren(mounted.svgEl ?? makeEl(this.ownerDoc, "div", "ne-hwp-page-placeholder", `Page ${pageIndex + 1}`));
+		this.recordSanitization(mounted.svgsSanitized, mounted.externalRefsBlocked);
+		targetEl.setAttribute("data-rendered", "true");
+	}
+
+	private mountContinuousPageIntoTarget(doc: HwpDocument, pageIndex: number, targetEl: HTMLElement): void {
+		const reflowed = renderReflowedHwpPageHtml(
+			doc,
+			pageIndex,
+			this.equationsByPage.get(pageIndex) ?? [],
+			this.ownerDoc,
+			this.enableMathClickCopy
+		);
+		targetEl.replaceChildren(reflowed.element);
+		this.recordSanitization(0, reflowed.externalRefsBlocked);
+		targetEl.setAttribute("data-rendered", "true");
+	}
+
+	private async renderPageSvgAsync(pageIndex: number, targetEl: HTMLElement, generation: number): Promise<void> {
+		try {
+			const doc = await this.ensureDoc();
+			if (this.disposed || this.layoutGeneration !== generation || this.layoutMode !== "page") return;
+			const rawSvg = doc.renderPageSvg(pageIndex);
+			if (this.pageCount <= HWP_CACHE_MAX_PAGES) {
+				this.renderedRawSvgs.set(pageIndex, rawSvg);
+			}
+			this.mountPageSvgIntoTarget(rawSvg, pageIndex, targetEl);
+			this.maybeNotifyAllPagesRendered();
+		} catch {
+			if (!this.disposed && this.layoutGeneration === generation) {
+				targetEl.setAttribute("data-rendered", "error");
+			}
+		}
+	}
+
+	private async renderContinuousSlotAsync(pageIndex: number, targetEl: HTMLElement, generation: number): Promise<void> {
+		try {
+			const doc = await this.ensureDoc();
+			if (this.disposed || this.layoutGeneration !== generation || this.layoutMode !== "continuous") return;
+			this.mountContinuousPageIntoTarget(doc, pageIndex, targetEl);
+			if (this.activeSearchQuery && this.activeSearchMatchIndex >= 0) {
+				const activeTarget = this.searchMatches[this.activeSearchMatchIndex];
+				if (activeTarget && activeTarget.pageIndex === pageIndex) {
+					this.applyContinuousHighlightForSlot(targetEl, activeTarget.occurrenceInPage);
+				}
+			}
+		} catch {
+			if (!this.disposed && this.layoutGeneration === generation) {
+				targetEl.setAttribute("data-rendered", "error");
+			}
+		}
+	}
+
 	private ensurePageRendered(pageIndex: number): void {
-		if (this.disposed || !this.doc || this.renderedPages.has(pageIndex)) return;
+		if (this.disposed || this.renderedPages.has(pageIndex)) return;
 		const slotEl = this.pageSlots.get(pageIndex);
 		if (!slotEl) return;
 		this.renderedPages.add(pageIndex);
@@ -427,15 +649,26 @@ class HwpViewerSession implements FormatRenderSession {
 		if (!targetEl) return;
 		try {
 			if (this.layoutMode === "page") {
-				const mounted = mountSanitizedHwpSvg(this.doc.renderPageSvg(pageIndex), this.ownerDoc);
-				targetEl.replaceChildren(mounted.svgEl ?? makeEl(this.ownerDoc, "div", "ne-hwp-page-placeholder", `Page ${pageIndex + 1}`));
-				this.recordSanitization(mounted.svgsSanitized, mounted.externalRefsBlocked);
+				const cachedSvg = this.cachedPageSvgs?.[pageIndex] ?? this.renderedRawSvgs.get(pageIndex);
+				if (cachedSvg !== undefined) {
+					this.mountPageSvgIntoTarget(cachedSvg, pageIndex, targetEl);
+					return;
+				}
+				if (this.doc) {
+					const rawSvg = this.doc.renderPageSvg(pageIndex);
+					if (this.pageCount <= HWP_CACHE_MAX_PAGES) {
+						this.renderedRawSvgs.set(pageIndex, rawSvg);
+					}
+					this.mountPageSvgIntoTarget(rawSvg, pageIndex, targetEl);
+					this.maybeNotifyAllPagesRendered();
+					return;
+				}
+				void this.renderPageSvgAsync(pageIndex, targetEl, this.layoutGeneration);
+			} else if (this.doc) {
+				this.mountContinuousPageIntoTarget(this.doc, pageIndex, targetEl);
 			} else {
-				const reflowed = renderReflowedHwpPageHtml(this.doc, pageIndex, this.equationsByPage.get(pageIndex) ?? [], this.ownerDoc, this.enableMathClickCopy);
-				targetEl.replaceChildren(reflowed.element);
-				this.recordSanitization(0, reflowed.externalRefsBlocked);
+				void this.renderContinuousSlotAsync(pageIndex, targetEl, this.layoutGeneration);
 			}
-			targetEl.setAttribute("data-rendered", "true");
 		} catch {
 			targetEl.setAttribute("data-rendered", "error");
 		}
@@ -517,9 +750,17 @@ class HwpViewerSession implements FormatRenderSession {
 			}
 		}
 
+		if (!raw && this.cachedPageMarkdowns?.[pageIndex]) {
+			raw = this.cachedPageMarkdowns[pageIndex] ?? "";
+		}
+
 		if (!raw) {
 			const slotEl = this.pageSlots.get(pageIndex);
 			if (slotEl) raw = extractHwpSlotDomText(slotEl);
+		}
+
+		if (!raw && this.pageCount === 1 && this.cachedMarkdown) {
+			raw = this.cachedMarkdown;
 		}
 
 		const excerpt = truncateExcerpt(raw, MAX_QUOTE_LENGTH);
@@ -532,13 +773,53 @@ class HwpViewerSession implements FormatRenderSession {
 		return first !== undefined ? this.jumpToPage(first) : false;
 	}
 
+	private buildCachedSearchSections(): IndexedDocumentSection[] {
+		return Array.from({ length: this.pageCount }, (_, p) => {
+			const parts: string[] = [];
+			const pageMd = this.cachedPageMarkdowns?.[p]?.trim();
+			if (pageMd) {
+				parts.push(pageMd);
+			} else {
+				const svg = this.cachedPageSvgs?.[p];
+				if (svg) {
+					const svgText = extractSvgPlainText(svg);
+					if (svgText) parts.push(svgText);
+				}
+			}
+			for (const eq of this.equationsByPage.get(p) ?? []) {
+				if (eq.latex && !parts.some((chunk) => chunk.includes(eq.latex))) parts.push(eq.latex);
+				if (eq.script && !parts.some((chunk) => chunk.includes(eq.script))) parts.push(eq.script);
+			}
+			if (parts.length === 0 && p === 0 && this.cachedMarkdown) {
+				parts.push(this.cachedMarkdown);
+			}
+			return {
+				locationLabel: `Page ${p + 1}`,
+				subpath: `#page=${p + 1}`,
+				text: parts.join("\n").trim(),
+			};
+		});
+	}
+
+	private applyContinuousHighlightForSlot(slotEl: HTMLElement, occurrenceInPage: number): void {
+		unwrapMarks(slotEl.querySelectorAll<HTMLElement>("mark.ne-hwp-search-mark"));
+		let activeMark: HTMLElement | null = null;
+		highlightContainerMatches(slotEl, this.activeSearchQuery, "ne-hwp-search-mark", ".ne-math-widget, .ne-hwp-equation-bar", (mark, _raw, _pos, occ) => {
+			if (occ === occurrenceInPage) { mark.classList.add("is-active"); activeMark = mark; }
+		});
+		if (activeMark) scrollIntoViewSafe(activeMark, { behavior: "smooth", block: "center" });
+	}
+
 	search(query: string): DocumentSearchMatch[] {
 		this.clearSearch();
 		const trimmed = query.trim();
-		if (!trimmed || this.disposed || !this.doc) return [];
+		if (!trimmed || this.disposed) return [];
+		if (!this.doc && !this.cachedSearchSections && !this.cachedPageSvgs && !this.cachedPageMarkdowns && !this.cachedMarkdown) return [];
 		this.activeSearchQuery = trimmed;
 		const qLower = trimmed.toLowerCase();
-		this.cachedSearchSections ??= extractHwpSearchSectionsFromDocument(this.doc, this.equationsByPage);
+		this.cachedSearchSections ??= this.doc
+			? extractHwpSearchSectionsFromDocument(this.doc, this.equationsByPage)
+			: this.buildCachedSearchSections();
 		const results: InternalHwpSearchMatch[] = [];
 		this.cachedSearchSections.forEach((section, pageIndex) => {
 			if (!section.text) return;
@@ -565,22 +846,23 @@ class HwpViewerSession implements FormatRenderSession {
 			if (this.layoutMode === "continuous") unwrapMarks(slot.querySelectorAll<HTMLElement>("mark.ne-hwp-search-mark"));
 		}
 		const target = this.searchMatches[matchIndex];
-		if (!target || !this.activeSearchQuery) return;
+		if (!target || !this.activeSearchQuery) {
+			this.activeSearchMatchIndex = -1;
+			return;
+		}
+		this.activeSearchMatchIndex = matchIndex;
 		this.jumpToPage(target.pageIndex);
 		const slotEl = this.pageSlots.get(target.pageIndex);
 		if (!slotEl) return;
 		slotEl.classList.add("ne-hwp-search-active");
-		if (this.layoutMode === "continuous") {
-			let activeMark: HTMLElement | null = null;
-			highlightContainerMatches(slotEl, this.activeSearchQuery, "ne-hwp-search-mark", ".ne-math-widget, .ne-hwp-equation-bar", (mark, _raw, _pos, occ) => {
-				if (occ === target.occurrenceInPage) { mark.classList.add("is-active"); activeMark = mark; }
-			});
-			if (activeMark) scrollIntoViewSafe(activeMark, { behavior: "smooth", block: "center" });
+		if (this.layoutMode === "continuous" && slotEl.getAttribute("data-rendered") === "true") {
+			this.applyContinuousHighlightForSlot(slotEl, target.occurrenceInPage);
 		}
 	}
 
 	clearSearch(): void {
 		this.activeSearchQuery = "";
+		this.activeSearchMatchIndex = -1;
 		this.searchMatches = [];
 		for (const slot of this.pageSlots.values()) {
 			slot.classList.remove("ne-hwp-search-hit", "ne-hwp-search-active");
@@ -604,13 +886,41 @@ class HwpViewerSession implements FormatRenderSession {
 	}
 	setThemeMode(mode: ViewerThemeMode): void { this.themeMode = mode; this.applyThemeClass(); }
 	toMarkdown(): string {
-		return this.disposed || !this.doc ? "" : extractHwpMarkdownFromDocument(this.doc, this.equationsByPage, this.isEmbed ? this.getDisplayedPageIndices() : undefined);
+		if (this.disposed) return "";
+		if (this.doc) {
+			return extractHwpMarkdownFromDocument(
+				this.doc,
+				this.equationsByPage,
+				this.isEmbed ? this.getDisplayedPageIndices() : undefined
+			);
+		}
+		if (this.isEmbed) {
+			const pages = this.getDisplayedPageIndices();
+			if (this.cachedPageMarkdowns) {
+				return pages
+					.map((p) => this.cachedPageMarkdowns?.[p] ?? "")
+					.filter(Boolean)
+					.join("\n\n")
+					.trim();
+			}
+			if (this.pageCount === 1) return this.cachedMarkdown ?? "";
+			return pages
+				.map((p) => {
+					const svg = this.cachedPageSvgs?.[p];
+					return svg ? extractSvgPlainText(svg) : "";
+				})
+				.filter(Boolean)
+				.join("\n\n")
+				.trim();
+		}
+		return this.cachedMarkdown ?? "";
 	}
 	isDisposed(): boolean { return this.disposed; }
 
 	destroy(): void {
 		if (this.disposed) return;
 		this.disposed = true;
+		this.layoutGeneration += 1;
 		this.observer?.disconnect();
 		this.observer = null;
 		const hostWin = this.ownerDoc.defaultView ?? window;
@@ -618,8 +928,10 @@ class HwpViewerSession implements FormatRenderSession {
 		this.activeTimers.clear();
 		this.pageSlots.clear();
 		this.renderedPages.clear();
+		this.renderedRawSvgs.clear();
 		this.searchMatches = [];
 		this.cachedSearchSections = null;
+		this.docPromise = null;
 		if (this.doc) {
 			try { this.doc.free(); } finally { this.doc = null; }
 		}
@@ -640,22 +952,183 @@ export class HwpFormatAdapter implements FormatRendererAdapter {
 		supportsZoom: true,
 	};
 
+	private async persistSnapshotBestEffort(
+		context: FormatRenderContext,
+		doc: HwpDocument,
+		pageCount: number,
+		pageDims: HwpPageDimensions[],
+		outline: DocumentOutlineItem[],
+		equationsByPage: ReadonlyMap<number, HwpExtractedEquation[]>,
+		pageSvgs: string[]
+	): Promise<void> {
+		const persistentCache = context.persistentCache;
+		const fileMtime = context.fileMtime;
+		const fileSize = context.fileSize;
+		if (
+			!persistentCache ||
+			typeof fileMtime !== "number" ||
+			typeof fileSize !== "number" ||
+			pageCount <= 0 ||
+			pageCount > HWP_CACHE_MAX_PAGES ||
+			pageSvgs.length !== pageCount
+		) {
+			return;
+		}
+		try {
+			let approxBytes = 0;
+			for (const svg of pageSvgs) {
+				approxBytes += svg.length * 2;
+				if (approxBytes > HWP_CACHE_MAX_BYTES) return;
+			}
+			const pageMarkdowns: string[] = [];
+			for (let p = 0; p < pageCount; p += 1) {
+				const md = extractHwpMarkdownFromDocument(doc, equationsByPage, [p]);
+				pageMarkdowns.push(md);
+				approxBytes += md.length * 2;
+				if (approxBytes > HWP_CACHE_MAX_BYTES) return;
+			}
+			const markdown = pageMarkdowns.filter(Boolean).join("\n\n").trim();
+			approxBytes += markdown.length * 2;
+			if (approxBytes > HWP_CACHE_MAX_BYTES) return;
+			const searchSections = extractHwpSearchSectionsFromDocument(doc, equationsByPage);
+			for (const sec of searchSections) {
+				approxBytes += (sec.locationLabel.length + sec.subpath.length + sec.text.length) * 2;
+				if (approxBytes > HWP_CACHE_MAX_BYTES) return;
+			}
+
+			const snapshot: CachedHwpDocumentSnapshot = {
+				kind: HWP_CACHE_KIND,
+				version: HWP_CACHE_VERSION,
+				pageCount,
+				pageDims,
+				outline,
+				equationsByPage: Array.from(equationsByPage.entries()),
+				pageSvgs,
+				markdown,
+				pageMarkdowns,
+				searchSections,
+			};
+			await persistentCache.setParsed(context.filePath, fileMtime, fileSize, snapshot, approxBytes);
+		} catch {
+			// Ignore persistent cache write failures.
+		}
+	}
+
 	private async renderInternal(context: FormatRenderContext, isEmbed: boolean, target?: EmbedSubpathTarget): Promise<FormatRenderSession> {
 		const rawBytes = new Uint8Array(context.data);
+		const passwordUsed = context.password !== undefined;
+		const persistentCache = context.persistentCache;
+		const fileMtime = context.fileMtime;
+		const fileSize = context.fileSize;
+		const canPersist =
+			!passwordUsed &&
+			persistentCache !== undefined &&
+			context.filePath.length > 0 &&
+			typeof fileMtime === "number" &&
+			Number.isFinite(fileMtime) &&
+			typeof fileSize === "number" &&
+			Number.isFinite(fileSize);
+
+		if (canPersist) {
+			try {
+				const cachedRaw = await persistentCache.getParsed<CachedHwpDocumentSnapshot>(
+					context.filePath,
+					fileMtime,
+					fileSize
+				);
+				const snapshot = validateCachedHwpSnapshot(cachedRaw);
+				if (snapshot) {
+					const resolved = isEmbed ? resolveHwpTargetPages(target, snapshot.pageCount, snapshot.outline) : [];
+					const embedPageIndices = isEmbed ? (resolved.length > 0 ? resolved : [0]) : [];
+					const hasAllTargetPages =
+						!isEmbed || embedPageIndices.every((idx) => typeof snapshot.pageSvgs[idx] === "string");
+					if (hasAllTargetPages) {
+						const equationsByPage = new Map<number, HwpExtractedEquation[]>(
+							snapshot.equationsByPage.map(([pageIdx, eqs]) => [pageIdx, eqs.map((eq) => ({ ...eq }))])
+						);
+						const outline = snapshot.outline.map((item) => ({ ...item }));
+						const session = new HwpViewerSession({
+							doc: null,
+							rawBytes,
+							cachedSnapshot: snapshot,
+							context: isEmbed ? { ...context, wordLayout: "page", initialTarget: target } : context,
+							equationsByPage,
+							outline,
+							isDistribution: isHwpDistributionDocument(rawBytes),
+							isEmbed,
+							embedPageIndices,
+						});
+						if (!isEmbed) context.onOutlineChange?.(outline);
+						return session;
+					}
+				}
+			} catch {
+				// Ignore persistent cache read failures and fall back to WASM parsing.
+			}
+		}
+
 		const doc = await openRhwpDocument(rawBytes, context.password);
 		try {
 			const outline = buildHwpOutline(doc);
 			const pageCount = Math.max(0, doc.pageCount());
 			const resolved = isEmbed ? resolveHwpTargetPages(target, pageCount, outline) : [];
+			const equationsByPage = extractEquationsByPage(doc, rawBytes);
+			const shouldCaptureLazily =
+				canPersist && !passwordUsed && pageCount > HWP_CACHE_EAGER_MAX_PAGES && pageCount <= HWP_CACHE_MAX_PAGES;
 			const session = new HwpViewerSession({
 				doc,
+				rawBytes,
 				context: isEmbed ? { ...context, wordLayout: "page", initialTarget: target } : context,
-				equationsByPage: extractEquationsByPage(doc, rawBytes),
+				equationsByPage,
 				outline,
 				isDistribution: isHwpDistributionDocument(rawBytes),
 				isEmbed,
 				embedPageIndices: isEmbed ? (resolved.length > 0 ? resolved : pageCount > 0 ? [0] : []) : [],
+				onAllPagesRendered: shouldCaptureLazily
+					? (rawSvgs, pageDims) => {
+						void this.persistSnapshotBestEffort(
+							context,
+							doc,
+							pageCount,
+							pageDims,
+							outline,
+							equationsByPage,
+							rawSvgs
+						);
+					}
+					: undefined,
 			});
+
+			if (canPersist && !passwordUsed && pageCount > 0 && pageCount <= HWP_CACHE_EAGER_MAX_PAGES) {
+				try {
+					const pageSvgs: string[] = [];
+					let svgBytes = 0;
+					let withinBudget = true;
+					for (let p = 0; p < pageCount; p += 1) {
+						const svg = session.getRenderedRawSvg(p) ?? doc.renderPageSvg(p);
+						svgBytes += svg.length * 2;
+						if (svgBytes > HWP_CACHE_MAX_BYTES) {
+							withinBudget = false;
+							break;
+						}
+						pageSvgs.push(svg);
+					}
+					if (withinBudget) {
+						await this.persistSnapshotBestEffort(
+							context,
+							doc,
+							pageCount,
+							session.getPageDimensionsSnapshot(),
+							outline,
+							equationsByPage,
+							pageSvgs
+						);
+					}
+				} catch {
+					// Ignore persistent cache capture failures.
+				}
+			}
+
 			if (!isEmbed) context.onOutlineChange?.(outline);
 			return session;
 		} catch (error) {

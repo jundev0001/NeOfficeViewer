@@ -8,6 +8,7 @@ import {
 	type FormatRenderSession,
 	type OfficeExtension,
 	type OfficeFormatFamily,
+	type PersistentParsedCache,
 } from "../contracts/types";
 import { t } from "../i18n";
 import type { AdapterRegistry } from "../registry/adapter-registry";
@@ -19,6 +20,7 @@ export interface EmbedHostContext {
 	readonly app: App;
 	readonly registry: AdapterRegistry;
 	readonly settings: NeOfficeViewerSettings;
+	readonly cache?: PersistentParsedCache;
 }
 
 export interface EmbedCardOptions {
@@ -167,6 +169,9 @@ export class EmbedCardController {
 				fileName: this.file.name,
 				extension: this.extension,
 				data,
+				fileMtime: this.file.stat?.mtime,
+				fileSize: this.file.stat?.size,
+				persistentCache: this.host.cache,
 				themeMode: this.host.settings.defaultThemeMode,
 				wordLayout: "page" as const,
 				enableMathClickCopy: this.host.settings.enableMathClickCopy,

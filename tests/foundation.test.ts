@@ -30,6 +30,7 @@ import {
 	VaultOfficeIndexer,
 	yieldToMainThread,
 } from "../src/search/vault-indexer";
+import { VaultSearchModal } from "../src/search/vault-search-modal";
 import {
 	DEFAULT_MAX_INDEX_FILE_SIZE_MB,
 	DEFAULT_SETTINGS,
@@ -42,7 +43,11 @@ import {
 	sanitizeMaxIndexFileSizeMB,
 	type NeOfficeSettingsHost,
 } from "../src/settings";
-import { buildParsedCacheKey, NeOfficeCacheStore } from "../src/storage/indexeddb-cache";
+import {
+	buildParsedCacheKey,
+	NeOfficeCacheStore,
+	parseSearchQuery,
+} from "../src/storage/indexeddb-cache";
 import * as passwordModal from "../src/ui/password-modal";
 import {
 	buildDocumentCacheKey,
@@ -422,6 +427,437 @@ describe("NeOfficeCacheStore caching, LRU eviction & search ranking", () => {
 
 		await store.clearAll();
 		expect(await store.listIndexRecords()).toEqual([]);
+	});
+
+	it("caches search index snapshots across repeated reads and invalidates on writes, deletes, clears, and close", async () => {
+		const backing = new Map<string, IndexedDocumentRecord>();
+		let getAllCalls = 0;
+
+		const makeReq = <T>(getResult: () => T): IDBRequest<T> => {
+			const req = {
+				result: undefined as unknown as T,
+				error: null,
+				onsuccess: null as ((ev: Event) => void) | null,
+				onerror: null as ((ev: Event) => void) | null,
+			};
+			queueMicrotask(() => {
+				req.result = getResult();
+				req.onsuccess?.(new Event("success"));
+			});
+			return req as unknown as IDBRequest<T>;
+		};
+
+		const dbHooks: { onVersionChange: (() => void) | null } = { onVersionChange: null };
+		const fakeDb = {
+			objectStoreNames: { contains: () => true },
+			close: vi.fn(),
+			set onversionchange(fn: (() => void) | null) {
+				dbHooks.onVersionChange = fn;
+			},
+			get onversionchange(): (() => void) | null {
+				return dbHooks.onVersionChange;
+			},
+			transaction: (_storeName: string, _mode: IDBTransactionMode) => {
+				const tx = {
+					error: null,
+					oncomplete: null as ((ev: Event) => void) | null,
+					onerror: null as ((ev: Event) => void) | null,
+					onabort: null as ((ev: Event) => void) | null,
+					objectStore: () => ({
+						put: (rec: IndexedDocumentRecord) => {
+							backing.set(rec.path, rec);
+							return makeReq(() => rec.path);
+						},
+						get: (path: string) => makeReq(() => backing.get(path)),
+						delete: (path: string) => {
+							backing.delete(path);
+							return makeReq(() => undefined);
+						},
+						getAll: () => {
+							getAllCalls += 1;
+							return makeReq(() => Array.from(backing.values()));
+						},
+						clear: () => {
+							backing.clear();
+							return makeReq(() => undefined);
+						},
+					}),
+				};
+				window.setTimeout(() => {
+					tx.oncomplete?.(new Event("complete"));
+				}, 0);
+				return tx as unknown as IDBTransaction;
+			},
+		} as unknown as IDBDatabase;
+
+		const fakeIdb = {
+			open: () => {
+				const req = {
+					result: fakeDb,
+					error: null,
+					onupgradeneeded: null as ((ev: Event) => void) | null,
+					onsuccess: null as ((ev: Event) => void) | null,
+					onerror: null as ((ev: Event) => void) | null,
+				};
+				queueMicrotask(() => {
+					req.onsuccess?.(new Event("success"));
+				});
+				return req as unknown as IDBOpenDBRequest;
+			},
+		} as unknown as IDBFactory;
+
+		const originalDescriptor = Object.getOwnPropertyDescriptor(window, "indexedDB");
+		Object.defineProperty(window, "indexedDB", { value: fakeIdb, configurable: true });
+		const store = new NeOfficeCacheStore({ vaultId: "snapshot-idb-test" });
+
+		try {
+			const recA: IndexedDocumentRecord = {
+				path: "lectures/week1.pptx",
+				mtime: 10,
+				size: 100,
+				family: "ppt",
+				title: "Week 1",
+				sections: [{ locationLabel: "Slide 1", subpath: "#slide=1", text: "Linear algebra overview" }],
+			};
+			const recB: IndexedDocumentRecord = {
+				path: "docs/notes.docx",
+				mtime: 20,
+				size: 200,
+				family: "word",
+				title: "Notes",
+				sections: [{ locationLabel: "Page 1", subpath: "#page=1", text: "Linear algebra proofs" }],
+			};
+			await store.putIndexRecord(recA);
+			await store.putIndexRecord(recB);
+
+			const first = await store.listIndexRecords();
+			expect(first).toHaveLength(2);
+			expect(getAllCalls).toBe(1);
+
+			// Mutating caller copy must not affect internal cached snapshot.
+			first.pop();
+			const second = await store.listIndexRecords();
+			expect(second).toHaveLength(2);
+			expect(getAllCalls).toBe(1);
+
+			// Repeated search queries reuse the warm snapshot without hitting IndexedDB again.
+			const hits1 = await store.querySearchIndex("algebra");
+			const hits2 = await store.querySearchIndex("linear");
+			expect(hits1).toHaveLength(2);
+			expect(hits2).toHaveLength(2);
+			expect(getAllCalls).toBe(1);
+
+			// putIndexRecord invalidates the snapshot cache.
+			await store.putIndexRecord({
+				path: "sheets/budget.xlsx",
+				mtime: 30,
+				size: 300,
+				family: "excel",
+				title: "Budget",
+				sections: [{ locationLabel: "Sheet1", subpath: "#Sheet1", text: "Algebra tools budget" }],
+			});
+			expect(await store.listIndexRecords()).toHaveLength(3);
+			expect(getAllCalls).toBe(2);
+
+			// deleteIndexRecord invalidates the snapshot cache.
+			await store.deleteIndexRecord("docs/notes.docx");
+			expect(await store.listIndexRecords()).toHaveLength(2);
+			expect(getAllCalls).toBe(3);
+
+			// clearSearchIndex invalidates the snapshot cache.
+			await store.clearSearchIndex();
+			expect(await store.listIndexRecords()).toEqual([]);
+			expect(getAllCalls).toBe(4);
+
+			// close() and onversionchange also invalidate the snapshot cache.
+			await store.putIndexRecord(recA);
+			expect(await store.listIndexRecords()).toHaveLength(1);
+			expect(getAllCalls).toBe(5);
+			dbHooks.onVersionChange?.();
+			expect(await store.listIndexRecords()).toHaveLength(1);
+			expect(getAllCalls).toBe(6);
+			store.close();
+			expect(await store.listIndexRecords()).toHaveLength(1);
+			expect(getAllCalls).toBe(7);
+		} finally {
+			store.close();
+			if (originalDescriptor) {
+				Object.defineProperty(window, "indexedDB", originalDescriptor);
+			} else {
+				delete (window as unknown as { indexedDB?: IDBFactory }).indexedDB;
+			}
+		}
+	});
+
+	it("parses search query operators cleanly and filters/ranks documents accurately", async () => {
+		expect(
+			parseSearchQuery(
+				'  "exact phrase" "EXACT PHRASE" -draft -"old notes" -DRAFT type:PPTX ext:.XLSX ext:xlsx path:Lectures path:"My Folder/2026" keyword KEYWORD '
+			)
+		).toEqual({
+			terms: ["keyword"],
+			phrases: ["exact phrase"],
+			excludeTerms: ["draft", "old notes"],
+			familyFilter: "ppt",
+			extFilters: ["xlsx"],
+			pathFilters: ["lectures", "my folder/2026"],
+		});
+
+		expect(parseSearchQuery("type:doc").familyFilter).toBe("word");
+		expect(parseSearchQuery("type:ppsx").familyFilter).toBe("ppt");
+		expect(parseSearchQuery("type:csv").familyFilter).toBe("excel");
+		expect(parseSearchQuery("type:hangul").familyFilter).toBe("hwp");
+		expect(parseSearchQuery("type:tif").familyFilter).toBe("tiff");
+
+		const store = new NeOfficeCacheStore({ vaultId: "test-advanced-query", forceMemory: true });
+		const records: IndexedDocumentRecord[] = [
+			{
+				path: "lectures/week1.pptx",
+				mtime: 100,
+				size: 1000,
+				family: "ppt",
+				title: "Lecture 1",
+				sections: [
+					{
+						locationLabel: "Slide 1",
+						subpath: "#slide=1",
+						text: "Deep neural network architecture for vision tasks.",
+					},
+					{
+						locationLabel: "Slide 2",
+						subpath: "#slide=2",
+						text: "Draft notes about neural layers and network latency.",
+					},
+				],
+			},
+			{
+				path: "lectures/week2.pptm",
+				mtime: 101,
+				size: 1200,
+				family: "ppt",
+				title: "Lecture 2",
+				sections: [
+					{
+						locationLabel: "Slide 1",
+						subpath: "#slide=1",
+						text: "Transformer attention benchmarks for vision tasks.",
+					},
+				],
+			},
+			{
+				path: "finance/q4-budget.xlsx",
+				mtime: 102,
+				size: 2048,
+				family: "excel",
+				title: "Q4 Budget",
+				sections: [
+					{
+						locationLabel: "Sheet1",
+						subpath: "#Sheet1",
+						text: "Neural network GPU cluster budget forecast.",
+					},
+				],
+			},
+			{
+				path: "My Folder/specs/report.docx",
+				mtime: 103,
+				size: 1500,
+				family: "word",
+				title: "Architecture Report",
+				sections: [
+					{
+						locationLabel: "Page 1",
+						subpath: "#page=1",
+						text: "Preliminary neural network deployment checklist.",
+					},
+				],
+			},
+		];
+		for (const rec of records) {
+			await store.putIndexRecord(rec);
+		}
+
+		// Exact phrase only matches contiguous "neural network" (excludes Slide 2 where words are separated).
+		const phraseHits = await store.querySearchIndex('"neural network"');
+		expect(phraseHits.map((h) => `${h.path}${h.subpath}`)).toEqual(
+			expect.arrayContaining([
+				"lectures/week1.pptx#slide=1",
+				"finance/q4-budget.xlsx#Sheet1",
+				"My Folder/specs/report.docx#page=1",
+			])
+		);
+		expect(phraseHits.some((h) => h.subpath === "#slide=2")).toBe(false);
+
+		// Negated keyword and negated phrase filter out excluded sections.
+		const excludedHits = await store.querySearchIndex('neural -draft -"deployment checklist"');
+		expect(excludedHits.map((h) => `${h.path}${h.subpath}`)).toEqual(
+			expect.arrayContaining(["lectures/week1.pptx#slide=1", "finance/q4-budget.xlsx#Sheet1"])
+		);
+		expect(excludedHits.some((h) => h.subpath === "#slide=2")).toBe(false);
+		expect(excludedHits.some((h) => h.path === "My Folder/specs/report.docx")).toBe(false);
+
+		// Operator-only queries (type:, ext:, path:) list matching documents with score = 1.
+		const typePptHits = await store.querySearchIndex("type:ppt");
+		expect(typePptHits).toHaveLength(2);
+		expect(typePptHits.every((h) => h.family === "ppt" && h.score === 1)).toBe(true);
+
+		const extXlsxHits = await store.querySearchIndex("ext:xlsx");
+		expect(extXlsxHits).toHaveLength(1);
+		expect(extXlsxHits[0]?.path).toBe("finance/q4-budget.xlsx");
+
+		const pathLecturesHits = await store.querySearchIndex("path:lectures vision");
+		expect(pathLecturesHits).toHaveLength(2);
+		expect(pathLecturesHits.every((h) => h.path.startsWith("lectures/"))).toBe(true);
+
+		const quotedPathHits = await store.querySearchIndex('path:"my folder"');
+		expect(quotedPathHits).toHaveLength(1);
+		expect(quotedPathHits[0]?.path).toBe("My Folder/specs/report.docx");
+
+		// options.family filtering & conflict handling with query type: operator.
+		const optionPptHits = await store.querySearchIndex("", 50, { family: "ppt" });
+		expect(optionPptHits).toHaveLength(2);
+		expect(optionPptHits.every((h) => h.family === "ppt")).toBe(true);
+
+		const optionExcelSearch = await store.querySearchIndex('"neural network"', 50, { family: "excel" });
+		expect(optionExcelSearch).toHaveLength(1);
+		expect(optionExcelSearch[0]?.path).toBe("finance/q4-budget.xlsx");
+
+		expect(await store.querySearchIndex("type:ppt", 50, { family: "excel" })).toEqual([]);
+		expect(await store.querySearchIndex("type:ppt", 50, { family: "ppt" })).toHaveLength(2);
+		expect(await store.querySearchIndex("-draft")).toEqual([]);
+	});
+
+	it("supports VaultSearchModal family filter chips, Shift+Enter, and insert-link with editor/clipboard fallback", async () => {
+		const cache = new NeOfficeCacheStore({ vaultId: "vault-modal-ux", forceMemory: true });
+		await cache.putIndexRecord({
+			path: "decks/roadmap.pptx",
+			mtime: 100,
+			size: 512,
+			family: "ppt",
+			title: "Product Roadmap",
+			sections: [
+				{
+					locationLabel: "Slide 2",
+					subpath: "#slide=2",
+					text: "Quarterly roadmap milestones and deliverables.",
+				},
+			],
+		});
+		await cache.putIndexRecord({
+			path: "docs/roadmap-spec.docx",
+			mtime: 101,
+			size: 512,
+			family: "word",
+			title: "Roadmap Spec",
+			sections: [
+				{
+					locationLabel: "Page 1",
+					subpath: "#page=1",
+					text: "Detailed roadmap engineering specification.",
+				},
+			],
+		});
+
+		const openLinkText = vi.fn().mockResolvedValue(undefined);
+		const replaceSelection = vi.fn();
+		const getActiveViewOfType = vi.fn<() => { editor?: { replaceSelection?: (text: string) => void } } | null>(
+			() => ({ editor: { replaceSelection } })
+		);
+		const clipboardWriteText = vi.fn().mockResolvedValue(undefined);
+		Object.defineProperty(window.navigator, "clipboard", {
+			value: { writeText: clipboardWriteText },
+			configurable: true,
+		});
+
+		const app = {
+			vault: { getFiles: () => [], readBinary: vi.fn() },
+			workspace: { openLinkText, getActiveViewOfType },
+		} as unknown as App;
+		const indexer = new VaultOfficeIndexer({
+			app,
+			cache,
+			registry: new AdapterRegistry(),
+			settings: DEFAULT_SETTINGS,
+		});
+
+		const modal = new VaultSearchModal(app, cache, indexer, {
+			debounceMs: 0,
+			autoSyncOnOpen: false,
+		});
+		modal.open();
+
+		// Filter chip bar renders all 6 chips with All initially active.
+		const chips = Array.from(
+			modal.contentEl.querySelectorAll<HTMLButtonElement>(".ne-vault-search-filter-chip")
+		);
+		expect(chips.map((c) => c.getAttribute("data-family"))).toEqual([
+			"all",
+			"word",
+			"ppt",
+			"excel",
+			"hwp",
+			"tiff",
+		]);
+		expect(chips[0]?.getAttribute("aria-pressed")).toBe("true");
+		expect(chips[0]?.classList.contains("is-active")).toBe(true);
+
+		// Clicking PowerPoint chip with empty query lists PPT docs immediately.
+		const pptChip = modal.contentEl.querySelector<HTMLButtonElement>(
+			'.ne-vault-search-filter-chip[data-family="ppt"]'
+		);
+		pptChip?.click();
+		await vi.waitFor(() => {
+			expect(modal.contentEl.querySelectorAll(".ne-vault-search-item")).toHaveLength(1);
+		});
+		expect(pptChip?.getAttribute("aria-pressed")).toBe("true");
+		expect(pptChip?.classList.contains("is-active")).toBe(true);
+
+		const hitRow = modal.contentEl.querySelector<HTMLElement>(".ne-vault-search-item");
+		expect(hitRow?.tagName).toBe("DIV");
+		expect(hitRow?.getAttribute("role")).toBe("option");
+		expect(hitRow?.getAttribute("tabindex")).toBe("-1");
+		expect(hitRow?.getAttribute("data-hit-path")).toBe("decks/roadmap.pptx");
+
+		// Clicking insert-link button inserts into active MarkdownView editor without opening the document.
+		const insertBtn = hitRow?.querySelector<HTMLButtonElement>(".ne-vault-search-insert-btn");
+		expect(insertBtn).not.toBeNull();
+		insertBtn?.click();
+		await vi.waitFor(() => {
+			expect(replaceSelection).toHaveBeenCalledWith("[[decks/roadmap.pptx#slide=2]]");
+		});
+		expect(openLinkText).not.toHaveBeenCalled();
+		expect(clipboardWriteText).not.toHaveBeenCalled();
+
+		// Reopening resets activeFamily back to All, and Shift+Enter inserts selected hit link into editor.
+		replaceSelection.mockClear();
+		modal.open();
+		expect(
+			modal.contentEl
+				.querySelector<HTMLButtonElement>('.ne-vault-search-filter-chip[data-family="all"]')
+				?.getAttribute("aria-pressed")
+		).toBe("true");
+		await modal.executeQuery("milestones");
+		const inputEl = modal.contentEl.querySelector<HTMLInputElement>(".ne-vault-search-input");
+		inputEl?.dispatchEvent(
+			new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true })
+		);
+		await vi.waitFor(() => {
+			expect(replaceSelection).toHaveBeenCalledWith("[[decks/roadmap.pptx#slide=2]]");
+		});
+		expect(openLinkText).not.toHaveBeenCalled();
+
+		// When no MarkdownView is active, insert-link falls back to copying wikilink to clipboard.
+		getActiveViewOfType.mockReturnValue(null);
+		modal.open();
+		await modal.executeQuery("milestones");
+		modal.contentEl.querySelector<HTMLButtonElement>(".ne-vault-search-insert-btn")?.click();
+		await vi.waitFor(() => {
+			expect(clipboardWriteText).toHaveBeenCalledWith("[[decks/roadmap.pptx#slide=2]]");
+		});
+		expect(openLinkText).not.toHaveBeenCalled();
+
+		indexer.dispose();
+		cache.close();
 	});
 });
 

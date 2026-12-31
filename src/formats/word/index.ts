@@ -2,6 +2,7 @@ import { renderAsync } from "docx-preview";
 import {
 	CorruptedDocumentError,
 	createEmptySanitizationReport,
+	type DocumentOutlineItem,
 	type EmbedSubpathTarget,
 	type FormatRenderContext,
 	type FormatRendererAdapter,
@@ -10,18 +11,163 @@ import {
 	type IndexedDocumentRecord,
 	type IndexedDocumentSection,
 	type OfficeExtension,
+	type SanitizationReport,
 	type WordExtension,
 } from "../../contracts/types";
 import { parseLegacyDoc, renderLegacyDocToDom } from "../../core/legacy-doc";
-import { detectOfficeEncryption } from "../../core/ooxml";
+import {
+	detectOfficeEncryption,
+	type EmbeddedOoxmlFontFace,
+	type TranscodedMediaEntry,
+} from "../../core/ooxml";
+import type { OfficeThemeColors } from "../../core/ooxml-charts";
 import { buildDocumentCacheKey, SharedDocumentCache } from "../../utils/document-cache";
-import { clearElement, createSafeMediaUrl, getFileTitle, makeEl } from "../../utils/dom";
+import { clearElement, createSafeMediaUrl, getFileTitle, makeEl, toExactArrayBuffer } from "../../utils/dom";
 import { transcodeOfficeImage } from "../../utils/ooxml-helpers";
-import { prepareDocxPackage, type PreparedDocxPackage } from "./docx-preprocessor";
+import {
+	prepareDocxPackage,
+	type PreparedDocxPackage,
+	type WordChartPlaceholder,
+	type WordCommentItem,
+	type WordHeadingMeta,
+	type WordMathPlaceholder,
+	type WordSmartArtPlaceholder,
+} from "./docx-preprocessor";
 import { hydrateWordMarkers } from "./marker-hydrator";
 import { WordRenderSession } from "./word-session";
 
 const WORD_EXTENSIONS: readonly WordExtension[] = ["docx", "docm", "dotx", "dotm", "doc"];
+const WORD_PARSED_CACHE_KIND = "word-prepared-v1" as const;
+const WORD_PARSED_CACHE_VERSION = 1 as const;
+const WORD_PARSED_CACHE_MAX_BYTES = 15 * 1024 * 1024;
+
+export interface SerializedPreparedDocxPackage {
+	kind: typeof WORD_PARSED_CACHE_KIND;
+	version: typeof WORD_PARSED_CACHE_VERSION;
+	zipBytes: Uint8Array;
+	sanitizationReport: SanitizationReport;
+	transcodedMedia: TranscodedMediaEntry[];
+	embeddedFontFaces: EmbeddedOoxmlFontFace[];
+	theme: OfficeThemeColors;
+	mathPlaceholders: Array<[number, WordMathPlaceholder]>;
+	chartPlaceholders: Array<[number, WordChartPlaceholder]>;
+	smartArtPlaceholders: Array<[number, WordSmartArtPlaceholder]>;
+	headings: WordHeadingMeta[];
+	outline: DocumentOutlineItem[];
+	comments: WordCommentItem[];
+	markdown: string;
+	sections: IndexedDocumentSection[];
+	title: string;
+}
+
+function isTupleEntryList<T>(value: unknown): value is Array<[number, T]> {
+	return (
+		Array.isArray(value) &&
+		value.every(
+			(item) =>
+				Array.isArray(item) &&
+				item.length === 2 &&
+				typeof item[0] === "number" &&
+				Boolean(item[1]) &&
+				typeof item[1] === "object"
+		)
+	);
+}
+
+function serializePreparedDocx(pkg: PreparedDocxPackage): SerializedPreparedDocxPackage {
+	return {
+		kind: WORD_PARSED_CACHE_KIND,
+		version: WORD_PARSED_CACHE_VERSION,
+		zipBytes: pkg.zipBytes,
+		sanitizationReport: { ...pkg.sanitizationReport },
+		transcodedMedia: pkg.transcodedMedia,
+		embeddedFontFaces: pkg.embeddedFontFaces,
+		theme: pkg.theme,
+		mathPlaceholders: Array.from(pkg.mathPlaceholders.entries()),
+		chartPlaceholders: Array.from(pkg.chartPlaceholders.entries()),
+		smartArtPlaceholders: Array.from(pkg.smartArtPlaceholders.entries()),
+		headings: pkg.headings,
+		outline: pkg.outline,
+		comments: pkg.comments,
+		markdown: pkg.markdown,
+		sections: pkg.sections,
+		title: pkg.title,
+	};
+}
+
+function deserializePreparedDocx(raw: unknown): PreparedDocxPackage | null {
+	if (!raw || typeof raw !== "object") return null;
+	const rec = raw as Partial<SerializedPreparedDocxPackage>;
+	if (rec.kind !== WORD_PARSED_CACHE_KIND || rec.version !== WORD_PARSED_CACHE_VERSION) return null;
+	if (!(rec.zipBytes instanceof Uint8Array) || rec.zipBytes.byteLength === 0) return null;
+
+	const report = rec.sanitizationReport;
+	if (
+		!report ||
+		typeof report !== "object" ||
+		typeof report.macrosStripped !== "boolean" ||
+		typeof report.activeXStripped !== "boolean" ||
+		typeof report.externalTrackingBlocked !== "number" ||
+		typeof report.svgsSanitized !== "number"
+	) {
+		return null;
+	}
+	if (
+		!Array.isArray(rec.transcodedMedia) ||
+		!Array.isArray(rec.embeddedFontFaces) ||
+		!rec.theme ||
+		typeof rec.theme !== "object" ||
+		!isTupleEntryList<WordMathPlaceholder>(rec.mathPlaceholders) ||
+		!isTupleEntryList<WordChartPlaceholder>(rec.chartPlaceholders) ||
+		!isTupleEntryList<WordSmartArtPlaceholder>(rec.smartArtPlaceholders) ||
+		!Array.isArray(rec.headings) ||
+		!Array.isArray(rec.outline) ||
+		!Array.isArray(rec.comments) ||
+		typeof rec.markdown !== "string" ||
+		!Array.isArray(rec.sections) ||
+		typeof rec.title !== "string"
+	) {
+		return null;
+	}
+
+	const embeddedFontFaces: EmbeddedOoxmlFontFace[] = [];
+	for (const face of rec.embeddedFontFaces) {
+		if (
+			!face ||
+			typeof face !== "object" ||
+			typeof face.family !== "string" ||
+			!(face.data instanceof Uint8Array) ||
+			(face.weight !== "400" && face.weight !== "700") ||
+			(face.style !== "normal" && face.style !== "italic")
+		) {
+			return null;
+		}
+		embeddedFontFaces.push({
+			family: face.family,
+			data: new Uint8Array(toExactArrayBuffer(face.data)),
+			weight: face.weight,
+			style: face.style,
+		});
+	}
+
+	return {
+		zipBytes: rec.zipBytes,
+		arrayBuffer: toExactArrayBuffer(rec.zipBytes),
+		sanitizationReport: { ...report },
+		transcodedMedia: rec.transcodedMedia,
+		embeddedFontFaces,
+		theme: rec.theme,
+		mathPlaceholders: new Map(rec.mathPlaceholders),
+		chartPlaceholders: new Map(rec.chartPlaceholders),
+		smartArtPlaceholders: new Map(rec.smartArtPlaceholders),
+		headings: rec.headings,
+		outline: rec.outline,
+		comments: rec.comments,
+		markdown: rec.markdown,
+		sections: rec.sections,
+		title: rec.title,
+	};
+}
 const wordPackageCache = new SharedDocumentCache<PreparedDocxPackage>({
 	maxIdleEntries: 3,
 	maxIdleBytes: 64 * 1024 * 1024,
@@ -197,10 +343,51 @@ export class WordFormatAdapter implements FormatRendererAdapter {
 		const cacheable =
 			context.password === undefined &&
 			!detectOfficeEncryption(new Uint8Array(context.data)).isEncrypted;
+		const persistentCache = context.persistentCache;
+		const fileMtime = context.fileMtime;
+		const fileSize = context.fileSize;
+		const canPersist =
+			cacheable &&
+			persistentCache !== undefined &&
+			context.filePath.length > 0 &&
+			typeof fileMtime === "number" &&
+			Number.isFinite(fileMtime) &&
+			typeof fileSize === "number" &&
+			Number.isFinite(fileSize);
+
 		const lease = await wordPackageCache.acquire(
 			buildDocumentCacheKey(context.extension, context.filePath, context.data),
 			context.filePath,
-			() => prepareDocxPackage(context.data, context),
+			async () => {
+				if (canPersist) {
+					try {
+						const cached = await persistentCache.getParsed<SerializedPreparedDocxPackage>(
+							context.filePath,
+							fileMtime,
+							fileSize
+						);
+						const deserialized = deserializePreparedDocx(cached);
+						if (deserialized) return deserialized;
+					} catch {
+						// Ignore persistent cache read failures.
+					}
+				}
+				const prepared = await prepareDocxPackage(context.data, context);
+				if (canPersist && prepared.zipBytes.byteLength <= WORD_PARSED_CACHE_MAX_BYTES) {
+					try {
+						await persistentCache.setParsed(
+							context.filePath,
+							fileMtime,
+							fileSize,
+							serializePreparedDocx(prepared),
+							prepared.zipBytes.byteLength
+						);
+					} catch {
+						// Ignore persistent cache write failures.
+					}
+				}
+				return prepared;
+			},
 			cacheable,
 			context.data.byteLength
 		);

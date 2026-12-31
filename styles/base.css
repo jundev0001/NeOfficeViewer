@@ -93,16 +93,24 @@
 .ne-vault-search-input-row { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m, 6px); background-color: var(--background-primary); }
 .ne-vault-search-icon { display: inline-flex; align-items: center; color: var(--text-muted); flex-shrink: 0; }
 .ne-vault-search-input { flex: 1 1 auto; min-width: 0; border: none; background: transparent; color: var(--text-normal); font-size: var(--font-ui-medium, 14px); outline: none; box-shadow: none; }
+.ne-vault-search-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ne-vault-search-filter-chip { display: inline-flex; align-items: center; justify-content: center; height: 24px; padding: 2px 10px; border: 1px solid var(--background-modifier-border); border-radius: 999px; background-color: var(--background-primary); color: var(--text-muted); font-size: var(--font-ui-smaller, 11px); font-weight: 500; line-height: 1.2; cursor: pointer; box-shadow: none; transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease; }
+.ne-vault-search-filter-chip:hover { background-color: var(--background-modifier-hover); color: var(--text-normal); }
+.ne-vault-search-filter-chip:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 1px; }
+.ne-vault-search-filter-chip.is-active { background-color: var(--interactive-accent); border-color: var(--interactive-accent); color: var(--text-on-accent); }
+.ne-vault-search-filter-chip.is-active:hover { background-color: var(--interactive-accent-hover, var(--interactive-accent)); color: var(--text-on-accent); }
 .ne-vault-search-status { font-size: var(--font-ui-smaller, 11px); color: var(--text-muted); padding: 0 2px; }
 .ne-vault-search-results { display: flex; flex-direction: column; gap: 6px; max-height: 420px; overflow-y: auto; padding-right: 2px; }
 .ne-vault-search-empty { padding: 28px 16px; text-align: center; font-size: var(--font-ui-small, 13px); color: var(--text-muted); }
-.ne-vault-search-item { display: flex; flex-direction: column; align-items: stretch; gap: 4px; width: 100%; padding: 8px 10px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s, 4px); background-color: var(--background-primary); color: var(--text-normal); text-align: left; cursor: pointer; box-shadow: none; transition: background-color 120ms ease, border-color 120ms ease; }
-/* Override the host's single-line button metrics and keep each hit intact when scrolling. */
-.ne-vault-search-results > button.ne-vault-search-item { height: auto; flex: none; white-space: normal; line-height: 1.4; }
+.ne-vault-search-item { display: flex; flex-direction: column; align-items: stretch; gap: 4px; width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s, 4px); background-color: var(--background-primary); color: var(--text-normal); text-align: left; cursor: pointer; box-shadow: none; transition: background-color 120ms ease, border-color 120ms ease; }
+/* Keep each hit intact when scrolling inside the results list. */
+.ne-vault-search-results > .ne-vault-search-item { height: auto; flex: none; white-space: normal; line-height: 1.4; }
 .ne-vault-search-item:hover, .ne-vault-search-item.is-selected { background-color: var(--background-modifier-hover); border-color: var(--interactive-accent); }
 .ne-vault-search-item-header { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .ne-vault-search-item-title { font-size: var(--font-ui-small, 13px); font-weight: 600; color: var(--text-normal); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; }
 .ne-vault-search-location-badge { display: block; max-width: 50%; overflow: hidden; text-overflow: ellipsis; padding: 1px 6px; border-radius: var(--radius-s, 4px); background-color: var(--background-modifier-hover); border: 1px solid var(--background-modifier-border); color: var(--text-accent); font-size: var(--font-ui-smaller, 11px); font-weight: 500; white-space: nowrap; flex-shrink: 0; }
+.ne-vault-search-insert-btn { flex-shrink: 0; min-height: 24px; min-width: 24px; padding: 2px 5px; margin-left: 2px; border-radius: var(--radius-s, 4px); }
+.ne-vault-search-insert-btn:hover { background-color: var(--background-primary); border-color: var(--background-modifier-border); color: var(--text-normal); }
 .ne-vault-search-item-path { font-size: var(--font-ui-smaller, 11px); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ne-vault-search-item-snippet { font-size: var(--font-ui-small, 12px); color: var(--text-normal); line-height: 1.45; word-break: break-word; }
 .ne-vault-search-highlight { background-color: rgba(250, 204, 21, 0.45); color: inherit; border-radius: 2px; padding: 0 1px; }
