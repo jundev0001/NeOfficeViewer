@@ -71,6 +71,7 @@ export interface CachedHwpDocumentSnapshot {
 	pageSvgs: string[];
 	markdown: string;
 	pageMarkdowns?: string[];
+	searchSections?: IndexedDocumentSection[];
 }
 
 function isValidHwpPageDims(value: unknown): value is HwpPageDimensions {
@@ -112,6 +113,20 @@ function validateCachedHwpSnapshot(raw: unknown): CachedHwpDocumentSnapshot | nu
 		(!Array.isArray(rec.pageMarkdowns) ||
 			rec.pageMarkdowns.length !== rec.pageCount ||
 			!rec.pageMarkdowns.every((md) => typeof md === "string"))
+	) {
+		return null;
+	}
+	if (
+		rec.searchSections !== undefined &&
+		(!Array.isArray(rec.searchSections) ||
+			!rec.searchSections.every(
+				(sec) =>
+					sec !== null &&
+					typeof sec === "object" &&
+					typeof sec.locationLabel === "string" &&
+					typeof sec.subpath === "string" &&
+					typeof sec.text === "string"
+			))
 	) {
 		return null;
 	}
@@ -373,6 +388,9 @@ class HwpViewerSession implements FormatRenderSession {
 		this.cachedPageSvgs = options.cachedSnapshot ? [...options.cachedSnapshot.pageSvgs] : null;
 		this.cachedMarkdown = options.cachedSnapshot ? options.cachedSnapshot.markdown : null;
 		this.cachedPageMarkdowns = options.cachedSnapshot?.pageMarkdowns ? [...options.cachedSnapshot.pageMarkdowns] : null;
+		this.cachedSearchSections = options.cachedSnapshot?.searchSections
+			? options.cachedSnapshot.searchSections.map((sec) => ({ ...sec }))
+			: null;
 		this.onAllPagesRendered = options.onAllPagesRendered;
 		this.containerEl = options.context.containerEl;
 		this.ownerDoc = this.containerEl.ownerDocument;
@@ -796,7 +814,7 @@ class HwpViewerSession implements FormatRenderSession {
 		this.clearSearch();
 		const trimmed = query.trim();
 		if (!trimmed || this.disposed) return [];
-		if (!this.doc && !this.cachedPageSvgs && !this.cachedPageMarkdowns && !this.cachedMarkdown) return [];
+		if (!this.doc && !this.cachedSearchSections && !this.cachedPageSvgs && !this.cachedPageMarkdowns && !this.cachedMarkdown) return [];
 		this.activeSearchQuery = trimmed;
 		const qLower = trimmed.toLowerCase();
 		this.cachedSearchSections ??= this.doc
@@ -972,6 +990,11 @@ export class HwpFormatAdapter implements FormatRendererAdapter {
 			const markdown = pageMarkdowns.filter(Boolean).join("\n\n").trim();
 			approxBytes += markdown.length * 2;
 			if (approxBytes > HWP_CACHE_MAX_BYTES) return;
+			const searchSections = extractHwpSearchSectionsFromDocument(doc, equationsByPage);
+			for (const sec of searchSections) {
+				approxBytes += (sec.locationLabel.length + sec.subpath.length + sec.text.length) * 2;
+				if (approxBytes > HWP_CACHE_MAX_BYTES) return;
+			}
 
 			const snapshot: CachedHwpDocumentSnapshot = {
 				kind: HWP_CACHE_KIND,
@@ -983,6 +1006,7 @@ export class HwpFormatAdapter implements FormatRendererAdapter {
 				pageSvgs,
 				markdown,
 				pageMarkdowns,
+				searchSections,
 			};
 			await persistentCache.setParsed(context.filePath, fileMtime, fileSize, snapshot, approxBytes);
 		} catch {

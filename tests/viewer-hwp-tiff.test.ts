@@ -995,7 +995,9 @@ describe("HwpFormatAdapter (.hwpx / .hwp) viewer, equations, embeds & disposal",
 		expect(clipboardWriteText).toHaveBeenCalledWith("$\\frac{a+b}{c}$");
 
 		expect(await coldSession.toMarkdown()).toContain("한글 문서 뷰어 통합 테스트 보고서");
+		// Plain-text search sections match uncached search semantics (no Markdown pipe separators)
 		expect(coldSession.search("매출액").length).toBeGreaterThanOrEqual(1);
+		expect(coldSession.search("매출액 | 120억원")).toHaveLength(0);
 		coldSession.clearSearch();
 		expect(isRhwpInitialized()).toBe(false);
 
