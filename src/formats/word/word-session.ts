@@ -10,6 +10,7 @@ import type {
 	WordLayoutMode,
 } from "../../contracts/types";
 import type { EmbeddedOoxmlFontFace } from "../../core/ooxml";
+import { t } from "../../i18n";
 import {
 	buildSnippet,
 	clamp,
@@ -231,8 +232,8 @@ export class WordRenderSession implements FormatRenderSession {
 
 		if (this.outline.length > 0) {
 			const bar = makeEl(doc, "div", "ne-word-inline-toc-bar");
-			const panel = makeEl(doc, "nav", "ne-word-toc-panel ne-word-toc-collapsed", undefined, { "aria-label": "Document outline" });
-			const toggle = makeBtn(doc, "ne-word-toc-toggle", `Contents (${this.outline.length})`, () => {
+			const panel = makeEl(doc, "nav", "ne-word-toc-panel ne-word-toc-collapsed", undefined, { "aria-label": t("word.outlineAria") });
+			const toggle = makeBtn(doc, "ne-word-toc-toggle", t("word.contentsCount", { count: this.outline.length }), () => {
 				this.tocOpen = !this.tocOpen;
 				toggle.setAttribute("aria-expanded", String(this.tocOpen));
 				bar.classList.toggle("is-open", this.tocOpen);
@@ -257,8 +258,8 @@ export class WordRenderSession implements FormatRenderSession {
 
 		if (this.comments.length > 0) {
 			const bar = makeEl(doc, "div", "ne-word-comments-bar");
-			const panel = makeEl(doc, "aside", "ne-word-comments-panel ne-word-comments-collapsed", undefined, { "aria-label": "Document comments" });
-			const toggle = makeBtn(doc, "ne-word-comments-toggle", `Comments (${this.comments.length})`, () => {
+			const panel = makeEl(doc, "aside", "ne-word-comments-panel ne-word-comments-collapsed", undefined, { "aria-label": t("word.commentsAria") });
+			const toggle = makeBtn(doc, "ne-word-comments-toggle", t("word.commentsCount", { count: this.comments.length }), () => {
 				this.commentsOpen = !this.commentsOpen;
 				toggle.setAttribute("aria-expanded", String(this.commentsOpen));
 				bar.classList.toggle("is-open", this.commentsOpen);

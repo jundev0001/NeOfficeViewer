@@ -22,7 +22,7 @@ import {
 	type OfficeExtension,
 	type OfficeFormatFamily,
 } from "../src/contracts/types";
-import { resolveLocale, t, TRANSLATIONS, type TranslationKey } from "../src/i18n";
+import { resolveLocale, t, TRANSLATIONS, type LocaleCode, type TranslationKey } from "../src/i18n";
 import { NeOfficeFileView, type default as NeOfficeViewerPlugin } from "../src/main";
 import { AdapterRegistry } from "../src/registry/adapter-registry";
 import {
@@ -861,37 +861,55 @@ describe("NeOfficeCacheStore caching, LRU eviction & search ranking", () => {
 	});
 });
 
-describe("i18n ko/en parity & locale resolution", () => {
+describe("i18n en/ko/ja/zh parity & locale resolution", () => {
 	beforeEach(() => {
 		__setMockLanguage("en");
 		__setMockApiVersion("1.16.0");
 	});
 
-	it("maintains exact key and interpolation placeholder parity between en and ko", () => {
+	it("maintains exact key, non-empty value, and interpolation placeholder parity across all 4 locales (en, ko, ja, zh)", () => {
+		const locales: readonly LocaleCode[] = ["en", "ko", "ja", "zh"];
 		const enKeys = Object.keys(TRANSLATIONS.en).sort();
-		const koKeys = Object.keys(TRANSLATIONS.ko).sort();
-		expect(koKeys).toEqual(enKeys);
-
 		const placeholderPattern = /\{(\w+)\}/g;
+
+		for (const locale of locales) {
+			const localeKeys = Object.keys(TRANSLATIONS[locale]).sort();
+			expect(localeKeys).toEqual(enKeys);
+		}
+
 		for (const key of enKeys as TranslationKey[]) {
 			const enVal = TRANSLATIONS.en[key];
-			const koVal = TRANSLATIONS.ko[key];
 			expect(enVal.trim().length).toBeGreaterThan(0);
-			expect(koVal.trim().length).toBeGreaterThan(0);
-
 			const enTokens = Array.from(enVal.matchAll(placeholderPattern), (m) => m[1]).sort();
-			const koTokens = Array.from(koVal.matchAll(placeholderPattern), (m) => m[1]).sort();
-			expect(koTokens).toEqual(enTokens);
+
+			for (const locale of locales) {
+				const val = TRANSLATIONS[locale][key];
+				expect(val.trim().length).toBeGreaterThan(0);
+				const tokens = Array.from(val.matchAll(placeholderPattern), (m) => m[1]).sort();
+				expect(tokens).toEqual(enTokens);
+			}
 		}
 	});
 
-	it("resolves locale from Obsidian getLanguage with safe fallback for older app versions", () => {
+	it("resolves locale overrides and Obsidian getLanguage with safe fallback for older app versions", () => {
+		expect(resolveLocale("ja-JP")).toBe("ja");
+		expect(resolveLocale("zh-CN")).toBe("zh");
+		expect(resolveLocale("zh-TW")).toBe("zh");
+		expect(resolveLocale("ko-KR")).toBe("ko");
+		expect(resolveLocale("fr")).toBe("en");
+
 		__setMockLanguage("ko");
 		expect(resolveLocale()).toBe("ko");
 		expect(t("toolbar.smartDarkMode")).toBe("스마트 다크 모드");
 
 		__setMockLanguage("ko-KR");
 		expect(resolveLocale()).toBe("ko");
+
+		__setMockLanguage("ja-JP");
+		expect(resolveLocale()).toBe("ja");
+
+		__setMockLanguage("zh-CN");
+		expect(resolveLocale()).toBe("zh");
 
 		__setMockLanguage("fr");
 		expect(resolveLocale()).toBe("en");
@@ -906,6 +924,21 @@ describe("i18n ko/en parity & locale resolution", () => {
 		expect(t("password.description", { name: "secret.docx" }, "ko")).toBe(
 			'"secret.docx" 문서를 열려면 비밀번호를 입력하세요.'
 		);
+	});
+
+	it("dynamically localizes format-session keys when Obsidian language changes and restores cleanly", () => {
+		try {
+			__setMockLanguage("ko");
+			expect(t("ppt.copyPng")).toBe("PNG 복사");
+			expect(t("excel.filterPlaceholder")).toBe("행 필터...");
+			expect(t("word.commentsCount", { count: 2 })).toBe("주석 (2)");
+			expect(t("hwp.copyTable")).toBe("표 복사");
+			expect(t("tiff.copyPageImage")).toBe("페이지 이미지 복사");
+		} finally {
+			__setMockLanguage("en");
+		}
+		expect(resolveLocale()).toBe("en");
+		expect(t("ppt.copyPng")).toBe("Copy PNG");
 	});
 });
 

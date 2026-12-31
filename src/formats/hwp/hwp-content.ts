@@ -3,6 +3,7 @@ import DOMPurify from "dompurify";
 import type { DocumentOutlineItem, IndexedDocumentSection } from "../../contracts/types";
 import { createMathWidget, formatLatexForClipboard, hwpEquationToLatex } from "../../core/math";
 import { isExternalNetworkUrl, sanitizeSvgWithReport } from "../../core/media";
+import { t } from "../../i18n";
 import { clamp, copyTextToClipboard, escapeMarkdownTableCell, makeBtn, makeEl, tryParseJson } from "../../utils/dom";
 import { getDomParser } from "../../utils/ooxml-helpers";
 import { parsePageControlLayout, type HwpExtractedEquation, type HwpPageControlItem } from "./equation-extractor";
@@ -260,11 +261,11 @@ export function renderReflowedHwpPageHtml(
 			const copyBtn = makeBtn(
 				targetDoc,
 				"ne-office-btn ne-hwp-table-copy-btn",
-				"Copy table",
+				t("hwp.copyTable"),
 				() => {
-					void copyTextToClipboard(hwpTableRowsToMarkdown(rows), "Copied table as Markdown.");
+					void copyTextToClipboard(hwpTableRowsToMarkdown(rows), t("hwp.copiedTable"));
 				},
-				{ "aria-label": "Copy table as Markdown", title: "Copy table as Markdown" }
+				{ "aria-label": t("hwp.copyTableAria"), title: t("hwp.copyTableAria") }
 			);
 			wrapEl.appendChild(copyBtn);
 		}

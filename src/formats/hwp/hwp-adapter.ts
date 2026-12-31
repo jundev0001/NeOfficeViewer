@@ -282,9 +282,9 @@ function createEquationChipBar(
 	enableClickCopy: boolean,
 	activeTimers: Set<number>
 ): HTMLElement {
-	const barEl = makeEl(ownerDoc, "div", "ne-hwp-equation-bar", undefined, { role: "region", "aria-label": "Page equations (LaTeX)" });
+	const barEl = makeEl(ownerDoc, "div", "ne-hwp-equation-bar", undefined, { role: "region", "aria-label": t("hwp.equationsAria") });
 	const listEl = makeEl(ownerDoc, "div", "ne-hwp-equation-chips");
-	barEl.append(makeEl(ownerDoc, "span", "ne-hwp-equation-bar-title", "Page equations (LaTeX)"), listEl);
+	barEl.append(makeEl(ownerDoc, "span", "ne-hwp-equation-bar-title", t("hwp.equationsAria")), listEl);
 
 	for (const eq of equations) {
 		const formatted = formatLatexForClipboard(eq.latex, eq.display);
@@ -420,10 +420,10 @@ class HwpViewerSession implements FormatRenderSession {
 		if (!this.isEmbed) {
 			const barEl = makeEl(this.ownerDoc, "div", "ne-hwp-subbar");
 			const navGroup = makeEl(this.ownerDoc, "div", "ne-hwp-subbar-group");
-			this.prevBtnEl = makeBtn(this.ownerDoc, "ne-office-btn ne-hwp-nav-btn", "Prev", () => {
+			this.prevBtnEl = makeBtn(this.ownerDoc, "ne-office-btn ne-hwp-nav-btn", t("hwp.prev"), () => {
 				if (this.currentPageIndex > 0) this.jumpToPage(this.currentPageIndex - 1);
-			}, { "aria-label": "Previous page" });
-			const pageInput = makeEl(this.ownerDoc, "input", "ne-hwp-page-input", undefined, { "aria-label": "Page number" });
+			}, { "aria-label": t("hwp.prevAria") });
+			const pageInput = makeEl(this.ownerDoc, "input", "ne-hwp-page-input", undefined, { "aria-label": t("hwp.pageNumberAria") });
 			pageInput.type = "number";
 			pageInput.min = "1";
 			pageInput.max = String(Math.max(1, this.pageCount));
@@ -435,9 +435,9 @@ class HwpViewerSession implements FormatRenderSession {
 			});
 			this.pageInputEl = pageInput;
 			this.pageTotalEl = makeEl(this.ownerDoc, "span", "ne-hwp-page-total", `/ ${this.pageCount}`);
-			this.nextBtnEl = makeBtn(this.ownerDoc, "ne-office-btn ne-hwp-nav-btn", "Next", () => {
+			this.nextBtnEl = makeBtn(this.ownerDoc, "ne-office-btn ne-hwp-nav-btn", t("hwp.next"), () => {
 				if (this.currentPageIndex + 1 < this.pageCount) this.jumpToPage(this.currentPageIndex + 1);
-			}, { "aria-label": "Next page" });
+			}, { "aria-label": t("hwp.nextAria") });
 			navGroup.append(this.prevBtnEl, makeEl(this.ownerDoc, "span", "ne-hwp-page-label", "Page"), pageInput, this.pageTotalEl, this.nextBtnEl);
 
 			const zoomGroup = makeEl(this.ownerDoc, "div", "ne-hwp-subbar-group");
@@ -447,8 +447,8 @@ class HwpViewerSession implements FormatRenderSession {
 				this.applyZoomStyles();
 				this.updateControlsState();
 			};
-			this.fitWidthBtnEl = makeBtn(this.ownerDoc, "ne-office-btn ne-hwp-fit-btn is-active", "Fit width", () => setFit("fit-width"));
-			this.fitPageBtnEl = makeBtn(this.ownerDoc, "ne-office-btn ne-hwp-fit-btn", "Fit page", () => setFit("fit-page"));
+			this.fitWidthBtnEl = makeBtn(this.ownerDoc, "ne-office-btn ne-hwp-fit-btn is-active", t("hwp.fitWidth"), () => setFit("fit-width"));
+			this.fitPageBtnEl = makeBtn(this.ownerDoc, "ne-office-btn ne-hwp-fit-btn", t("hwp.fitPage"), () => setFit("fit-page"));
 			this.zoomLabelEl = makeEl(this.ownerDoc, "span", "ne-hwp-zoom-badge", "100%");
 			zoomGroup.append(this.fitWidthBtnEl, this.fitPageBtnEl, this.zoomLabelEl, makeEl(this.ownerDoc, "span", "ne-hwp-meta-badge", options.context.extension.toUpperCase()));
 			if (options.isDistribution) zoomGroup.appendChild(makeEl(this.ownerDoc, "span", "ne-hwp-meta-badge ne-hwp-meta-badge--distribution", "Distribution document"));

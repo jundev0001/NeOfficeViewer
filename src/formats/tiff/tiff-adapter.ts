@@ -14,6 +14,7 @@ import {
 	type ViewerThemeMode,
 } from "../../contracts/types";
 import { decodeTiffPages, rgbaToPngBytes, type TiffDecodedPage } from "../../core/media";
+import { t } from "../../i18n";
 import {
 	clamp,
 	createSafeMediaUrl,
@@ -122,32 +123,32 @@ class TiffViewerSession implements FormatRenderSession {
 		this.rootEl.appendChild(controlsEl);
 		if (pages.length > 1) {
 			const pager = makeEl(doc, "div", "ne-tiff-controls-group ne-tiff-pager");
-			this.prevBtnEl = makeBtn(doc, "ne-office-btn ne-tiff-prev-btn", "Prev", () => { if (this.currentPageIndex > 0) this.selectPage(this.currentPageIndex - 1); }, { "aria-label": "Previous page" });
+			this.prevBtnEl = makeBtn(doc, "ne-office-btn ne-tiff-prev-btn", t("tiff.prev"), () => { if (this.currentPageIndex > 0) this.selectPage(this.currentPageIndex - 1); }, { "aria-label": t("tiff.prevAria") });
 			this.pagerLabelEl = makeEl(doc, "span", "ne-tiff-page-indicator");
-			this.nextBtnEl = makeBtn(doc, "ne-office-btn ne-tiff-next-btn", "Next", () => { if (this.currentPageIndex + 1 < this.pages.length) this.selectPage(this.currentPageIndex + 1); }, { "aria-label": "Next page" });
+			this.nextBtnEl = makeBtn(doc, "ne-office-btn ne-tiff-next-btn", t("tiff.next"), () => { if (this.currentPageIndex + 1 < this.pages.length) this.selectPage(this.currentPageIndex + 1); }, { "aria-label": t("tiff.nextAria") });
 			pager.append(this.prevBtnEl, this.pagerLabelEl, this.nextBtnEl);
 			controlsEl.appendChild(pager);
 		}
 
 		const transformGroup = makeEl(doc, "div", "ne-tiff-controls-group");
-		this.fitBtnEl = makeBtn(doc, "ne-office-btn ne-tiff-fit-btn", "Fit", () => { this.zoomMode = "fit"; this.zoom = 1; this.applyPresentation(); }, { "aria-label": "Fit image to view" });
-		this.actualBtnEl = makeBtn(doc, "ne-office-btn ne-tiff-100-btn", "100%", () => { this.zoomMode = "custom"; this.zoom = 1; this.applyPresentation(); }, { "aria-label": "Actual size" });
-		this.zoomOutBtnEl = makeBtn(doc, "ne-office-btn ne-tiff-zoom-out-btn", "−", () => this.adjustZoom(-ZOOM_STEP), { "aria-label": "Zoom out" });
+		this.fitBtnEl = makeBtn(doc, "ne-office-btn ne-tiff-fit-btn", t("tiff.fit"), () => { this.zoomMode = "fit"; this.zoom = 1; this.applyPresentation(); }, { "aria-label": t("tiff.fitAria") });
+		this.actualBtnEl = makeBtn(doc, "ne-office-btn ne-tiff-100-btn", "100%", () => { this.zoomMode = "custom"; this.zoom = 1; this.applyPresentation(); }, { "aria-label": t("tiff.actualSizeAria") });
+		this.zoomOutBtnEl = makeBtn(doc, "ne-office-btn ne-tiff-zoom-out-btn", "−", () => this.adjustZoom(-ZOOM_STEP), { "aria-label": t("toolbar.zoomOut") });
 		this.zoomLabelEl = makeEl(doc, "span", "ne-tiff-zoom-label");
-		this.zoomInBtnEl = makeBtn(doc, "ne-office-btn ne-tiff-zoom-in-btn", "+", () => this.adjustZoom(ZOOM_STEP), { "aria-label": "Zoom in" });
+		this.zoomInBtnEl = makeBtn(doc, "ne-office-btn ne-tiff-zoom-in-btn", "+", () => this.adjustZoom(ZOOM_STEP), { "aria-label": t("toolbar.zoomIn") });
 		transformGroup.append(
 			this.fitBtnEl, this.actualBtnEl, this.zoomOutBtnEl, this.zoomLabelEl, this.zoomInBtnEl,
-			makeBtn(doc, "ne-office-btn ne-tiff-rotate-left-btn", "-90°", () => this.rotateBy(-90), { "aria-label": "Rotate counterclockwise" }),
-			makeBtn(doc, "ne-office-btn ne-tiff-rotate-right-btn", "+90°", () => this.rotateBy(90), { "aria-label": "Rotate clockwise" })
+			makeBtn(doc, "ne-office-btn ne-tiff-rotate-left-btn", "-90°", () => this.rotateBy(-90), { "aria-label": t("tiff.rotateLeftAria") }),
+			makeBtn(doc, "ne-office-btn ne-tiff-rotate-right-btn", "+90°", () => this.rotateBy(90), { "aria-label": t("tiff.rotateRightAria") })
 		);
 		controlsEl.appendChild(transformGroup);
 
 		const metaGroup = makeEl(doc, "div", "ne-tiff-controls-group");
 		this.metaBadgeEl = makeEl(doc, "span", "ne-tiff-meta-badge");
-		this.darkModeBtnEl = makeBtn(doc, "ne-office-btn ne-tiff-dark-btn", "Smart dark mode", () => this.setThemeMode(this.themeMode === "original" ? "smart-dark" : "original"), { "aria-label": "Toggle smart dark mode" });
+		this.darkModeBtnEl = makeBtn(doc, "ne-office-btn ne-tiff-dark-btn", t("toolbar.smartDarkMode"), () => this.setThemeMode(this.themeMode === "original" ? "smart-dark" : "original"), { "aria-label": t("command.toggleSmartDark") });
 		metaGroup.append(
 			this.metaBadgeEl,
-			makeBtn(doc, "ne-office-btn ne-tiff-copy-png-btn", "Copy page image", () => void this.copyCurrentPageAsPng(), { "aria-label": "Copy current page image" }),
+			makeBtn(doc, "ne-office-btn ne-tiff-copy-png-btn", t("tiff.copyPageImage"), () => void this.copyCurrentPageAsPng(), { "aria-label": t("tiff.copyPageImageAria") }),
 			this.darkModeBtnEl
 		);
 		controlsEl.appendChild(metaGroup);
@@ -155,7 +156,7 @@ class TiffViewerSession implements FormatRenderSession {
 		const workspaceEl = makeEl(doc, "div", "ne-tiff-workspace");
 		this.rootEl.appendChild(workspaceEl);
 		if (pages.length > 1) {
-			const stripEl = makeEl(doc, "div", "ne-tiff-thumbnails", undefined, { role: "tablist", "aria-label": "TIFF pages" });
+			const stripEl = makeEl(doc, "div", "ne-tiff-thumbnails", undefined, { role: "tablist", "aria-label": t("tiff.pagesAria") });
 			pages.forEach((page, idx) => {
 				const btn = makeBtn(doc, "ne-tiff-thumb", "", () => this.selectPage(idx), { role: "tab", "data-page-index": String(idx), "aria-label": `Page ${idx + 1}` });
 				btn.append(makeEl(doc, "img", "ne-tiff-thumb-img", undefined, { src: this.pngCache.getImageUrl(page), alt: `${this.fileName} — Page ${idx + 1}` }), makeEl(doc, "span", "ne-tiff-thumb-label", String(idx + 1)));
@@ -194,7 +195,8 @@ class TiffViewerSession implements FormatRenderSession {
 		this.currentPageIndex = pageIndex;
 		const pageNum = pageIndex + 1;
 		this.imageEl.src = this.pngCache.getImageUrl(page);
-		this.imageEl.alt = `${this.fileName} (Page ${pageNum} of ${this.pages.length})`;
+		const pageOfLabel = t("tiff.pageOf", { current: pageNum, total: this.pages.length });
+		this.imageEl.alt = `${this.fileName} (${pageOfLabel})`;
 		setAttrs(this.imageEl, { "data-page-index": String(pageIndex), "data-width": String(page.width), "data-height": String(page.height) });
 		setAttrs(this.rootEl, {
 			"data-current-page": String(pageNum),
@@ -204,7 +206,7 @@ class TiffViewerSession implements FormatRenderSession {
 			"data-dpi-y": page.dpiY !== undefined ? String(page.dpiY) : null,
 		});
 		this.metaBadgeEl.textContent = formatTiffPageMetadata(page, this.pages.length);
-		if (this.pagerLabelEl) this.pagerLabelEl.textContent = `Page ${pageNum} of ${this.pages.length}`;
+		if (this.pagerLabelEl) this.pagerLabelEl.textContent = pageOfLabel;
 		if (this.prevBtnEl) this.prevBtnEl.disabled = pageIndex <= 0;
 		if (this.nextBtnEl) this.nextBtnEl.disabled = pageIndex + 1 >= this.pages.length;
 		this.thumbButtons.forEach((btn, i) => {
@@ -235,7 +237,7 @@ class TiffViewerSession implements FormatRenderSession {
 			"--ne-tiff-rotation": `${this.rotationDeg}deg`,
 			...(page ? { "--ne-tiff-natural-w": `${page.width}px`, "--ne-tiff-natural-h": `${page.height}px`, "--ne-tiff-display-w": `${Math.round(page.width * this.zoom)}px`, "--ne-tiff-display-h": `${Math.round(page.height * this.zoom)}px` } : {}),
 		});
-		this.zoomLabelEl.textContent = this.zoomMode === "fit" ? "Fit" : `${Math.round(this.zoom * 100)}%`;
+		this.zoomLabelEl.textContent = this.zoomMode === "fit" ? t("tiff.fit") : `${Math.round(this.zoom * 100)}%`;
 		this.fitBtnEl.classList.toggle("is-active", this.zoomMode === "fit");
 		this.actualBtnEl.classList.toggle("is-active", this.zoomMode === "custom" && this.zoom === 1);
 		this.zoomOutBtnEl.disabled = this.zoomMode === "custom" && this.zoom <= MIN_ZOOM;
@@ -245,20 +247,20 @@ class TiffViewerSession implements FormatRenderSession {
 		const isDark = this.themeMode === "smart-dark";
 		this.rootEl.classList.toggle("ne-office-smart-dark", isDark);
 		this.darkModeBtnEl.classList.toggle("is-active", isDark);
-		this.darkModeBtnEl.textContent = isDark ? "Original colors" : "Smart dark mode";
+		this.darkModeBtnEl.textContent = isDark ? t("toolbar.originalColors") : t("toolbar.smartDarkMode");
 	}
 	private async copyCurrentPageAsPng(): Promise<void> {
 		const page = this.pages[this.currentPageIndex];
 		if (!page) return;
 		if (typeof navigator === "undefined" || !navigator.clipboard || typeof navigator.clipboard.write !== "function" || typeof ClipboardItem !== "function") {
-			showNotice("Image clipboard copy is not supported in this environment.");
+			showNotice(t("tiff.copyPageImageUnsupported"));
 			return;
 		}
 		try {
 			await navigator.clipboard.write([new ClipboardItem({ "image/png": new Blob([toExactArrayBuffer(this.pngCache.getPngBytes(page))], { type: "image/png" }) })]);
-			showNotice("Copied current page image to clipboard.");
+			showNotice(t("tiff.copiedPageImage"));
 		} catch {
-			showNotice("Could not copy current page image.");
+			showNotice(t("tiff.copyPageImageFailed"));
 		}
 	}
 
@@ -338,7 +340,7 @@ class TiffEmbedSession implements FormatRenderSession {
 				"data-page-index": String(idx), "data-page-number": String(pageNum), "data-width": String(page.width), "data-height": String(page.height),
 			});
 			cardEl.append(
-				makeEl(doc, "img", "ne-tiff-image ne-tiff-embed-image", undefined, { src: this.pngCache.getImageUrl(page), alt: `${context.fileName} (Page ${pageNum} of ${pages.length})`, "data-width": String(page.width), "data-height": String(page.height) }),
+				makeEl(doc, "img", "ne-tiff-image ne-tiff-embed-image", undefined, { src: this.pngCache.getImageUrl(page), alt: `${context.fileName} (${t("tiff.pageOf", { current: pageNum, total: pages.length })})`, "data-width": String(page.width), "data-height": String(page.height) }),
 				makeEl(doc, "figcaption", "ne-tiff-embed-caption", `${pages.length > 1 ? `Page ${pageNum} / ${pages.length} · ` : ""}${formatTiffPageMetadata(page, pages.length)}`)
 			);
 			this.rootEl.appendChild(cardEl);

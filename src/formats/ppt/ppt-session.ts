@@ -466,7 +466,7 @@ export class PptRenderSession implements FormatRenderSession {
 				"aside",
 				this.railVisible ? "ne-ppt-rail" : "ne-ppt-rail ne-ppt-hidden",
 				undefined,
-				{ "aria-label": "Slide thumbnails" }
+				{ "aria-label": t("ppt.thumbnails") }
 			);
 			this.railTrackEl = makeEl(doc, "div", "ne-ppt-rail-track");
 			this.railTrackEl.style.setProperty("--ne-ppt-rail-height", `${total * THUMB_SLOT_H}px`);
@@ -526,21 +526,21 @@ export class PptRenderSession implements FormatRenderSession {
 				this.copyPngBtnEl = makeBtn(
 					doc,
 					"ne-ppt-btn ne-ppt-copy-png-btn",
-					"Copy PNG",
+					t("ppt.copyPng"),
 					() => {
 						void this.copyActiveSlideAsPng();
 					},
-					{ "aria-label": "Copy active slide as PNG" }
+					{ "aria-label": t("ppt.copyPngAria") }
 				);
 				this.focusToggleBtnEl = makeBtn(doc, "ne-ppt-btn ne-ppt-focus-toggle-btn", t("ppt.focus"), () => this.toggleFocusMode(), { "aria-pressed": "false", "aria-label": t("ppt.focusAria") });
 				this.fullscreenToggleBtnEl = makeBtn(
 					doc,
 					"ne-ppt-btn ne-ppt-fullscreen-btn",
-					"Fullscreen",
+					t("ppt.fullscreen"),
 					() => {
 						void this.toggleFullscreen();
 					},
-					{ "aria-pressed": "false", "aria-label": "Toggle fullscreen" }
+					{ "aria-pressed": "false", "aria-label": t("ppt.fullscreenAria") }
 				);
 				actions.append(
 					this.railToggleBtnEl,
@@ -563,7 +563,7 @@ export class PptRenderSession implements FormatRenderSession {
 		this.slideFrameEl.appendChild(this.slideCanvasEl);
 		this.slideViewportEl.appendChild(this.slideFrameEl);
 
-		this.equationsBarEl = makeEl(doc, "section", "ne-ppt-equations-bar ne-ppt-hidden", undefined, { "aria-label": "Slide equations" });
+		this.equationsBarEl = makeEl(doc, "section", "ne-ppt-equations-bar ne-ppt-hidden", undefined, { "aria-label": t("ppt.equations") });
 		this.equationsListEl = makeEl(doc, "div", "ne-ppt-equations-list");
 		this.equationsBarEl.append(makeEl(doc, "div", "ne-ppt-equations-header", t("ppt.equationsHeader")), this.equationsListEl);
 
@@ -589,11 +589,11 @@ export class PptRenderSession implements FormatRenderSession {
 			this.focusFullscreenBtnEl = makeBtn(
 				doc,
 				"ne-ppt-btn ne-ppt-fullscreen-btn",
-				"Fullscreen",
+				t("ppt.fullscreen"),
 				() => {
 					void this.toggleFullscreen();
 				},
-				{ "aria-pressed": "false", "aria-label": "Toggle fullscreen" }
+				{ "aria-pressed": "false", "aria-label": t("ppt.fullscreenAria") }
 			);
 			const focusExitBtn = makeBtn(doc, "ne-ppt-btn ne-ppt-focus-exit-btn", t("ppt.exitFocus"), () => this.toggleFocusMode(false), { "aria-label": t("ppt.exitFocusAria") });
 			this.focusFloatingBarEl.append(
@@ -1241,7 +1241,7 @@ export class PptRenderSession implements FormatRenderSession {
 				return true;
 			}
 			if (typeof this.rootEl.requestFullscreen !== "function") {
-				showNotice("Fullscreen mode is not supported in this environment.");
+				showNotice(t("ppt.fullscreenUnsupported"));
 				return false;
 			}
 			try {
@@ -1249,7 +1249,7 @@ export class PptRenderSession implements FormatRenderSession {
 				this.syncFullscreenState();
 				return true;
 			} catch {
-				if (!this.destroyed) showNotice("Could not enter fullscreen mode.");
+				if (!this.destroyed) showNotice(t("ppt.fullscreenFailed"));
 				return false;
 			}
 		}
@@ -1308,7 +1308,7 @@ export class PptRenderSession implements FormatRenderSession {
 			typeof navigator.clipboard.write !== "function" ||
 			typeof ClipboardItem === "undefined"
 		) {
-			showNotice("Clipboard PNG copy is not supported in this environment.");
+			showNotice(t("ppt.copyPngUnsupported"));
 			return false;
 		}
 
@@ -1338,7 +1338,7 @@ export class PptRenderSession implements FormatRenderSession {
 				ctx = null;
 			}
 			if (!ctx) {
-				showNotice("Failed to export slide PNG.");
+				showNotice(t("ppt.copyPngExportFailed"));
 				return false;
 			}
 
@@ -1361,15 +1361,15 @@ export class PptRenderSession implements FormatRenderSession {
 				}
 			});
 			if (!blob || this.destroyed) {
-				if (!this.destroyed) showNotice("Failed to export slide PNG.");
+				if (!this.destroyed) showNotice(t("ppt.copyPngExportFailed"));
 				return false;
 			}
 
 			await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-			if (!this.destroyed) showNotice("Copied slide PNG to clipboard.");
+			if (!this.destroyed) showNotice(t("ppt.copiedPng"));
 			return true;
 		} catch {
-			if (!this.destroyed) showNotice("Failed to copy slide PNG to clipboard.");
+			if (!this.destroyed) showNotice(t("ppt.copyPngCopyFailed"));
 			return false;
 		} finally {
 			if (copyBtn && !this.destroyed) {

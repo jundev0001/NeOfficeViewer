@@ -14,6 +14,7 @@ import {
 	TFile,
 	TFolder,
 	type App,
+	type Command,
 	type MarkdownFileInfo,
 	type MarkdownPostProcessorContext,
 	type WorkspaceLeaf,
@@ -48,7 +49,9 @@ import { VaultOfficeIndexer, VaultSearchModal } from "../src/search";
 import { DEFAULT_SETTINGS } from "../src/settings";
 import { NeOfficeCacheStore } from "../src/storage/indexeddb-cache";
 import * as passwordModal from "../src/ui/password-modal";
+import { ViewerShortcutsModal } from "../src/ui/shortcuts-modal";
 import { ViewerToolbar, type ViewerToolbarCallbacks, type ViewerToolbarState } from "../src/ui/toolbar";
+import { __setMockLanguage } from "./mocks/obsidian";
 
 const utf8Encoder = new TextEncoder();
 
@@ -1690,5 +1693,266 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 		expect(host.querySelector(".ne-office-toolbar")).toBeNull();
 
 		host.remove();
+	});
+
+	it("15. supports ViewerToolbar overflow menu keyboard navigation, focus restoration on Escape, and aria-live search count", () => {
+		const host = enhanceObsidianElement(document.createElement("div"));
+		document.body.appendChild(host);
+
+		const callbacks: ViewerToolbarCallbacks = {
+			onToggleOutline: vi.fn(),
+			onChangeLayout: vi.fn(),
+			onToggleSpeakerNotes: vi.fn(),
+			onZoomIn: vi.fn(),
+			onZoomOut: vi.fn(),
+			onZoomFit: vi.fn(),
+			onSearchQuery: vi.fn(),
+			onSearchNext: vi.fn(),
+			onSearchPrev: vi.fn(),
+			onSearchClose: vi.fn(),
+			onToggleThemeMode: vi.fn(),
+			onCopyLocationLink: vi.fn(),
+			onCopyCitedQuote: vi.fn(),
+			onCopyMarkdown: vi.fn(),
+			onCreateCompanionNote: vi.fn(),
+			onOpenDefaultApp: vi.fn(),
+		};
+
+		const toolbar = new ViewerToolbar(host, callbacks);
+		const searchCountEl = host.querySelector<HTMLElement>(".ne-office-search-count");
+		const overflowBtn = host.querySelector<HTMLButtonElement>(".ne-office-overflow-btn");
+		const overflowMenu = host.querySelector<HTMLElement>(".ne-office-overflow-menu");
+		const overflowItems = Array.from(
+			host.querySelectorAll<HTMLButtonElement>(".ne-office-overflow-item[role='menuitem']")
+		);
+
+		expect(searchCountEl?.getAttribute("aria-live")).toBe("polite");
+		expect(searchCountEl?.getAttribute("aria-atomic")).toBe("true");
+		expect(overflowBtn).not.toBeNull();
+		expect(overflowMenu).not.toBeNull();
+		expect(overflowItems).toHaveLength(5);
+
+		// ArrowDown on closed trigger opens menu and focuses the first visible menuitem
+		overflowBtn?.focus();
+		overflowBtn?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+		expect(toolbar.isOverflowOpen()).toBe(true);
+		expect(document.activeElement).toBe(overflowItems[0]);
+
+		// ArrowDown cycles forward; End jumps to last; ArrowDown wraps to first
+		overflowItems[0]?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+		expect(document.activeElement).toBe(overflowItems[1]);
+		overflowItems[1]?.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+		expect(document.activeElement).toBe(overflowItems[4]);
+		overflowItems[4]?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+		expect(document.activeElement).toBe(overflowItems[0]);
+
+		// ArrowUp wraps to last; Home jumps back to first
+		overflowItems[0]?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+		expect(document.activeElement).toBe(overflowItems[4]);
+		overflowItems[4]?.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+		expect(document.activeElement).toBe(overflowItems[0]);
+
+		// Escape closes menu and restores focus back to the overflow trigger button
+		overflowItems[0]?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+		expect(toolbar.isOverflowOpen()).toBe(false);
+		expect(overflowBtn?.getAttribute("aria-expanded")).toBe("false");
+		expect(document.activeElement).toBe(overflowBtn);
+
+		// ArrowUp on closed trigger opens menu and focuses the last visible menuitem
+		overflowBtn?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+		expect(toolbar.isOverflowOpen()).toBe(true);
+		expect(document.activeElement).toBe(overflowItems[4]);
+
+		// Tab closes menu cleanly without throwing
+		overflowItems[4]?.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+		expect(toolbar.isOverflowOpen()).toBe(false);
+
+		// Enter / Space on trigger opens menu and focuses first visible item
+		overflowBtn?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+		expect(toolbar.isOverflowOpen()).toBe(true);
+		expect(document.activeElement).toBe(overflowItems[0]);
+		toolbar.closeOverflow(true);
+		expect(document.activeElement).toBe(overflowBtn);
+
+		overflowBtn?.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+		expect(toolbar.isOverflowOpen()).toBe(true);
+		expect(document.activeElement).toBe(overflowItems[0]);
+		toolbar.closeOverflow(false);
+
+		// Hidden items (showMarkdownActions: false) are skipped during keyboard navigation
+		const hiddenState: ViewerToolbarState = {
+			formatBadge: "TIFF",
+			themeMode: "original",
+			layoutMode: "page",
+			zoom: 1,
+			showLayoutToggle: false,
+			showOutlineToggle: false,
+			outlineVisible: false,
+			showSpeakerNotesToggle: false,
+			speakerNotesVisible: false,
+			showMarkdownActions: false,
+			matchIndex: 0,
+			matchCount: 0,
+		};
+		toolbar.updateState(hiddenState);
+
+		overflowBtn?.focus();
+		overflowBtn?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+		expect(toolbar.isOverflowOpen()).toBe(true);
+		expect(document.activeElement).toBe(overflowItems[4]);
+
+		overflowItems[4]?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+		expect(document.activeElement).toBe(overflowItems[4]);
+		overflowItems[4]?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+		expect(document.activeElement).toBe(overflowItems[4]);
+		overflowItems[4]?.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+		expect(document.activeElement).toBe(overflowItems[4]);
+		overflowItems[4]?.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+		expect(document.activeElement).toBe(overflowItems[4]);
+		overflowItems[4]?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+		expect(toolbar.isOverflowOpen()).toBe(false);
+		expect(document.activeElement).toBe(overflowBtn);
+
+		// Opening search closes overflow, and outside inputs keep Home/End/Arrow navigation
+		overflowBtn?.click();
+		expect(toolbar.isOverflowOpen()).toBe(true);
+		const externalInput = document.createElement("input");
+		host.appendChild(externalInput);
+		externalInput.focus();
+		const homeEvt = new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true });
+		externalInput.dispatchEvent(homeEvt);
+		expect(homeEvt.defaultPrevented).toBe(false);
+		expect(document.activeElement).toBe(externalInput);
+		toolbar.openSearch();
+		expect(toolbar.isOverflowOpen()).toBe(false);
+		externalInput.remove();
+
+		toolbar.destroy();
+		host.remove();
+	});
+
+	it("16. renders localized ViewerShortcutsModal sections, registers Command Palette entry, and binds ? on NeOfficeFileView", async () => {
+		const harness = createMockVaultHarness();
+
+		// 1) Verify ViewerShortcutsModal DOM structure & localization
+		try {
+			__setMockLanguage("en");
+			const modal = new ViewerShortcutsModal(harness.app);
+			modal.open();
+
+			expect(modal.titleEl.textContent).toBe("Viewer keyboard shortcuts");
+			expect(modal.contentEl.classList.contains("ne-shortcuts-modal")).toBe(true);
+
+			const headings = Array.from(modal.contentEl.querySelectorAll(".ne-shortcuts-heading")).map(
+				(el) => el.textContent
+			);
+			expect(headings).toEqual(["General viewer", "PowerPoint", "Excel & tables"]);
+
+			const kbdLabels = Array.from(modal.contentEl.querySelectorAll("kbd.ne-shortcut-kbd")).map(
+				(el) => el.textContent
+			);
+			expect(kbdLabels).toEqual([
+				"Ctrl/Cmd + F",
+				"Ctrl/Cmd + Wheel",
+				"?",
+				"← / →",
+				"Home / End",
+				"G",
+				"T",
+				"F",
+				"Shift + F",
+				"Arrows / Shift+Arrows",
+				"Ctrl/Cmd + C",
+			]);
+
+			const descriptions = Array.from(modal.contentEl.querySelectorAll(".ne-shortcuts-desc")).map(
+				(el) => el.textContent
+			);
+			expect(descriptions).toContain("Find in document");
+			expect(descriptions).toContain("Open keyboard shortcuts help");
+			expect(descriptions).toContain("Toggle fullscreen presentation");
+			expect(descriptions).toContain("Copy selected cells as TSV");
+
+			modal.close();
+			expect(modal.contentEl.childNodes.length).toBe(0);
+
+			// Verify Korean localization renders cleanly
+			__setMockLanguage("ko");
+			modal.open();
+			expect(modal.titleEl.textContent).toBe("뷰어 키보드 단축키");
+			const koHeadings = Array.from(modal.contentEl.querySelectorAll(".ne-shortcuts-heading")).map(
+				(el) => el.textContent
+			);
+			expect(koHeadings).toEqual(["일반 뷰어", "PowerPoint", "Excel 및 표"]);
+			expect(modal.contentEl.textContent).toContain("키보드 단축키 도움말 열기");
+			modal.close();
+		} finally {
+			__setMockLanguage("en");
+		}
+
+		// 2) Verify Command Palette command registration & ? shortcut on NeOfficeFileView
+		const plugin = new NeOfficeViewerPlugin(harness.app, {
+			id: "ne-office-viewer",
+			name: "NeOfficeViewer",
+			version: "0.1.0",
+			minAppVersion: "1.5.0",
+			author: "jundev0001",
+			description: "Test",
+		});
+
+		const registeredCommands: Command[] = [];
+		vi.spyOn(plugin, "addCommand").mockImplementation((cmd: Command) => {
+			registeredCommands.push(cmd);
+			return cmd;
+		});
+
+		await plugin.onload();
+
+		const shortcutsCmd = registeredCommands.find((cmd) => cmd.id === "show-viewer-shortcuts");
+		expect(shortcutsCmd).toBeDefined();
+		expect(shortcutsCmd?.name).toBe(t("command.showShortcuts"));
+
+		const openModalSpy = vi.spyOn(ViewerShortcutsModal.prototype, "open");
+		shortcutsCmd?.callback?.();
+		expect(openModalSpy).toHaveBeenCalledTimes(1);
+
+		const view = new NeOfficeFileView({} as WorkspaceLeaf, plugin);
+		const contentEl = enhanceObsidianElement(document.createElement("div"));
+		document.body.appendChild(contentEl);
+		Object.assign(view, { app: harness.app, contentEl });
+		await view.onOpen();
+
+		// Pressing ? in viewer opens ViewerShortcutsModal
+		const triggerEvt = new KeyboardEvent("keydown", { key: "?", shiftKey: true, bubbles: true, cancelable: true });
+		contentEl.dispatchEvent(triggerEvt);
+		expect(triggerEvt.defaultPrevented).toBe(true);
+		expect(openModalSpy).toHaveBeenCalledTimes(2);
+
+		// Modifier combinations (Ctrl+?) must not trigger the modal
+		contentEl.dispatchEvent(new KeyboardEvent("keydown", { key: "?", ctrlKey: true, bubbles: true, cancelable: true }));
+		expect(openModalSpy).toHaveBeenCalledTimes(2);
+
+		// Typing ? inside an <input>, <textarea>, <select>, or contenteditable must be ignored
+		const searchInput = contentEl.querySelector<HTMLInputElement>(".ne-office-search-input");
+		expect(searchInput).not.toBeNull();
+		const inputEvt = new KeyboardEvent("keydown", { key: "?", shiftKey: true, bubbles: true, cancelable: true });
+		searchInput?.dispatchEvent(inputEvt);
+		expect(inputEvt.defaultPrevented).toBe(false);
+		expect(openModalSpy).toHaveBeenCalledTimes(2);
+
+		const textareaEl = document.createElement("textarea");
+		const selectEl = document.createElement("select");
+		const editableEl = document.createElement("div");
+		editableEl.setAttribute("contenteditable", "true");
+		contentEl.append(textareaEl, selectEl, editableEl);
+
+		textareaEl.dispatchEvent(new KeyboardEvent("keydown", { key: "?", shiftKey: true, bubbles: true, cancelable: true }));
+		selectEl.dispatchEvent(new KeyboardEvent("keydown", { key: "?", shiftKey: true, bubbles: true, cancelable: true }));
+		editableEl.dispatchEvent(new KeyboardEvent("keydown", { key: "?", shiftKey: true, bubbles: true, cancelable: true }));
+		expect(openModalSpy).toHaveBeenCalledTimes(2);
+
+		await view.onClose();
+		contentEl.remove();
+		plugin.onunload();
 	});
 });

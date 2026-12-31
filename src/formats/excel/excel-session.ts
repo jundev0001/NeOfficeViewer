@@ -11,6 +11,7 @@ import {
 	type ViewerThemeMode,
 } from "../../contracts/types";
 import { renderOoxmlChartToSvg } from "../../core/ooxml-charts";
+import { t } from "../../i18n";
 import { clamp, clearElement, copyTextToClipboard, createSafeMediaUrl, makeBtn, makeEl, revokeBlobUrls } from "../../utils/dom";
 import {
 	computeSelectionStats,
@@ -109,8 +110,8 @@ export class ExcelRenderSession implements FormatRenderSession {
 		const filterWrap = makeEl(doc, "div", "ne-excel-filter-wrap");
 		this.filterInputEl = makeEl(doc, "input", "ne-excel-filter-input", undefined, {
 			type: "search",
-			placeholder: "Filter rows...",
-			"aria-label": "Filter rows",
+			placeholder: t("excel.filterPlaceholder"),
+			"aria-label": t("excel.filterAria"),
 		});
 		this.filterCountEl = makeEl(doc, "span", "ne-excel-filter-count ne-excel-hidden", undefined, {
 			"aria-live": "polite",
@@ -130,7 +131,7 @@ export class ExcelRenderSession implements FormatRenderSession {
 				onFilterInput();
 			}
 		});
-		this.figuresToggleBtnEl = makeBtn(doc, "ne-excel-btn ne-excel-figures-btn ne-excel-hidden", "Sheet charts & figures", () => {
+		this.figuresToggleBtnEl = makeBtn(doc, "ne-excel-btn ne-excel-figures-btn ne-excel-hidden", t("excel.figures"), () => {
 			this.figuresOpen = !this.figuresOpen;
 			this.figuresDrawerEl.classList.toggle("ne-excel-hidden", !this.figuresOpen);
 			this.figuresToggleBtnEl.classList.toggle("is-active", this.figuresOpen);
@@ -144,12 +145,12 @@ export class ExcelRenderSession implements FormatRenderSession {
 		};
 		actionsGroup.append(
 			filterWrap,
-			makeBtn(doc, "ne-excel-btn ne-excel-copy-md-btn", "Copy as Markdown table", copySel(rangeToMarkdownTable, "Copied selection as Markdown table.")),
-			makeBtn(doc, "ne-excel-btn ne-excel-copy-tsv-btn", "Copy as TSV", copySel(rangeToTsv, "Copied selection as TSV.")),
-			makeBtn(doc, "ne-excel-btn ne-excel-copy-embed-btn", "Copy range embed link", copySel((s, r) => {
+			makeBtn(doc, "ne-excel-btn ne-excel-copy-md-btn", t("excel.copyMarkdown"), copySel(rangeToMarkdownTable, t("excel.copiedMarkdown"))),
+			makeBtn(doc, "ne-excel-btn ne-excel-copy-tsv-btn", t("excel.copyTsv"), copySel(rangeToTsv, t("excel.copiedTsv"))),
+			makeBtn(doc, "ne-excel-btn ne-excel-copy-embed-btn", t("excel.copyEmbedLink"), copySel((s, r) => {
 				const projected = this.getProjectedSelectionRange(r);
 				return projected ? formatRangeEmbedLink(this.filePath, s.name, projected) : null;
-			}, "Copied range embed link.")),
+			}, t("excel.copiedEmbedLink"))),
 			this.figuresToggleBtnEl
 		);
 		topBar.append(this.addressBadgeEl, makeEl(doc, "span", "ne-excel-fx-label", "Fx"), this.formulaValueEl, actionsGroup);
@@ -184,12 +185,12 @@ export class ExcelRenderSession implements FormatRenderSession {
 		} else {
 			this.grid = null;
 			this.filterInputEl.disabled = true;
-			mainArea.appendChild(makeEl(doc, "div", "ne-excel-empty", "No worksheets found in this workbook."));
+			mainArea.appendChild(makeEl(doc, "div", "ne-excel-empty", t("excel.noSheets")));
 		}
 
 		this.figuresDrawerEl = makeEl(doc, "aside", "ne-excel-figures-drawer ne-excel-hidden");
 		this.figuresBodyEl = makeEl(doc, "div", "ne-excel-figures-body");
-		this.figuresDrawerEl.append(makeEl(doc, "div", "ne-excel-figures-header", "Sheet charts & figures"), this.figuresBodyEl);
+		this.figuresDrawerEl.append(makeEl(doc, "div", "ne-excel-figures-header", t("excel.figures")), this.figuresBodyEl);
 		mainArea.appendChild(this.figuresDrawerEl);
 
 		this.rootEl.append(topBar, mainArea, footerBar);
@@ -307,7 +308,7 @@ export class ExcelRenderSession implements FormatRenderSession {
 			return;
 		}
 		this.figuresToggleBtnEl.classList.remove("ne-excel-hidden");
-		this.figuresToggleBtnEl.textContent = `Sheet charts & figures (${totalCount})`;
+		this.figuresToggleBtnEl.textContent = t("excel.figuresCount", { count: totalCount });
 		const doc = this.figuresBodyEl.ownerDocument;
 		for (const chart of sheet.charts) {
 			const card = makeEl(doc, "figure", "ne-excel-figure-card ne-office-paper");
