@@ -1813,6 +1813,20 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 		expect(toolbar.isOverflowOpen()).toBe(false);
 		expect(document.activeElement).toBe(overflowBtn);
 
+		// Opening search closes overflow, and outside inputs keep Home/End/Arrow navigation
+		overflowBtn?.click();
+		expect(toolbar.isOverflowOpen()).toBe(true);
+		const externalInput = document.createElement("input");
+		host.appendChild(externalInput);
+		externalInput.focus();
+		const homeEvt = new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true });
+		externalInput.dispatchEvent(homeEvt);
+		expect(homeEvt.defaultPrevented).toBe(false);
+		expect(document.activeElement).toBe(externalInput);
+		toolbar.openSearch();
+		expect(toolbar.isOverflowOpen()).toBe(false);
+		externalInput.remove();
+
 		toolbar.destroy();
 		host.remove();
 	});

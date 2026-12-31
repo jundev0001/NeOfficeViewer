@@ -235,7 +235,17 @@ export class ViewerToolbar {
 			this.closeOverflow();
 		};
 		this.onDocKeyDown = (evt: KeyboardEvent) => {
-			this.handleOpenOverflowKeyDown(evt);
+			if (!this.overflowOpen) return;
+			const target = evt.target as Node | null;
+			if (evt.key === "Escape") {
+				evt.preventDefault();
+				evt.stopPropagation();
+				this.closeOverflow(Boolean(target && this.overflowWrapEl.contains(target)));
+				return;
+			}
+			if (target && this.overflowWrapEl.contains(target)) {
+				this.handleOpenOverflowKeyDown(evt);
+			}
 		};
 	}
 
@@ -362,6 +372,7 @@ export class ViewerToolbar {
 	}
 
 	openSearch(): void {
+		this.closeOverflow(false);
 		this.searchOpen = true;
 		this.searchBarEl.removeClass("ne-office-hidden");
 		this.searchToggleBtnEl.addClass("is-active");
