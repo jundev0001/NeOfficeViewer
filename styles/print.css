@@ -1,0 +1,69 @@
+/* NeOfficeViewer — Print / Save-as-PDF Stylesheet */
+@media print {
+	/* Hide viewer chrome */
+	.ne-office-view .ne-office-toolbar,
+	.ne-office-view .ne-office-outline,
+	.ne-office-view .ne-ppt-rail,
+	.ne-office-view .ne-ppt-nav-bar,
+	.ne-office-view .ne-ppt-focus-floating-bar,
+	.ne-office-view .ne-excel-formula-bar,
+	.ne-office-view .ne-excel-footer-bar,
+	.ne-office-view .ne-hwp-subbar,
+	.ne-office-view .ne-hwp-table-copy-btn,
+	.ne-office-view .ne-tiff-controls,
+	.ne-office-view .ne-tiff-thumbnails,
+	.ne-office-view .ne-word-meta-bar {
+		display: none;
+	}
+
+	/* Expand viewport and stage for clean page flow */
+	.ne-office-view,
+	.ne-office-view .ne-office-body,
+	.ne-office-view .ne-office-viewport,
+	.ne-office-view .ne-office-stage,
+	.ne-office-view .ne-ppt-root,
+	.ne-office-view .ne-ppt-slide-viewport,
+	.ne-office-view .ne-hwp-pages,
+	.ne-office-view .ne-tiff-stage {
+		overflow: visible;
+		height: auto;
+		max-height: none;
+		background-color: #ffffff;
+		padding: 0;
+	}
+
+	/* Neutralize paper drop shadows and Smart Dark Mode inversion for printing */
+	.ne-office-view .ne-office-paper {
+		box-shadow: none;
+	}
+
+	.ne-office-view.ne-office-smart-dark .ne-office-paper,
+	.ne-office-view .ne-office-smart-dark .ne-office-paper,
+	.ne-office-view .ne-office-smart-dark .ne-office-paper.ne-hwp-page-paper,
+	.ne-office-view .ne-office-smart-dark .ne-office-paper.ne-hwp-continuous-paper,
+	.ne-office-view .ne-office-smart-dark .ne-office-paper.ne-tiff-paper,
+	.ne-office-view.ne-office-smart-dark .ne-office-paper img,
+	.ne-office-view.ne-office-smart-dark .ne-office-paper canvas,
+	.ne-office-view.ne-office-smart-dark .ne-office-paper .ne-preserve-color,
+	.ne-office-view.ne-office-smart-dark .ne-office-paper svg.ne-chart,
+	.ne-office-view.ne-office-smart-dark .ne-office-paper svg.ne-smartart,
+	.ne-office-view .ne-office-smart-dark .ne-office-paper img,
+	.ne-office-view .ne-office-smart-dark .ne-office-paper canvas,
+	.ne-office-view .ne-office-smart-dark .ne-office-paper .ne-preserve-color,
+	.ne-office-view .ne-office-smart-dark .ne-office-paper svg.ne-chart,
+	.ne-office-view .ne-office-smart-dark .ne-office-paper svg.ne-smartart,
+	.ne-office-view .ne-office-smart-dark .ne-hwp-page-svg image,
+	.ne-office-view .ne-office-smart-dark .ne-hwp-flow-image {
+		filter: none;
+		box-shadow: none;
+	}
+
+	/* Avoid splitting document pages, slides, and TIFF frames across printed sheets */
+	.ne-office-view .ne-word-page,
+	.ne-office-view .ne-hwp-page-card,
+	.ne-office-view .ne-ppt-slide-frame,
+	.ne-office-view .ne-tiff-paper {
+		break-inside: avoid;
+		page-break-inside: avoid;
+	}
+}

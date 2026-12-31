@@ -30,6 +30,7 @@ export interface NeOfficeViewerSettings {
 	defaultWordLayout: WordLayoutMode;
 	enableMathClickCopy: boolean;
 	enableHoverPreview: boolean;
+	rememberDocumentState: boolean;
 	enableBackgroundSearchIndex: boolean;
 	maxIndexFileSizeMB: number;
 	pptShowThumbnails: boolean;
@@ -48,6 +49,7 @@ export const DEFAULT_SETTINGS: Readonly<NeOfficeViewerSettings> = {
 	defaultWordLayout: "page",
 	enableMathClickCopy: true,
 	enableHoverPreview: true,
+	rememberDocumentState: true,
 	enableBackgroundSearchIndex: true,
 	maxIndexFileSizeMB: DEFAULT_MAX_INDEX_FILE_SIZE_MB,
 	pptShowThumbnails: true,
@@ -64,6 +66,7 @@ type BooleanSettingKey =
 	| "enableTiff"
 	| "enableMathClickCopy"
 	| "enableHoverPreview"
+	| "rememberDocumentState"
 	| "enableBackgroundSearchIndex";
 
 type SettingKey = keyof NeOfficeViewerSettings;
@@ -118,6 +121,10 @@ export function mergeSettings(saved: Partial<NeOfficeViewerSettings> | null | un
 	const merged: NeOfficeViewerSettings = { ...DEFAULT_SETTINGS, ...(saved ?? {}) };
 	merged.defaultThemeMode = merged.defaultThemeMode === "smart-dark" ? "smart-dark" : "original";
 	merged.defaultWordLayout = merged.defaultWordLayout === "continuous" ? "continuous" : "page";
+	merged.rememberDocumentState =
+		typeof merged.rememberDocumentState === "boolean"
+			? merged.rememberDocumentState
+			: DEFAULT_SETTINGS.rememberDocumentState;
 	merged.maxIndexFileSizeMB = sanitizeMaxIndexFileSizeMB(merged.maxIndexFileSizeMB);
 	merged.companionNoteFolder = sanitizeCompanionNoteFolder(merged.companionNoteFolder);
 	return merged;
@@ -207,6 +214,11 @@ export class NeOfficeSettingTab extends PluginSettingTab {
 						name: t("settings.enableHoverPreview.name"),
 						desc: t("settings.enableHoverPreview.desc"),
 						control: { type: "toggle", key: "enableHoverPreview", defaultValue: true },
+					},
+					{
+						name: t("settings.rememberDocumentState.name"),
+						desc: t("settings.rememberDocumentState.desc"),
+						control: { type: "toggle", key: "rememberDocumentState", defaultValue: true },
 					},
 				],
 			},
@@ -308,6 +320,12 @@ export class NeOfficeSettingTab extends PluginSettingTab {
 		]);
 		this.addToggle(containerEl, "enableMathClickCopy", "settings.enableMathClickCopy.name", "settings.enableMathClickCopy.desc");
 		this.addToggle(containerEl, "enableHoverPreview", "settings.enableHoverPreview.name", "settings.enableHoverPreview.desc");
+		this.addToggle(
+			containerEl,
+			"rememberDocumentState",
+			"settings.rememberDocumentState.name",
+			"settings.rememberDocumentState.desc"
+		);
 
 		new Setting(containerEl).setName(t("settings.sectionSearch")).setHeading();
 		this.addToggle(

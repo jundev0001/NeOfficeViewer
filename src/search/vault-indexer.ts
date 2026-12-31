@@ -246,6 +246,7 @@ export class VaultOfficeIndexer {
 		this.skippedOversizedLimits.delete(path);
 		await this.host.cache.deleteIndexRecord(path);
 		await this.host.cache.deleteParsedByPath(path);
+		await this.host.cache.deleteDocState(path);
 	}
 
 	async handleFileRenamed(oldPath: string, file: TFile): Promise<void> {
@@ -255,6 +256,7 @@ export class VaultOfficeIndexer {
 		this.skippedOversizedLimits.delete(file.path);
 		await this.host.cache.deleteIndexRecord(oldPath);
 		await this.host.cache.deleteParsedByPath(oldPath);
+		await this.host.cache.deleteDocState(oldPath);
 	}
 
 	handleFileChanged(file: TFile): void {

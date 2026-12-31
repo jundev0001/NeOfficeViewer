@@ -403,7 +403,9 @@ interface MockVaultHarness {
 	folders: Set<string>;
 	openLinkTextMock: ReturnType<typeof vi.fn>;
 	openFileMock: ReturnType<typeof vi.fn>;
+	getLeafMock: ReturnType<typeof vi.fn>;
 	createMock: ReturnType<typeof vi.fn>;
+	appendMock: ReturnType<typeof vi.fn>;
 	readBinaryMock: ReturnType<typeof vi.fn>;
 	fileMenuListeners: Array<(menu: Menu, file: TFile) => void>;
 	addBinaryFile: (path: string, bytes: Uint8Array, mtime?: number) => TFile;
@@ -416,6 +418,7 @@ function createMockVaultHarness(): MockVaultHarness {
 	const fileMenuListeners: Array<(menu: Menu, file: TFile) => void> = [];
 	const openLinkTextMock = vi.fn().mockResolvedValue(undefined);
 	const openFileMock = vi.fn().mockResolvedValue(undefined);
+	const getLeafMock = vi.fn((_newLeaf?: boolean | string) => ({ openFile: openFileMock }));
 
 	const readBinaryMock = vi.fn((file: TFile): Promise<ArrayBuffer> => {
 		const entry = files.get(file.path);
@@ -429,6 +432,15 @@ function createMockVaultHarness(): MockVaultHarness {
 		const created = createMockTFile(path, Date.now(), content.length);
 		files.set(created.path, { file: created, text: content });
 		return Promise.resolve(created);
+	});
+
+	const appendMock = vi.fn((file: TFile, data: string): Promise<void> => {
+		const entry = files.get(file.path);
+		if (!entry || entry.text === undefined) {
+			return Promise.reject(new Error(`Text not found: ${file.path}`));
+		}
+		entry.text += data;
+		return Promise.resolve();
 	});
 
 	const addBinaryFile = (path: string, bytes: Uint8Array, mtime = 1000): TFile => {
@@ -463,6 +475,7 @@ function createMockVaultHarness(): MockVaultHarness {
 				return Promise.resolve();
 			}),
 			create: createMock,
+			append: appendMock,
 			read: vi.fn((file: TFile): Promise<string> => {
 				const entry = files.get(file.path);
 				if (entry?.text === undefined) {
@@ -497,7 +510,7 @@ function createMockVaultHarness(): MockVaultHarness {
 		},
 		workspace: {
 			openLinkText: openLinkTextMock,
-			getLeaf: vi.fn(() => ({ openFile: openFileMock })),
+			getLeaf: getLeafMock,
 			getActiveViewOfType: vi.fn(() => null),
 			getActiveFile: vi.fn(() => null),
 			onLayoutReady: vi.fn((_cb: () => void) => {
@@ -518,7 +531,9 @@ function createMockVaultHarness(): MockVaultHarness {
 		folders,
 		openLinkTextMock,
 		openFileMock,
+		getLeafMock,
 		createMock,
+		appendMock,
 		readBinaryMock,
 		fileMenuListeners,
 		addBinaryFile,
@@ -1264,6 +1279,7 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 		expect(stylesCss).toContain(".ne-vault-search-modal");
 		expect(stylesCss).toContain(".ne-hwp-root");
 		expect(stylesCss).toContain(".ne-excel-root");
+		expect(stylesCss).toContain("@media print");
 
 		// Obsidian Scorecard CSS compatibility guards (0 warnings on community.obsidian.md).
 		expect(stylesCss).not.toMatch(/!important/i);
@@ -1571,8 +1587,10 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 			onToggleThemeMode: vi.fn(),
 			onCopyLocationLink: vi.fn(),
 			onCopyCitedQuote: vi.fn(),
+			onAppendQuoteToCompanion: vi.fn(),
 			onCopyMarkdown: vi.fn(),
 			onCreateCompanionNote: vi.fn(),
+			onPrint: vi.fn(),
 			onOpenDefaultApp: vi.fn(),
 		};
 
@@ -1586,7 +1604,7 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 		);
 
 		expect(secondaryWrap).not.toBeNull();
-		expect(secondaryWrap?.querySelectorAll("button.ne-office-btn")).toHaveLength(5);
+		expect(secondaryWrap?.querySelectorAll("button.ne-office-btn")).toHaveLength(7);
 		expect(overflowWrap).not.toBeNull();
 		expect(overflowBtn).not.toBeNull();
 		expect(overflowBtn?.getAttribute("aria-label")).toBe("More actions");
@@ -1595,7 +1613,7 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 		expect(overflowMenu?.getAttribute("role")).toBe("menu");
 		expect(overflowMenu?.classList.contains("ne-office-hidden")).toBe(true);
 		expect(toolbar.isOverflowOpen()).toBe(false);
-		expect(overflowItems).toHaveLength(5);
+		expect(overflowItems).toHaveLength(7);
 
 		// Toggle button opens and closes the overflow menu
 		overflowBtn?.click();
@@ -1608,7 +1626,7 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 		expect(overflowMenu?.classList.contains("ne-office-hidden")).toBe(true);
 		expect(overflowBtn?.getAttribute("aria-expanded")).toBe("false");
 
-		// Each overflow menu item invokes its callback (including shiftKey on location link) and closes the menu
+		// Each overflow menu item invokes its callback (including shiftKey on location link & companion note) and closes the menu
 		overflowBtn?.click();
 		overflowItems[0]?.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: false }));
 		expect(callbacks.onCopyLocationLink).toHaveBeenLastCalledWith(false);
@@ -1626,20 +1644,35 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 
 		overflowBtn?.click();
 		overflowItems[2]?.click();
-		expect(callbacks.onCopyMarkdown).toHaveBeenCalledTimes(1);
+		expect(callbacks.onAppendQuoteToCompanion).toHaveBeenCalledTimes(1);
 		expect(toolbar.isOverflowOpen()).toBe(false);
 
 		overflowBtn?.click();
 		overflowItems[3]?.click();
-		expect(callbacks.onCreateCompanionNote).toHaveBeenCalledTimes(1);
+		expect(callbacks.onCopyMarkdown).toHaveBeenCalledTimes(1);
 		expect(toolbar.isOverflowOpen()).toBe(false);
 
 		overflowBtn?.click();
-		overflowItems[4]?.click();
+		overflowItems[4]?.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: false }));
+		expect(callbacks.onCreateCompanionNote).toHaveBeenLastCalledWith(false);
+		expect(toolbar.isOverflowOpen()).toBe(false);
+
+		overflowBtn?.click();
+		overflowItems[4]?.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
+		expect(callbacks.onCreateCompanionNote).toHaveBeenLastCalledWith(true);
+		expect(toolbar.isOverflowOpen()).toBe(false);
+
+		overflowBtn?.click();
+		overflowItems[5]?.click();
+		expect(callbacks.onPrint).toHaveBeenCalledTimes(1);
+		expect(toolbar.isOverflowOpen()).toBe(false);
+
+		overflowBtn?.click();
+		overflowItems[6]?.click();
 		expect(callbacks.onOpenDefaultApp).toHaveBeenCalledTimes(1);
 		expect(toolbar.isOverflowOpen()).toBe(false);
 
-		// showMarkdownActions: false hides the 4 markdown-dependent overflow items (matching desktop buttons)
+		// showMarkdownActions: false hides the 5 markdown-dependent overflow items while Print and Open in default app stay visible
 		const baseState: ViewerToolbarState = {
 			formatBadge: "TIFF",
 			themeMode: "original",
@@ -1655,8 +1688,9 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 			matchCount: 0,
 		};
 		toolbar.updateState(baseState);
-		expect(overflowItems.slice(0, 4).every((el) => el.classList.contains("ne-office-hidden"))).toBe(true);
-		expect(overflowItems[4]?.classList.contains("ne-office-hidden")).toBe(false);
+		expect(overflowItems.slice(0, 5).every((el) => el.classList.contains("ne-office-hidden"))).toBe(true);
+		expect(overflowItems[5]?.classList.contains("ne-office-hidden")).toBe(false);
+		expect(overflowItems[6]?.classList.contains("ne-office-hidden")).toBe(false);
 
 		toolbar.updateState({ ...baseState, formatBadge: "PPTX", showMarkdownActions: true });
 		expect(overflowItems.every((el) => !el.classList.contains("ne-office-hidden"))).toBe(true);
@@ -1713,8 +1747,10 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 			onToggleThemeMode: vi.fn(),
 			onCopyLocationLink: vi.fn(),
 			onCopyCitedQuote: vi.fn(),
+			onAppendQuoteToCompanion: vi.fn(),
 			onCopyMarkdown: vi.fn(),
 			onCreateCompanionNote: vi.fn(),
+			onPrint: vi.fn(),
 			onOpenDefaultApp: vi.fn(),
 		};
 
@@ -1730,7 +1766,7 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 		expect(searchCountEl?.getAttribute("aria-atomic")).toBe("true");
 		expect(overflowBtn).not.toBeNull();
 		expect(overflowMenu).not.toBeNull();
-		expect(overflowItems).toHaveLength(5);
+		expect(overflowItems).toHaveLength(7);
 
 		// ArrowDown on closed trigger opens menu and focuses the first visible menuitem
 		overflowBtn?.focus();
@@ -1742,14 +1778,14 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 		overflowItems[0]?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
 		expect(document.activeElement).toBe(overflowItems[1]);
 		overflowItems[1]?.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
-		expect(document.activeElement).toBe(overflowItems[4]);
-		overflowItems[4]?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+		expect(document.activeElement).toBe(overflowItems[6]);
+		overflowItems[6]?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
 		expect(document.activeElement).toBe(overflowItems[0]);
 
 		// ArrowUp wraps to last; Home jumps back to first
 		overflowItems[0]?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
-		expect(document.activeElement).toBe(overflowItems[4]);
-		overflowItems[4]?.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+		expect(document.activeElement).toBe(overflowItems[6]);
+		overflowItems[6]?.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
 		expect(document.activeElement).toBe(overflowItems[0]);
 
 		// Escape closes menu and restores focus back to the overflow trigger button
@@ -1761,10 +1797,10 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 		// ArrowUp on closed trigger opens menu and focuses the last visible menuitem
 		overflowBtn?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
 		expect(toolbar.isOverflowOpen()).toBe(true);
-		expect(document.activeElement).toBe(overflowItems[4]);
+		expect(document.activeElement).toBe(overflowItems[6]);
 
 		// Tab closes menu cleanly without throwing
-		overflowItems[4]?.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+		overflowItems[6]?.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
 		expect(toolbar.isOverflowOpen()).toBe(false);
 
 		// Enter / Space on trigger opens menu and focuses first visible item
@@ -1799,17 +1835,19 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 		overflowBtn?.focus();
 		overflowBtn?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
 		expect(toolbar.isOverflowOpen()).toBe(true);
-		expect(document.activeElement).toBe(overflowItems[4]);
+		expect(document.activeElement).toBe(overflowItems[5]);
 
-		overflowItems[4]?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
-		expect(document.activeElement).toBe(overflowItems[4]);
-		overflowItems[4]?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
-		expect(document.activeElement).toBe(overflowItems[4]);
-		overflowItems[4]?.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
-		expect(document.activeElement).toBe(overflowItems[4]);
-		overflowItems[4]?.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
-		expect(document.activeElement).toBe(overflowItems[4]);
-		overflowItems[4]?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+		overflowItems[5]?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+		expect(document.activeElement).toBe(overflowItems[6]);
+		overflowItems[6]?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+		expect(document.activeElement).toBe(overflowItems[5]);
+		overflowItems[5]?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+		expect(document.activeElement).toBe(overflowItems[6]);
+		overflowItems[6]?.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+		expect(document.activeElement).toBe(overflowItems[5]);
+		overflowItems[5]?.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+		expect(document.activeElement).toBe(overflowItems[6]);
+		overflowItems[6]?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 		expect(toolbar.isOverflowOpen()).toBe(false);
 		expect(document.activeElement).toBe(overflowBtn);
 
@@ -1951,6 +1989,151 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 		editableEl.dispatchEvent(new KeyboardEvent("keydown", { key: "?", shiftKey: true, bubbles: true, cancelable: true }));
 		expect(openModalSpy).toHaveBeenCalledTimes(2);
 
+		await view.onClose();
+		contentEl.remove();
+		plugin.onunload();
+	});
+
+	it("17. persists per-document state memory, appends cited quotes to companion notes, opens split companion notes, prints, and registers Wave 3 commands", async () => {
+		const harness = createMockVaultHarness();
+		const pptFile = harness.addBinaryFile("decks/deck.pptx", pptxBytes, 100);
+
+		const plugin = new NeOfficeViewerPlugin(harness.app, {
+			id: "ne-office-viewer",
+			name: "NeOfficeViewer",
+			version: "0.1.0",
+			minAppVersion: "1.5.0",
+			author: "jundev0001",
+			description: "Test",
+		});
+
+		const registeredCommands: Command[] = [];
+		vi.spyOn(plugin, "addCommand").mockImplementation((cmd: Command) => {
+			registeredCommands.push(cmd);
+			return cmd;
+		});
+
+		await plugin.onload();
+
+		// Verify all 3 new Wave 3 Command Palette commands are registered
+		const openSplitCmd = registeredCommands.find((cmd) => cmd.id === "open-companion-note-split");
+		const appendQuoteCmd = registeredCommands.find((cmd) => cmd.id === "append-quote-to-companion");
+		const printCmd = registeredCommands.find((cmd) => cmd.id === "print-office-document");
+		expect(openSplitCmd?.name).toBe(t("command.openCompanionSplit"));
+		expect(appendQuoteCmd?.name).toBe(t("command.appendQuoteToCompanion"));
+		expect(printCmd?.name).toBe(t("command.printDocument"));
+		expect(openSplitCmd?.checkCallback?.(true)).toBe(false);
+		expect(appendQuoteCmd?.checkCallback?.(true)).toBe(false);
+		expect(printCmd?.checkCallback?.(true)).toBe(false);
+
+		vi.stubGlobal("activeDocument", document);
+		const view = new NeOfficeFileView({} as WorkspaceLeaf, plugin);
+		const contentEl = enhanceObsidianElement(document.createElement("div"));
+		document.body.appendChild(contentEl);
+		Object.assign(view, { app: harness.app, contentEl, file: pptFile });
+		await view.onOpen();
+
+		// 1) Open deck.pptx, navigate to Slide 3, zoom to 1.5, toggle Smart Dark Mode, unload -> saved in cache
+		await view.onLoadFile(pptFile);
+		expect(contentEl.querySelector("[data-active-slide]")?.getAttribute("data-active-slide")).toBe("1");
+
+		view.setEphemeralState({ subpath: "#slide=3" });
+		expect(contentEl.querySelector("[data-active-slide]")?.getAttribute("data-active-slide")).toBe("3");
+		view.setZoom(1.5);
+		expect(contentEl.querySelector(".ne-office-zoom-label")?.textContent).toBe("150%");
+		view.toggleThemeMode();
+		expect(contentEl.querySelector(".ne-office-viewport")?.classList.contains("ne-office-smart-dark")).toBe(true);
+
+		await view.onUnloadFile(pptFile);
+
+		const saved = await plugin.cache.getDocState("decks/deck.pptx");
+		expect(saved).not.toBeNull();
+		expect(saved).toMatchObject({
+			path: "decks/deck.pptx",
+			subpath: "#slide=3",
+			zoom: 1.5,
+			themeMode: "smart-dark",
+		});
+
+		// 2) Reopen deck.pptx -> restores Slide 3, zoom 1.5, and smart-dark
+		await view.onLoadFile(pptFile);
+		expect(contentEl.querySelector("[data-active-slide]")?.getAttribute("data-active-slide")).toBe("3");
+		expect(contentEl.querySelector("[data-active-slide]")?.textContent).toContain("Release Checklist");
+		expect(contentEl.querySelector(".ne-office-zoom-label")?.textContent).toBe("150%");
+		expect(
+			contentEl.querySelector<HTMLElement>(".ne-office-viewport")?.style.getPropertyValue("--ne-office-zoom")
+		).toBe("1.5");
+		expect(contentEl.querySelector(".ne-office-viewport")?.classList.contains("ne-office-smart-dark")).toBe(true);
+		expect(contentEl.querySelector(".ne-ppt-root")?.getAttribute("data-theme-mode")).toBe("smart-dark");
+
+		// 3) Reopen with explicit setEphemeralState({ subpath: "#slide=2" }) -> deep-link overrides saved Slide 3
+		await view.onUnloadFile(pptFile);
+		view.setEphemeralState({ subpath: "#slide=2" });
+		await view.onLoadFile(pptFile);
+		expect(contentEl.querySelector("[data-active-slide]")?.getAttribute("data-active-slide")).toBe("2");
+		expect(contentEl.querySelector("[data-active-slide]")?.textContent).toContain("Architecture Deep Dive");
+
+		// 4) Disable rememberDocumentState -> opens at default Slide 1, zoom 100%, and original theme
+		plugin.settings.rememberDocumentState = false;
+		await view.onUnloadFile(pptFile);
+		await view.onLoadFile(pptFile);
+		expect(contentEl.querySelector("[data-active-slide]")?.getAttribute("data-active-slide")).toBe("1");
+		expect(contentEl.querySelector("[data-active-slide]")?.textContent).toContain("Agenda Overview");
+		expect(contentEl.querySelector(".ne-office-zoom-label")?.textContent).toBe("100%");
+		expect(contentEl.querySelector(".ne-office-viewport")?.classList.contains("ne-office-smart-dark")).toBe(false);
+		expect(contentEl.querySelector(".ne-ppt-root")?.getAttribute("data-theme-mode")).toBe("original");
+
+		// 5) Open companion note in split mode & append cited quote without overwriting existing content
+		const getActiveViewSpy = vi
+			.spyOn(harness.app.workspace, "getActiveViewOfType")
+			.mockReturnValue(view);
+		expect(openSplitCmd?.checkCallback?.(true)).toBe(true);
+		expect(appendQuoteCmd?.checkCallback?.(true)).toBe(true);
+		expect(printCmd?.checkCallback?.(true)).toBe(true);
+
+		openSplitCmd?.checkCallback?.(false);
+		await vi.waitFor(() => {
+			expect(harness.files.has("decks/deck.md")).toBe(true);
+		});
+		expect(harness.getLeafMock).toHaveBeenCalledWith("split");
+
+		const companionEntry = harness.files.get("decks/deck.md");
+		expect(companionEntry).toBeDefined();
+		if (companionEntry && companionEntry.text !== undefined) {
+			companionEntry.text = `${companionEntry.text}\n## My Personal Study Notes\nKeep this intact.\n`;
+		}
+
+		view.setEphemeralState({ subpath: "#slide=2" });
+		const appended = await view.appendCurrentQuoteToCompanion("none");
+		expect(appended).toBe(true);
+		const updatedCompanion = harness.files.get("decks/deck.md")?.text ?? "";
+		expect(updatedCompanion).toContain("Keep this intact.");
+		expect(updatedCompanion).toContain("> [!quote] [[decks/deck.pptx#slide=2|deck.pptx · Slide 2]]");
+		expect(updatedCompanion).toContain("Architecture Deep Dive");
+
+		// 6) printDocument() and print-office-document command invoke window.print()
+		const originalPrintDescriptor = Object.getOwnPropertyDescriptor(window, "print");
+		const printMock = vi.fn();
+		Object.defineProperty(window, "print", {
+			value: printMock,
+			configurable: true,
+			writable: true,
+		});
+		try {
+			expect(view.printDocument()).toBe(true);
+			expect(printMock).toHaveBeenCalledTimes(1);
+
+			printCmd?.checkCallback?.(false);
+			expect(printMock).toHaveBeenCalledTimes(2);
+		} finally {
+			if (originalPrintDescriptor) {
+				Object.defineProperty(window, "print", originalPrintDescriptor);
+			} else {
+				delete (window as unknown as { print?: unknown }).print;
+			}
+		}
+
+		getActiveViewSpy.mockRestore();
 		await view.onClose();
 		contentEl.remove();
 		plugin.onunload();

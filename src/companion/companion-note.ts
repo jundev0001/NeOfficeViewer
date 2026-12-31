@@ -15,9 +15,16 @@ import { sanitizeCompanionNoteFolder, type NeOfficeViewerSettings } from "../set
 import { promptForDocumentPassword } from "../ui/password-modal";
 import { clamp } from "../utils/dom";
 
+export type CompanionOpenMode = "tab" | "split" | "none";
 export interface CompanionHostContext { readonly app: App; readonly registry: AdapterRegistry; readonly settings: NeOfficeViewerSettings }
 export interface CompanionExtractionData { outline: DocumentOutlineItem[]; markdown: string }
 export interface CompanionNoteResult { status: "created" | "opened"; file: TFile; path: string }
+export interface AppendQuoteResult {
+	file: TFile;
+	path: string;
+	callout: string;
+	status: "created" | "opened";
+}
 export interface FormatCompanionNoteOptions {
 	filePath: string;
 	basename: string;
@@ -223,12 +230,80 @@ export async function extractDocumentForCompanion(
 	}
 }
 
+async function openCompanionLeaf(
+	app: App,
+	file: TFile,
+	openMode: CompanionOpenMode,
+	openInNewLeaf: boolean
+): Promise<void> {
+	if (openMode === "none") return;
+	if (openMode === "split") {
+		await app.workspace.getLeaf("split").openFile(file);
+		return;
+	}
+	await app.workspace.getLeaf(openInNewLeaf).openFile(file);
+}
+
+function buildQuoteAppendChunk(existing: string | null, callout: string): string {
+	if (existing === null) return `\n\n${callout}\n`;
+	if (existing.length === 0) return `${callout}\n`;
+	if (/\r?\n\r?\n$/.test(existing)) return `${callout}\n`;
+	if (/\r?\n$/.test(existing)) return `\n${callout}\n`;
+	return `\n\n${callout}\n`;
+}
+
+async function readVaultText(
+	vault: { cachedRead?: (f: TFile) => Promise<string>; read?: (f: TFile) => Promise<string> },
+	file: TFile
+): Promise<string | null> {
+	try {
+		if (typeof vault.read === "function") return await vault.read(file);
+		if (typeof vault.cachedRead === "function") return await vault.cachedRead(file);
+	} catch {
+		return null;
+	}
+	return null;
+}
+
+async function appendCalloutToFile(app: App, targetFile: TFile, callout: string): Promise<void> {
+	const vault = app.vault as {
+		append?: (f: TFile, data: string) => Promise<void>;
+		process?: (f: TFile, fn: (data: string) => string) => Promise<string>;
+		read?: (f: TFile) => Promise<string>;
+		cachedRead?: (f: TFile) => Promise<string>;
+		modify?: (f: TFile, data: string) => Promise<void>;
+	};
+	if (typeof vault.append === "function") {
+		const existing = await readVaultText(vault, targetFile);
+		await vault.append(targetFile, buildQuoteAppendChunk(existing, callout));
+		return;
+	}
+	if (typeof vault.process === "function") {
+		await vault.process(targetFile, (data) => `${data}${buildQuoteAppendChunk(data, callout)}`);
+		return;
+	}
+	if (typeof vault.read === "function" && typeof vault.modify === "function") {
+		const data = await vault.read(targetFile);
+		await vault.modify(targetFile, `${data}${buildQuoteAppendChunk(data, callout)}`);
+		return;
+	}
+	throw new Error("Vault does not support appending to files.");
+}
+
 export async function createOrOpenCompanionNote(
 	host: CompanionHostContext,
 	file: TFile,
-	options?: { activeSession?: FormatRenderSession | null; openInNewLeaf?: boolean; extractedAtIso?: string }
+	options?: {
+		activeSession?: FormatRenderSession | null;
+		openInNewLeaf?: boolean;
+		openMode?: CompanionOpenMode;
+		extractedAtIso?: string;
+		silent?: boolean;
+	}
 ): Promise<CompanionNoteResult | null> {
 	try {
+		const openMode: CompanionOpenMode = options?.openMode ?? "tab";
+		const openInNewLeaf = options?.openInNewLeaf ?? true;
 		const { folder } = resolveCompanionNotePath(file, host.settings.companionNoteFolder);
 		const expectedRaw = formatLocationLink(file.path, { kind: "none" });
 		const expectedNorm = formatLocationLink(normalizePath(file.path), { kind: "none" });
@@ -246,8 +321,10 @@ export async function createOrOpenCompanionNote(
 				catch { content = null; }
 				const src = content !== null ? extractCompanionSourceFromMarkdown(content) : null;
 				if (src && (src === expectedRaw || src === expectedNorm)) {
-					new Notice(t("toast.companionNoteOpened", { path: existing.path }));
-					await host.app.workspace.getLeaf(options?.openInNewLeaf ?? true).openFile(existing);
+					if (!options?.silent) {
+						new Notice(t("toast.companionNoteOpened", { path: existing.path }));
+					}
+					await openCompanionLeaf(host.app, existing, openMode, openInNewLeaf);
 					return { status: "opened", file: existing, path: existing.path };
 				}
 			}
@@ -265,9 +342,49 @@ export async function createOrOpenCompanionNote(
 				extractedAtIso: options?.extractedAtIso, outline: extracted.outline, extractedMarkdown: extracted.markdown,
 			})
 		);
-		new Notice(t("toast.companionNoteCreated", { path: created.path }));
-		await host.app.workspace.getLeaf(options?.openInNewLeaf ?? true).openFile(created);
+		if (!options?.silent) {
+			new Notice(t("toast.companionNoteCreated", { path: created.path }));
+		}
+		await openCompanionLeaf(host.app, created, openMode, openInNewLeaf);
 		return { status: "created", file: created, path: created.path };
+	} catch {
+		new Notice(t("toast.companionNoteFailed"));
+		return null;
+	}
+}
+
+export async function appendQuoteToCompanionNote(
+	host: CompanionHostContext,
+	file: TFile,
+	quote: CitedQuoteOptions,
+	options?: {
+		activeSession?: FormatRenderSession | null;
+		openMode?: CompanionOpenMode;
+		extractedAtIso?: string;
+	}
+): Promise<AppendQuoteResult | null> {
+	const callout = formatCitedQuoteCallout(quote);
+	if (!callout) {
+		new Notice(t("toast.quoteUnavailable"));
+		return null;
+	}
+	try {
+		const resolved = await createOrOpenCompanionNote(host, file, {
+			activeSession: options?.activeSession,
+			openMode: "none",
+			extractedAtIso: options?.extractedAtIso,
+			silent: true,
+		});
+		if (!resolved) return null;
+		await appendCalloutToFile(host.app, resolved.file, callout);
+		await openCompanionLeaf(host.app, resolved.file, options?.openMode ?? "none", true);
+		new Notice(t("toast.quoteAppended", { path: resolved.path }));
+		return {
+			file: resolved.file,
+			path: resolved.path,
+			callout,
+			status: resolved.status,
+		};
 	} catch {
 		new Notice(t("toast.companionNoteFailed"));
 		return null;

@@ -21,8 +21,10 @@ export interface ViewerToolbarCallbacks {
 	onToggleThemeMode: () => void;
 	onCopyLocationLink?: (asEmbed: boolean) => void;
 	onCopyCitedQuote?: () => void;
+	onAppendQuoteToCompanion?: () => void;
 	onCopyMarkdown: () => void;
-	onCreateCompanionNote: () => void;
+	onCreateCompanionNote: (openSplit?: boolean) => void;
+	onPrint?: () => void;
 	onOpenDefaultApp: () => void;
 }
 
@@ -73,13 +75,16 @@ export class ViewerToolbar {
 	private readonly themeBtnEl: HTMLButtonElement;
 	private readonly copyLocationLinkBtnEl: HTMLButtonElement;
 	private readonly copyQuoteBtnEl: HTMLButtonElement;
+	private readonly appendQuoteBtnEl: HTMLButtonElement;
 	private readonly copyMarkdownBtnEl: HTMLButtonElement;
 	private readonly companionNoteBtnEl: HTMLButtonElement;
+	private readonly printBtnEl: HTMLButtonElement;
 	private readonly overflowWrapEl: HTMLElement;
 	private readonly overflowBtnEl: HTMLButtonElement;
 	private readonly overflowMenuEl: HTMLElement;
 	private readonly overflowCopyLocationItemEl: HTMLButtonElement;
 	private readonly overflowCopyQuoteItemEl: HTMLButtonElement;
+	private readonly overflowAppendQuoteItemEl: HTMLButtonElement;
 	private readonly overflowCopyMarkdownItemEl: HTMLButtonElement;
 	private readonly overflowCompanionNoteItemEl: HTMLButtonElement;
 	private readonly overflowItems: HTMLButtonElement[] = [];
@@ -151,13 +156,17 @@ export class ViewerToolbar {
 			callbacks.onCopyLocationLink?.(evt.shiftKey)
 		);
 		this.copyQuoteBtnEl = this.btn(secondary, "quote", t("toolbar.copyQuote"), () => callbacks.onCopyCitedQuote?.());
+		this.appendQuoteBtnEl = this.btn(secondary, "bookmark-plus", t("toolbar.appendQuoteToCompanion"), () =>
+			callbacks.onAppendQuoteToCompanion?.()
+		);
 		this.copyMarkdownBtnEl = this.btn(secondary, "clipboard-copy", t("toolbar.copyMarkdown"), callbacks.onCopyMarkdown);
 		this.companionNoteBtnEl = this.btn(
 			secondary,
 			"file-plus-2",
 			t("toolbar.createCompanionNote"),
-			callbacks.onCreateCompanionNote
+			(evt) => callbacks.onCreateCompanionNote(evt.shiftKey)
 		);
+		this.printBtnEl = this.btn(secondary, "printer", t("toolbar.print"), () => callbacks.onPrint?.());
 		this.btn(secondary, "external-link", t("toolbar.openInDefaultApp"), callbacks.onOpenDefaultApp);
 
 		this.overflowWrapEl = right.createDiv({ cls: "ne-office-overflow-wrap" });
@@ -216,6 +225,11 @@ export class ViewerToolbar {
 		this.overflowCopyQuoteItemEl = this.overflowItem("quote", t("toolbar.copyQuote"), () =>
 			callbacks.onCopyCitedQuote?.()
 		);
+		this.overflowAppendQuoteItemEl = this.overflowItem(
+			"bookmark-plus",
+			t("toolbar.appendQuoteToCompanion"),
+			() => callbacks.onAppendQuoteToCompanion?.()
+		);
 		this.overflowCopyMarkdownItemEl = this.overflowItem(
 			"clipboard-copy",
 			t("toolbar.copyMarkdown"),
@@ -224,8 +238,9 @@ export class ViewerToolbar {
 		this.overflowCompanionNoteItemEl = this.overflowItem(
 			"file-plus-2",
 			t("toolbar.createCompanionNote"),
-			callbacks.onCreateCompanionNote
+			(evt) => callbacks.onCreateCompanionNote(evt.shiftKey)
 		);
+		this.overflowItem("printer", t("toolbar.print"), () => callbacks.onPrint?.());
 		this.overflowItem("external-link", t("toolbar.openInDefaultApp"), callbacks.onOpenDefaultApp);
 
 		this.onDocPointerDown = (evt: Event) => {
@@ -425,10 +440,12 @@ export class ViewerToolbar {
 		const hideMarkdown = !state.showMarkdownActions;
 		this.copyLocationLinkBtnEl.toggleClass("ne-office-hidden", hideMarkdown);
 		this.copyQuoteBtnEl.toggleClass("ne-office-hidden", hideMarkdown);
+		this.appendQuoteBtnEl.toggleClass("ne-office-hidden", hideMarkdown);
 		this.copyMarkdownBtnEl.toggleClass("ne-office-hidden", hideMarkdown);
 		this.companionNoteBtnEl.toggleClass("ne-office-hidden", hideMarkdown);
 		this.overflowCopyLocationItemEl.toggleClass("ne-office-hidden", hideMarkdown);
 		this.overflowCopyQuoteItemEl.toggleClass("ne-office-hidden", hideMarkdown);
+		this.overflowAppendQuoteItemEl.toggleClass("ne-office-hidden", hideMarkdown);
 		this.overflowCopyMarkdownItemEl.toggleClass("ne-office-hidden", hideMarkdown);
 		this.overflowCompanionNoteItemEl.toggleClass("ne-office-hidden", hideMarkdown);
 
