@@ -1,3 +1,5 @@
+import { webcrypto } from "node:crypto";
+import * as CFB from "cfb";
 import { unzipSync, zipSync } from "fflate";
 import UTIF from "utif2";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,6 +18,7 @@ import {
 	wordFormatAdapter,
 	WordRenderSession,
 } from "../src/formats/word";
+import { NeOfficeCacheStore } from "../src/storage/indexeddb-cache";
 import {
 	clearAllSharedDocumentCaches,
 	invalidateSharedDocumentCachesByPath,
@@ -65,8 +68,9 @@ function buildValidRgbaTiff(width: number, height: number): Uint8Array {
 	return out;
 }
 
-function buildRichWordPackage(options?: { withMacros?: boolean }): Uint8Array {
+function buildRichWordPackage(options?: { withMacros?: boolean; withComments?: boolean }): Uint8Array {
 	const withMacros = Boolean(options?.withMacros);
+	const withComments = Boolean(options?.withComments);
 
 	const mainDocContentType = withMacros
 		? "application/vnd.ms-word.document.macroEnabled.main+xml"
@@ -82,6 +86,7 @@ function buildRichWordPackage(options?: { withMacros?: boolean }): Uint8Array {
   <Override PartName="/word/document.xml" ContentType="${mainDocContentType}"/>
   <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
   <Override PartName="/word/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>
+  ${withComments ? '<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>' : ""}
 </Types>`;
 
 	const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -107,6 +112,7 @@ function buildRichWordPackage(options?: { withMacros?: boolean }): Uint8Array {
   <Relationship Id="rIdSvg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/diagram.svg"/>
   <Relationship Id="rIdTiff" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/photo.tiff"/>
   <Relationship Id="rIdChart1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="charts/chart1.xml"/>
+  ${withComments ? '<Relationship Id="rIdComments" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/>' : ""}
   ${withMacros ? '<Relationship Id="rIdVba" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/>' : ""}
 </Relationships>`;
 
@@ -305,8 +311,146 @@ function buildRichWordPackage(options?: { withMacros?: boolean }): Uint8Array {
 	if (withMacros) {
 		entries["word/vbaProject.bin"] = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0x01, 0x02, 0x03]);
 	}
+	if (withComments) {
+		entries["word/comments.xml"] = utf8Encoder.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:comment w:id="0" w:author="Reviewer" w:date="2026-05-01T10:00:00Z">
+    <w:p><w:r><w:t>Verify relativistic equation notation.</w:t></w:r></w:p>
+  </w:comment>
+</w:comments>`);
+	}
 
 	return zipSync(entries, { level: 6 });
+}
+
+function concatBytes(...chunks: readonly Uint8Array[]): Uint8Array {
+	const out = new Uint8Array(chunks.reduce((sum, c) => sum + c.byteLength, 0));
+	let offset = 0;
+	for (const chunk of chunks) {
+		out.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+	return out;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+	let binary = "";
+	for (let i = 0; i < bytes.byteLength; i += 1) {
+		binary += String.fromCharCode(bytes[i] ?? 0);
+	}
+	return btoa(binary);
+}
+
+function encodeUtf16Le(text: string): Uint8Array {
+	const out = new Uint8Array(text.length * 2);
+	for (let i = 0; i < text.length; i += 1) {
+		const code = text.charCodeAt(i);
+		out[i * 2] = code & 0xff;
+		out[i * 2 + 1] = (code >>> 8) & 0xff;
+	}
+	return out;
+}
+
+function resizeBytes(src: Uint8Array, size: number, padByte: number): Uint8Array {
+	const out = new Uint8Array(size);
+	if (src.byteLength >= size) {
+		out.set(src.subarray(0, size), 0);
+	} else {
+		out.set(src, 0);
+		out.fill(padByte, src.byteLength);
+	}
+	return out;
+}
+
+async function buildAgileEncryptedDocxCfb(zipBytes: Uint8Array, password: string): Promise<Uint8Array> {
+	const subtle = crypto.subtle ?? webcrypto.subtle;
+	const spinCount = 200;
+	const hashAlg = "SHA-256";
+	const keyBytesLen = 32;
+	const blockSize = 16;
+
+	const aesCbcNoPad = async (rawKey: Uint8Array, iv: Uint8Array, plain: Uint8Array): Promise<Uint8Array> => {
+		const rem = plain.byteLength % 16;
+		const padded = rem === 0 ? plain : concatBytes(plain, new Uint8Array(16 - rem));
+		const key = await subtle.importKey("raw", toArrayBuffer(rawKey), { name: "AES-CBC" }, false, ["encrypt"]);
+		const encrypted = new Uint8Array(
+			await subtle.encrypt({ name: "AES-CBC", iv: toArrayBuffer(iv) }, key, toArrayBuffer(padded))
+		);
+		return encrypted.subarray(0, padded.byteLength);
+	};
+
+	const pkgSalt = Uint8Array.from({ length: 16 }, (_, i) => i + 1);
+	const keyEncSalt = Uint8Array.from({ length: 16 }, (_, i) => i + 21);
+	const secretKey = Uint8Array.from({ length: keyBytesLen }, (_, i) => (i * 7 + 13) & 0xff);
+	const verifierInput = Uint8Array.from({ length: 16 }, (_, i) => i + 41);
+	const verifierHash = new Uint8Array(await subtle.digest(hashAlg, toArrayBuffer(verifierInput)));
+
+	let pwHash = new Uint8Array(
+		await subtle.digest(hashAlg, toArrayBuffer(concatBytes(keyEncSalt, encodeUtf16Le(password))))
+	);
+	const iterBuf = new Uint8Array(4 + pwHash.byteLength);
+	const iterView = new DataView(iterBuf.buffer);
+	for (let i = 0; i < spinCount; i += 1) {
+		iterView.setUint32(0, i, true);
+		iterBuf.set(pwHash, 4);
+		pwHash = new Uint8Array(await subtle.digest(hashAlg, toArrayBuffer(iterBuf)));
+	}
+
+	const deriveBlockKey = async (blk: Uint8Array): Promise<Uint8Array> =>
+		resizeBytes(new Uint8Array(await subtle.digest(hashAlg, toArrayBuffer(concatBytes(pwHash, blk)))), keyBytesLen, 0x36);
+
+	const encVerifierInput = await aesCbcNoPad(
+		await deriveBlockKey(new Uint8Array([0xfe, 0xa7, 0xd2, 0x76, 0x3b, 0x4b, 0x9e, 0x79])),
+		keyEncSalt,
+		verifierInput
+	);
+	const encVerifierValue = await aesCbcNoPad(
+		await deriveBlockKey(new Uint8Array([0xd7, 0xaa, 0x0f, 0x6d, 0x30, 0x61, 0x34, 0x4e])),
+		keyEncSalt,
+		verifierHash
+	);
+	const encKeyValue = await aesCbcNoPad(
+		await deriveBlockKey(new Uint8Array([0x14, 0x6e, 0x0b, 0xe7, 0xab, 0xac, 0xd0, 0xd6])),
+		keyEncSalt,
+		secretKey
+	);
+
+	const encryptedSegments: Uint8Array[] = [];
+	const ivInput = new Uint8Array(pkgSalt.byteLength + 4);
+	ivInput.set(pkgSalt, 0);
+	const ivView = new DataView(ivInput.buffer);
+	for (let offset = 0, segIndex = 0; offset < zipBytes.byteLength; offset += 4096, segIndex += 1) {
+		const slice = zipBytes.subarray(offset, Math.min(offset + 4096, zipBytes.byteLength));
+		ivView.setUint32(pkgSalt.byteLength, segIndex, true);
+		const segIv = resizeBytes(new Uint8Array(await subtle.digest(hashAlg, toArrayBuffer(ivInput))), blockSize, 0x36);
+		encryptedSegments.push(await aesCbcNoPad(secretKey, segIv, slice));
+	}
+
+	const sizeHeader = new Uint8Array(8);
+	new DataView(sizeHeader.buffer).setUint32(0, zipBytes.byteLength >>> 0, true);
+	const encryptedPackage = concatBytes(sizeHeader, ...encryptedSegments);
+
+	const xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<encryption xmlns="http://schemas.microsoft.com/office/2006/encryption" xmlns:p="http://schemas.microsoft.com/office/2006/keyEncryptor/password">
+  <keyData saltSize="16" blockSize="16" keyBits="256" hashSize="32" cipherAlgorithm="AES" cipherChaining="ChainingModeCBC" hashAlgorithm="SHA256" saltValue="${bytesToBase64(pkgSalt)}"/>
+  <keyEncryptors>
+    <keyEncryptor uri="http://schemas.microsoft.com/office/2006/keyEncryptor/password">
+      <p:encryptedKey spinCount="${spinCount}" saltSize="16" blockSize="16" keyBits="256" hashSize="32" cipherAlgorithm="AES" cipherChaining="ChainingModeCBC" hashAlgorithm="SHA256" saltValue="${bytesToBase64(keyEncSalt)}" encryptedVerifierHashInput="${bytesToBase64(encVerifierInput)}" encryptedVerifierHashValue="${bytesToBase64(encVerifierValue)}" encryptedKeyValue="${bytesToBase64(encKeyValue)}"/>
+    </keyEncryptor>
+  </keyEncryptors>
+</encryption>`;
+
+	const encInfoHeader = new Uint8Array(8);
+	const hdrView = new DataView(encInfoHeader.buffer);
+	hdrView.setUint16(0, 4, true);
+	hdrView.setUint16(2, 4, true);
+	hdrView.setUint32(4, 0x40, true);
+	const encryptionInfo = concatBytes(encInfoHeader, utf8Encoder.encode(xml));
+
+	const container = CFB.utils.cfb_new();
+	CFB.utils.cfb_add(container, "/EncryptionInfo", encryptionInfo);
+	CFB.utils.cfb_add(container, "/EncryptedPackage", encryptedPackage);
+	return Uint8Array.from(CFB.write(container, { type: "array" }) as number[]);
 }
 
 function makeWordContext(
@@ -1304,6 +1448,135 @@ describe("Word Viewer Suite (.docx / .docm)", () => {
 			embedSession.destroy();
 		} finally {
 			embedHost.remove();
+		}
+	});
+
+	it("persists word-prepared-v1 into persistentCache and accelerates cold renders after clearing in-memory caches", async () => {
+		const docxBytes = buildRichWordPackage({ withComments: true });
+		const cache = new NeOfficeCacheStore({ forceMemory: true });
+		const getParsedSpy = vi.spyOn(cache, "getParsed");
+		const setParsedSpy = vi.spyOn(cache, "setParsed");
+		const filePath = "docs/persistent-report.docx";
+		const fileMtime = 1_700_000_001;
+		const fileSize = docxBytes.byteLength;
+
+		// 1. First open populates persistentCache with word-prepared-v1
+		const session1 = await wordFormatAdapter.render(
+			makeWordContext(hostEl, docxBytes, {
+				filePath,
+				fileName: "persistent-report.docx",
+				fileMtime,
+				fileSize,
+				persistentCache: cache,
+			})
+		);
+		expect(getParsedSpy).toHaveBeenCalledTimes(1);
+		expect(setParsedSpy).toHaveBeenCalledTimes(1);
+		expect(setParsedSpy).toHaveBeenCalledWith(
+			filePath,
+			fileMtime,
+			fileSize,
+			expect.objectContaining({
+				kind: "word-prepared-v1",
+				version: 1,
+			}),
+			expect.any(Number)
+		);
+		session1.destroy();
+
+		// 2. Simulate cold start by clearing all in-memory document caches
+		clearAllSharedDocumentCaches();
+
+		const coldHost = document.createElement("div");
+		document.body.appendChild(coldHost);
+		try {
+			const session2 = await wordFormatAdapter.render(
+				makeWordContext(coldHost, docxBytes, {
+					filePath,
+					fileName: "persistent-report.docx",
+					fileMtime,
+					fileSize,
+					persistentCache: cache,
+				})
+			);
+			expect(getParsedSpy).toHaveBeenCalledTimes(2);
+			// Cache hit returns deserialized package without re-running prepareDocxPackage / setParsed
+			expect(setParsedSpy).toHaveBeenCalledTimes(1);
+
+			// Headings & outline rendered accurately
+			expect(session2.getOutline().map((item) => item.title)).toEqual(["Overview", "Methods", "Conclusion"]);
+			expect(coldHost.querySelectorAll("[data-heading-id]")).toHaveLength(3);
+
+			// Math widget hydrated accurately
+			const mathWidget = coldHost.querySelector<HTMLElement>(".ne-math-widget");
+			expect(mathWidget).not.toBeNull();
+			expect(mathWidget?.getAttribute("data-latex")).toContain("c^{2}");
+
+			// Comments panel hydrated accurately
+			const commentsToggle = coldHost.querySelector<HTMLButtonElement>(".ne-word-comments-toggle");
+			expect(commentsToggle?.textContent).toBe("Comments (1)");
+			expect(coldHost.querySelector(".ne-word-comment-author")?.textContent).toBe("Reviewer");
+			expect(coldHost.querySelector(".ne-word-comment-text")?.textContent).toBe(
+				"Verify relativistic equation notation."
+			);
+
+			session2.destroy();
+		} finally {
+			coldHost.remove();
+		}
+	});
+
+	it("never persists password-protected/encrypted .docx packages to persistentCache", async () => {
+		if (typeof crypto !== "undefined" && !crypto.subtle) {
+			Object.defineProperty(crypto, "subtle", {
+				value: webcrypto.subtle,
+				configurable: true,
+			});
+		}
+		const plainDocx = buildRichWordPackage({ withComments: true });
+		const encryptedDocx = await buildAgileEncryptedDocxCfb(plainDocx, "docx-secret-42");
+		const cache = new NeOfficeCacheStore({ forceMemory: true });
+		const getParsedSpy = vi.spyOn(cache, "getParsed");
+		const setParsedSpy = vi.spyOn(cache, "setParsed");
+
+		// Case 1: direct password passed on context
+		const session1 = await wordFormatAdapter.render(
+			makeWordContext(hostEl, encryptedDocx, {
+				filePath: "docs/secret.docx",
+				fileName: "secret.docx",
+				fileMtime: 1_700_000_002,
+				fileSize: encryptedDocx.byteLength,
+				password: "docx-secret-42",
+				persistentCache: cache,
+			})
+		);
+		expect(hostEl.textContent).toContain("Overview");
+		expect(getParsedSpy).not.toHaveBeenCalled();
+		expect(setParsedSpy).not.toHaveBeenCalled();
+		expect((await cache.getParsedStats()).count).toBe(0);
+		session1.destroy();
+
+		// Case 2: password provided interactively via requestPassword callback (context.password undefined)
+		const promptHost = document.createElement("div");
+		document.body.appendChild(promptHost);
+		try {
+			const session2 = await wordFormatAdapter.render(
+				makeWordContext(promptHost, encryptedDocx, {
+					filePath: "docs/secret.docx",
+					fileName: "secret.docx",
+					fileMtime: 1_700_000_002,
+					fileSize: encryptedDocx.byteLength,
+					requestPassword: () => Promise.resolve("docx-secret-42"),
+					persistentCache: cache,
+				})
+			);
+			expect(promptHost.textContent).toContain("Overview");
+			expect(getParsedSpy).not.toHaveBeenCalled();
+			expect(setParsedSpy).not.toHaveBeenCalled();
+			expect((await cache.getParsedStats()).count).toBe(0);
+			session2.destroy();
+		} finally {
+			promptHost.remove();
 		}
 	});
 });

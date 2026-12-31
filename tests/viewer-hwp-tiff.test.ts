@@ -28,6 +28,7 @@ import { hwpTableRowsToMarkdown } from "../src/formats/hwp/hwp-content";
 import { decodeBase91ToBytes, decodeEmbeddedPayload } from "../src/formats/hwp/rhwp-loader";
 import { TiffFormatAdapter } from "../src/formats/tiff";
 import NeOfficeViewerPlugin from "../src/main";
+import { NeOfficeCacheStore } from "../src/storage/indexeddb-cache";
 
 const utf8Decoder = new TextDecoder("utf-8");
 
@@ -911,6 +912,169 @@ describe("HwpFormatAdapter (.hwpx / .hwp) viewer, equations, embeds & disposal",
 		await Promise.resolve();
 		expect(clipboardWriteText).toHaveBeenCalledTimes(1);
 		expect(clipboardWriteText).toHaveBeenCalledWith("| 항목 | 값 |\n| --- | --- |\n| 매출액 | 120억원 |");
+	});
+
+	it("persists hwp-snapshot-v1, serves cold Page View with zero WASM init, and lazily opens WASM on Continuous View switch", async () => {
+		const clipboardWriteText = vi.fn().mockResolvedValue(undefined);
+		Object.defineProperty(navigator, "clipboard", {
+			value: { writeText: clipboardWriteText },
+			configurable: true,
+		});
+
+		const adapter = new HwpFormatAdapter();
+		const cache = new NeOfficeCacheStore({ forceMemory: true });
+		const getParsedSpy = vi.spyOn(cache, "getParsed");
+		const setParsedSpy = vi.spyOn(cache, "setParsed");
+		const filePath = "docs/cold-start.hwpx";
+		const fileMtime = 1_700_000_100;
+		const fileSize = hwpxBytes.byteLength;
+
+		// 1. Warm open parses with WASM and persists hwp-snapshot-v1
+		const warmContext = createRenderContext({
+			data: toExactArrayBuffer(hwpxBytes),
+			filePath,
+			fileName: "cold-start.hwpx",
+			extension: "hwpx",
+			wordLayout: "page",
+			fileMtime,
+			fileSize,
+			persistentCache: cache,
+		});
+		const warmSession = await adapter.render(warmContext);
+		expect(getParsedSpy).toHaveBeenCalledTimes(1);
+		expect(setParsedSpy).toHaveBeenCalledTimes(1);
+		expect(setParsedSpy).toHaveBeenCalledWith(
+			filePath,
+			fileMtime,
+			fileSize,
+			expect.objectContaining({
+				kind: "hwp-snapshot-v1",
+				version: 1,
+				pageCount: 2,
+			}),
+			expect.any(Number)
+		);
+		warmSession.destroy();
+
+		// 2. Simulate cold start with uninitialized WASM loader (keeping raw test WASM bytes override)
+		resetRhwpLoaderForTests(false);
+		expect(isRhwpInitialized()).toBe(false);
+
+		const outlineEvents: number[] = [];
+		const coldContext = createRenderContext({
+			data: toExactArrayBuffer(hwpxBytes),
+			filePath,
+			fileName: "cold-start.hwpx",
+			extension: "hwpx",
+			wordLayout: "page",
+			fileMtime,
+			fileSize,
+			persistentCache: cache,
+			onOutlineChange: (items) => {
+				outlineEvents.push(items.length);
+			},
+		});
+		const coldSession = await adapter.render(coldContext);
+		activeSessions.push(coldSession);
+
+		// ZERO WASM initialization on cold Page View render
+		expect(isRhwpInitialized()).toBe(false);
+		expect(getParsedSpy).toHaveBeenCalledTimes(2);
+		expect(setParsedSpy).toHaveBeenCalledTimes(1);
+
+		// Page View SVG, outline, clickable LaTeX equations, search, and Markdown work without WASM
+		expect(coldContext.containerEl.querySelectorAll("svg.ne-hwp-page-svg").length).toBeGreaterThanOrEqual(1);
+		expect(coldSession.getOutline()).toHaveLength(2);
+		expect(outlineEvents).toEqual([2]);
+
+		const chipEl = coldContext.containerEl.querySelector<HTMLButtonElement>(".ne-hwp-equation-chip");
+		expect(chipEl).not.toBeNull();
+		expect(chipEl?.getAttribute("data-latex")).toBe("\\frac{a+b}{c}");
+		chipEl?.click();
+		await Promise.resolve();
+		expect(clipboardWriteText).toHaveBeenCalledWith("$\\frac{a+b}{c}$");
+
+		expect(await coldSession.toMarkdown()).toContain("한글 문서 뷰어 통합 테스트 보고서");
+		expect(coldSession.search("매출액").length).toBeGreaterThanOrEqual(1);
+		coldSession.clearSearch();
+		expect(isRhwpInitialized()).toBe(false);
+
+		// Inline embed also serves from cachedSnapshot with ZERO WASM init
+		const embedContext = createRenderContext({
+			data: toExactArrayBuffer(hwpxBytes),
+			filePath,
+			fileName: "cold-start.hwpx",
+			extension: "hwpx",
+			fileMtime,
+			fileSize,
+			persistentCache: cache,
+		});
+		const embedSession = await adapter.renderEmbed({
+			...embedContext,
+			target: { kind: "page", page: 1, raw: "#page=1" },
+		});
+		expect(isRhwpInitialized()).toBe(false);
+		expect(embedContext.containerEl.querySelector("svg.ne-hwp-page-svg")).not.toBeNull();
+		const embedMd = await embedSession.toMarkdown();
+		expect(embedMd).toContain("한글 문서 뷰어 통합 테스트 보고서");
+		expect(embedMd).not.toContain("두 번째 페이지 본문 내용입니다.");
+		embedSession.destroy();
+		expect(isRhwpInitialized()).toBe(false);
+
+		// 3. Switching to Continuous View lazily initializes WASM and renders reflowed HTML cleanly
+		coldSession.setLayoutMode?.("continuous");
+		await vi.waitFor(() => {
+			expect(isRhwpInitialized()).toBe(true);
+			expect(coldContext.containerEl.querySelector(".ne-hwp-flow-body")).not.toBeNull();
+			expect(coldContext.containerEl.querySelector("table.ne-hwp-flow-table")?.textContent).toContain("120억원");
+		});
+		expect(coldContext.containerEl.querySelector(".ne-hwp-root")?.getAttribute("data-hwp-layout")).toBe("continuous");
+		expect(coldContext.containerEl.textContent).toContain("한글 문서 뷰어 통합 테스트 보고서");
+		expect(coldContext.containerEl.querySelector(".ne-math-widget")?.getAttribute("data-latex")).toBe(
+			"\\frac{a+b}{c}"
+		);
+
+		coldSession.destroy();
+		expect(() => coldSession.destroy()).not.toThrow();
+	});
+
+	it("never persists password-protected .hwpx snapshots into persistentCache", async () => {
+		const adapter = new HwpFormatAdapter();
+		const cache = new NeOfficeCacheStore({ forceMemory: true });
+		const getParsedSpy = vi.spyOn(cache, "getParsed");
+		const setParsedSpy = vi.spyOn(cache, "setParsed");
+
+		// Encrypted HWPX opened with valid password must never read or write persistentCache
+		const unlockedContext = createRenderContext({
+			data: toExactArrayBuffer(encryptedHwpxBytes),
+			filePath: "docs/secret.hwpx",
+			fileName: "secret.hwpx",
+			extension: "hwpx",
+			password: "secret-123",
+			fileMtime: 1_700_000_200,
+			fileSize: encryptedHwpxBytes.byteLength,
+			persistentCache: cache,
+		});
+		const unlockedSession = await adapter.render(unlockedContext);
+		activeSessions.push(unlockedSession);
+		expect(unlockedContext.containerEl.querySelector("svg.ne-hwp-page-svg")).not.toBeNull();
+		expect(getParsedSpy).not.toHaveBeenCalled();
+		expect(setParsedSpy).not.toHaveBeenCalled();
+		expect((await cache.getParsedStats()).count).toBe(0);
+
+		// Encrypted HWPX without password fails with PasswordRequiredError and never writes persistentCache
+		const lockedContext = createRenderContext({
+			data: toExactArrayBuffer(encryptedHwpxBytes),
+			filePath: "docs/secret.hwpx",
+			fileName: "secret.hwpx",
+			extension: "hwpx",
+			fileMtime: 1_700_000_200,
+			fileSize: encryptedHwpxBytes.byteLength,
+			persistentCache: cache,
+		});
+		await expect(adapter.render(lockedContext)).rejects.toBeInstanceOf(PasswordRequiredError);
+		expect(setParsedSpy).not.toHaveBeenCalled();
+		expect((await cache.getParsedStats()).count).toBe(0);
 	});
 });
 

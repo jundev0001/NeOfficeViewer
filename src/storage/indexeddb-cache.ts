@@ -1,4 +1,9 @@
-import type { IndexedDocumentRecord, SearchIndexHit } from "../contracts/types";
+import {
+	normalizeExtension,
+	type IndexedDocumentRecord,
+	type OfficeFormatFamily,
+	type SearchIndexHit,
+} from "../contracts/types";
 
 const DB_NAME_PREFIX = "ne-office-viewer";
 const DB_VERSION = 1;
@@ -20,6 +25,179 @@ export interface ParsedCacheEntry<T = unknown> {
 }
 export interface CacheStats { count: number; totalBytes: number }
 export interface NeOfficeCacheStoreOptions { vaultId?: string; maxEntries?: number; maxTotalBytes?: number; forceMemory?: boolean }
+export interface SearchQueryOptions {
+	family?: OfficeFormatFamily | null;
+}
+export interface ParsedSearchQuery {
+	terms: string[];
+	phrases: string[];
+	excludeTerms: string[];
+	familyFilter: OfficeFormatFamily | null;
+	extFilters: string[];
+	pathFilters: string[];
+}
+
+const SEARCH_FAMILY_ALIASES: ReadonlyMap<string, OfficeFormatFamily> = new Map([
+	["word", "word"],
+	["docx", "word"],
+	["docm", "word"],
+	["dotx", "word"],
+	["dotm", "word"],
+	["doc", "word"],
+	["ppt", "ppt"],
+	["powerpoint", "ppt"],
+	["pptx", "ppt"],
+	["pptm", "ppt"],
+	["ppsx", "ppt"],
+	["potx", "ppt"],
+	["potm", "ppt"],
+	["excel", "excel"],
+	["xlsx", "excel"],
+	["xlsm", "excel"],
+	["xltx", "excel"],
+	["xltm", "excel"],
+	["xls", "excel"],
+	["csv", "excel"],
+	["tsv", "excel"],
+	["hwp", "hwp"],
+	["hwpx", "hwp"],
+	["hangul", "hwp"],
+	["tiff", "tiff"],
+	["tif", "tiff"],
+]);
+
+function isWhitespaceChar(ch: string): boolean {
+	return (
+		ch === " " ||
+		ch === "\t" ||
+		ch === "\n" ||
+		ch === "\r" ||
+		ch === "\f" ||
+		ch === "\v" ||
+		ch === "\u00a0" ||
+		ch === "\u3000"
+	);
+}
+
+function readQuotedSpan(input: string, startIndex: number): { value: string; nextIndex: number } {
+	let i = startIndex + 1;
+	let out = "";
+	while (i < input.length) {
+		const ch = input[i]!;
+		if (ch === "\\" && i + 1 < input.length && input[i + 1] === '"') {
+			out += '"';
+			i += 2;
+			continue;
+		}
+		if (ch === '"') {
+			return { value: out, nextIndex: i + 1 };
+		}
+		out += ch;
+		i += 1;
+	}
+	return { value: out, nextIndex: i };
+}
+
+function readUnquotedSpan(input: string, startIndex: number): { value: string; nextIndex: number } {
+	let i = startIndex;
+	while (i < input.length && !isWhitespaceChar(input[i]!)) {
+		i += 1;
+	}
+	return { value: input.slice(startIndex, i), nextIndex: i };
+}
+
+export function parseSearchQuery(rawQuery: string): ParsedSearchQuery {
+	const terms: string[] = [];
+	const phrases: string[] = [];
+	const excludeTerms: string[] = [];
+	const extFilters: string[] = [];
+	const pathFilters: string[] = [];
+	let familyFilter: OfficeFormatFamily | null = null;
+
+	const seenTerms = new Set<string>();
+	const seenPhrases = new Set<string>();
+	const seenExcludes = new Set<string>();
+	const seenExts = new Set<string>();
+	const seenPaths = new Set<string>();
+
+	const pushUnique = (target: string[], seen: Set<string>, raw: string): void => {
+		const val = raw.trim().toLowerCase();
+		if (!val || seen.has(val)) return;
+		seen.add(val);
+		target.push(val);
+	};
+
+	let i = 0;
+	const len = rawQuery.length;
+	while (i < len) {
+		while (i < len && isWhitespaceChar(rawQuery[i]!)) i += 1;
+		if (i >= len) break;
+
+		const ch = rawQuery[i]!;
+		if (ch === '"') {
+			const span = readQuotedSpan(rawQuery, i);
+			i = span.nextIndex;
+			pushUnique(phrases, seenPhrases, span.value);
+			continue;
+		}
+
+		if (ch === "-") {
+			const nextCh = i + 1 < len ? rawQuery[i + 1]! : "";
+			if (!nextCh || isWhitespaceChar(nextCh)) {
+				i += 1;
+				continue;
+			}
+			if (nextCh === '"') {
+				const span = readQuotedSpan(rawQuery, i + 1);
+				i = span.nextIndex;
+				pushUnique(excludeTerms, seenExcludes, span.value);
+				continue;
+			}
+			const span = readUnquotedSpan(rawQuery, i + 1);
+			i = span.nextIndex;
+			pushUnique(excludeTerms, seenExcludes, span.value);
+			continue;
+		}
+
+		const prefix5 = rawQuery.slice(i, i + 5).toLowerCase();
+		const prefix4 = prefix5.slice(0, 4);
+		let matchedOp: "type" | "ext" | "path" | null = null;
+		if (prefix5 === "type:") matchedOp = "type";
+		else if (prefix4 === "ext:") matchedOp = "ext";
+		else if (prefix5 === "path:") matchedOp = "path";
+
+		if (matchedOp) {
+			const valStart = i + matchedOp.length + 1;
+			let rawVal = "";
+			if (valStart < len && rawQuery[valStart] === '"') {
+				const span = readQuotedSpan(rawQuery, valStart);
+				rawVal = span.value;
+				i = span.nextIndex;
+			} else {
+				const span = readUnquotedSpan(rawQuery, valStart);
+				rawVal = span.value;
+				i = span.nextIndex;
+			}
+			if (matchedOp === "type") {
+				const normalized = rawVal.trim().toLowerCase().replace(/^\.+/, "");
+				const mapped = SEARCH_FAMILY_ALIASES.get(normalized);
+				if (mapped) familyFilter = mapped;
+			} else if (matchedOp === "ext") {
+				const normalized = rawVal.trim().toLowerCase().replace(/^\.+/, "");
+				pushUnique(extFilters, seenExts, normalized);
+			} else {
+				pushUnique(pathFilters, seenPaths, rawVal.replace(/\\/g, "/"));
+			}
+			continue;
+		}
+
+		const span = readUnquotedSpan(rawQuery, i);
+		i = span.nextIndex;
+		pushUnique(terms, seenTerms, span.value);
+	}
+
+	return { terms, phrases, excludeTerms, familyFilter, extFilters, pathFilters };
+}
 
 export const buildParsedCacheKey = (path: string, mtime: number, size: number): string => `${path}::${mtime}::${size}`;
 
@@ -70,7 +248,14 @@ export class NeOfficeCacheStore {
 	private dbInstance: IDBDatabase | null = null;
 	private readonly memoryParsed = new Map<string, ParsedCacheEntry>();
 	private readonly memorySearch = new Map<string, IndexedDocumentRecord>();
+	private searchRecordsCache: IndexedDocumentRecord[] | null = null;
+	private searchCacheVersion = 0;
 	private clockSeq = 0;
+
+	private invalidateSearchRecordsCache(): void {
+		this.searchRecordsCache = null;
+		this.searchCacheVersion += 1;
+	}
 
 	constructor(options: NeOfficeCacheStoreOptions = {}) {
 		this.dbName = `${DB_NAME_PREFIX}:${((options.vaultId ?? "default").trim() || "default").replace(/[^a-zA-Z0-9._-]/g, "_")}`;
@@ -106,7 +291,11 @@ export class NeOfficeCacheStore {
 				};
 				req.onsuccess = () => {
 					this.dbInstance = req.result;
-					this.dbInstance.onversionchange = () => { this.dbInstance?.close(); this.dbInstance = this.dbPromise = null; };
+					this.dbInstance.onversionchange = () => {
+						this.invalidateSearchRecordsCache();
+						this.dbInstance?.close();
+						this.dbInstance = this.dbPromise = null;
+					};
 					resolve(this.dbInstance);
 				};
 				req.onerror = () => { this.dbPromise = null; resolve(null); };
@@ -189,9 +378,14 @@ export class NeOfficeCacheStore {
 		if (db) await this.runTx(db, STORE_PARSED, "readwrite", (s) => { s.clear(); });
 	}
 	async putIndexRecord(record: IndexedDocumentRecord): Promise<void> {
+		this.invalidateSearchRecordsCache();
 		const db = await this.openDatabase();
-		if (!db) { this.memorySearch.set(record.path, record); return; }
+		if (!db) {
+			this.memorySearch.set(record.path, record);
+			return;
+		}
 		await this.runTx(db, STORE_SEARCH, "readwrite", (s) => { s.put(record); });
+		this.invalidateSearchRecordsCache();
 	}
 	async getIndexRecord(path: string): Promise<IndexedDocumentRecord | null> {
 		const db = await this.openDatabase();
@@ -199,30 +393,116 @@ export class NeOfficeCacheStore {
 		return (await this.runTx(db, STORE_SEARCH, "readonly", (s) => idbReq(s.get(path)) as Promise<IndexedDocumentRecord | undefined>)) ?? null;
 	}
 	async deleteIndexRecord(path: string): Promise<void> {
+		this.invalidateSearchRecordsCache();
 		const db = await this.openDatabase();
-		if (!db) { this.memorySearch.delete(path); return; }
+		if (!db) {
+			this.memorySearch.delete(path);
+			return;
+		}
 		await this.runTx(db, STORE_SEARCH, "readwrite", (s) => { s.delete(path); });
+		this.invalidateSearchRecordsCache();
 	}
 	async listIndexRecords(): Promise<IndexedDocumentRecord[]> {
+		if (this.searchRecordsCache !== null) {
+			return [...this.searchRecordsCache];
+		}
+		const version = this.searchCacheVersion;
 		const db = await this.openDatabase();
-		return db ? this.runTx(db, STORE_SEARCH, "readonly", (s) => idbReq(s.getAll()) as Promise<IndexedDocumentRecord[]>) : Array.from(this.memorySearch.values());
+		if (!db) {
+			const snapshot = Array.from(this.memorySearch.values());
+			if (this.searchCacheVersion === version) {
+				this.searchRecordsCache = snapshot;
+			}
+			return [...snapshot];
+		}
+		const records = await this.runTx(
+			db,
+			STORE_SEARCH,
+			"readonly",
+			(s) => idbReq(s.getAll()) as Promise<IndexedDocumentRecord[]>
+		);
+		if (this.searchCacheVersion === version) {
+			this.searchRecordsCache = records;
+		}
+		return [...records];
 	}
 	async clearSearchIndex(): Promise<void> {
+		this.invalidateSearchRecordsCache();
 		this.memorySearch.clear();
 		const db = await this.openDatabase();
-		if (db) await this.runTx(db, STORE_SEARCH, "readwrite", (s) => { s.clear(); });
+		if (db) {
+			await this.runTx(db, STORE_SEARCH, "readwrite", (s) => { s.clear(); });
+			this.invalidateSearchRecordsCache();
+		}
 	}
-	async clearAll(): Promise<void> { await this.clearParsed(); await this.clearSearchIndex(); }
+	async clearAll(): Promise<void> {
+		this.invalidateSearchRecordsCache();
+		await this.clearParsed();
+		await this.clearSearchIndex();
+	}
 
-	async querySearchIndex(query: string, limit = 50): Promise<SearchIndexHit[]> {
-		const terms = Array.from(new Set(query.trim().toLowerCase().split(/\s+/).filter(Boolean)));
-		if (terms.length === 0 || limit <= 0) return [];
-		const records = await this.listIndexRecords();
-		if (records.length === 0) return [];
+	async querySearchIndex(query: string, limit = 50, options?: SearchQueryOptions): Promise<SearchIndexHit[]> {
+		if (limit <= 0) return [];
+		const parsed = parseSearchQuery(query);
+		const optionFamily = options?.family ?? null;
+		if (optionFamily && parsed.familyFilter && optionFamily !== parsed.familyFilter) {
+			return [];
+		}
+		const effectiveFamily = optionFamily ?? parsed.familyFilter;
+		const hasAnyFilter = Boolean(effectiveFamily || parsed.extFilters.length > 0 || parsed.pathFilters.length > 0);
+		const hasTextCriteria = parsed.terms.length > 0 || parsed.phrases.length > 0;
+		if (!hasTextCriteria && !hasAnyFilter) return [];
+
+		const allRecords = await this.listIndexRecords();
+		if (allRecords.length === 0) return [];
+
+		const filteredRecords: IndexedDocumentRecord[] = [];
+		for (const record of allRecords) {
+			if (effectiveFamily && record.family !== effectiveFamily) continue;
+			if (parsed.extFilters.length > 0) {
+				const fileExt = normalizeExtension(record.path);
+				if (!parsed.extFilters.includes(fileExt)) continue;
+			}
+			if (parsed.pathFilters.length > 0) {
+				const lowerPath = record.path.replace(/\\/g, "/").toLowerCase();
+				if (!parsed.pathFilters.every((pf) => lowerPath.includes(pf))) continue;
+			}
+			filteredRecords.push(record);
+		}
+		if (filteredRecords.length === 0) return [];
+
+		if (!hasTextCriteria && hasAnyFilter) {
+			const hits: SearchIndexHit[] = [];
+			for (const record of filteredRecords) {
+				const lowerTitle = record.title.toLowerCase();
+				const sections =
+					record.sections.length > 0
+						? record.sections
+						: [{ locationLabel: record.title, subpath: "", text: record.title }];
+				for (const sec of sections) {
+					const lowerText = sec.text.toLowerCase();
+					if (parsed.excludeTerms.some((ex) => lowerText.includes(ex) || lowerTitle.includes(ex))) {
+						continue;
+					}
+					hits.push({
+						path: record.path,
+						title: record.title,
+						family: record.family,
+						locationLabel: sec.locationLabel,
+						subpath: sec.subpath,
+						snippet: buildSearchSnippet(sec.text, []),
+						score: 1,
+					});
+					break;
+				}
+			}
+			hits.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path) || a.locationLabel.localeCompare(b.locationLabel));
+			return hits.slice(0, limit);
+		}
 
 		const flat: Array<{ record: IndexedDocumentRecord; locationLabel: string; subpath: string; text: string; lowerText: string; lowerTitle: string; length: number }> = [];
 		let totalLen = 0;
-		for (const record of records) {
+		for (const record of filteredRecords) {
 			const lowerTitle = record.title.toLowerCase();
 			for (const sec of record.sections.length > 0 ? record.sections : [{ locationLabel: record.title, subpath: "", text: record.title }]) {
 				const lowerText = sec.text.toLowerCase();
@@ -232,18 +512,25 @@ export class NeOfficeCacheStore {
 			}
 		}
 
+		const scoringTerms = Array.from(new Set([...parsed.terms, ...parsed.phrases]));
 		const totalDocs = flat.length;
 		const avgLen = totalLen / Math.max(1, totalDocs);
-		const phrase = query.trim().toLowerCase();
+		const joinedTerms = parsed.terms.join(" ");
 		const docFreq = new Map<string, number>(
-			terms.map((term) => [term, flat.reduce((n, s) => n + (s.lowerText.includes(term) || s.lowerTitle.includes(term) ? 1 : 0), 0)])
+			scoringTerms.map((term) => [term, flat.reduce((n, s) => n + (s.lowerText.includes(term) || s.lowerTitle.includes(term) ? 1 : 0), 0)])
 		);
 
 		const hits: SearchIndexHit[] = [];
 		for (const sec of flat) {
+			if (parsed.excludeTerms.some((ex) => sec.lowerText.includes(ex) || sec.lowerTitle.includes(ex))) {
+				continue;
+			}
+			if (parsed.phrases.some((ph) => !sec.lowerText.includes(ph) && !sec.lowerTitle.includes(ph))) {
+				continue;
+			}
 			let score = 0;
 			let matched = 0;
-			for (const term of terms) {
+			for (const term of scoringTerms) {
 				const tf = countOccurrences(sec.lowerText, term) + countOccurrences(sec.lowerTitle, term) * 2.5;
 				if (tf <= 0) continue;
 				matched += 1;
@@ -251,14 +538,32 @@ export class NeOfficeCacheStore {
 				score += Math.log(1 + (totalDocs - df + 0.5) / (df + 0.5)) * ((tf * 2.2) / (tf + 1.2 * (0.25 + 0.75 * (sec.length / avgLen))));
 			}
 			if (matched === 0) continue;
-			score *= 0.5 + 0.5 * (matched / terms.length);
-			if (terms.length > 1 && sec.lowerText.includes(phrase)) score += 1.5;
-			if (sec.lowerTitle.includes(phrase)) score += 2.0;
-			hits.push({ path: sec.record.path, title: sec.record.title, family: sec.record.family, locationLabel: sec.locationLabel, subpath: sec.subpath, snippet: buildSearchSnippet(sec.text, terms), score: Number(score.toFixed(4)) });
+			score *= 0.5 + 0.5 * (matched / scoringTerms.length);
+			if (parsed.terms.length > 0) {
+				if (parsed.terms.length > 1 && sec.lowerText.includes(joinedTerms)) score += 1.5;
+				if (sec.lowerTitle.includes(joinedTerms)) score += 2.0;
+			}
+			for (const ph of parsed.phrases) {
+				if (sec.lowerText.includes(ph)) score += 1.5;
+				if (sec.lowerTitle.includes(ph)) score += 2.0;
+			}
+			hits.push({
+				path: sec.record.path,
+				title: sec.record.title,
+				family: sec.record.family,
+				locationLabel: sec.locationLabel,
+				subpath: sec.subpath,
+				snippet: buildSearchSnippet(sec.text, scoringTerms),
+				score: Number(score.toFixed(4)),
+			});
 		}
 		hits.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path) || a.locationLabel.localeCompare(b.locationLabel));
 		return hits.slice(0, limit);
 	}
 
-	close(): void { this.dbInstance?.close(); this.dbInstance = this.dbPromise = null; }
+	close(): void {
+		this.invalidateSearchRecordsCache();
+		this.dbInstance?.close();
+		this.dbInstance = this.dbPromise = null;
+	}
 }
