@@ -82,6 +82,9 @@ export class ViewerToolbar {
 	private readonly overflowCopyQuoteItemEl: HTMLButtonElement;
 	private readonly overflowCopyMarkdownItemEl: HTMLButtonElement;
 	private readonly overflowCompanionNoteItemEl: HTMLButtonElement;
+	private readonly overflowItems: HTMLButtonElement[] = [];
+	private readonly onOverflowBtnKeyDown: (evt: KeyboardEvent) => void;
+	private readonly onOverflowMenuKeyDown: (evt: KeyboardEvent) => void;
 	private readonly onDocPointerDown: (evt: Event) => void;
 	private readonly onDocKeyDown: (evt: KeyboardEvent) => void;
 	private boundDoc: Document | null = null;
@@ -124,6 +127,7 @@ export class ViewerToolbar {
 		this.searchCountEl = this.searchBarEl.createSpan({
 			cls: "ne-office-search-count",
 			text: t("toolbar.searchNoMatches"),
+			attr: { "aria-live": "polite", "aria-atomic": "true" },
 		});
 		this.searchPrevBtnEl = this.btn(this.searchBarEl, "chevron-up", t("toolbar.searchPrevious"), callbacks.onSearchPrev);
 		this.searchNextBtnEl = this.btn(this.searchBarEl, "chevron-down", t("toolbar.searchNext"), callbacks.onSearchNext);
@@ -170,13 +174,42 @@ export class ViewerToolbar {
 		setTooltip(this.overflowBtnEl, t("toolbar.moreActions"));
 		this.overflowBtnEl.addEventListener("click", () => {
 			if (this.overflowOpen) this.closeOverflow();
-			else this.openOverflow();
+			else this.openOverflow("first");
 		});
+		this.onOverflowBtnKeyDown = (evt: KeyboardEvent) => {
+			if (evt.key === "ArrowDown") {
+				evt.preventDefault();
+				evt.stopPropagation();
+				if (this.overflowOpen) this.focusOverflowItem("first");
+				else this.openOverflow("first");
+			} else if (evt.key === "ArrowUp") {
+				evt.preventDefault();
+				evt.stopPropagation();
+				if (this.overflowOpen) this.focusOverflowItem("last");
+				else this.openOverflow("last");
+			} else if (evt.key === "Enter" || evt.key === " ") {
+				evt.preventDefault();
+				evt.stopPropagation();
+				if (this.overflowOpen) this.closeOverflow(true);
+				else this.openOverflow("first");
+			} else if (this.overflowOpen && evt.key === "Escape") {
+				evt.preventDefault();
+				evt.stopPropagation();
+				this.closeOverflow(true);
+			} else if (this.overflowOpen && evt.key === "Tab") {
+				this.closeOverflow(false);
+			}
+		};
+		this.overflowBtnEl.addEventListener("keydown", this.onOverflowBtnKeyDown);
 
 		this.overflowMenuEl = this.overflowWrapEl.createDiv({
 			cls: "ne-office-overflow-menu ne-office-hidden",
 			attr: { role: "menu" },
 		});
+		this.onOverflowMenuKeyDown = (evt: KeyboardEvent) => {
+			this.handleOpenOverflowKeyDown(evt);
+		};
+		this.overflowMenuEl.addEventListener("keydown", this.onOverflowMenuKeyDown);
 		this.overflowCopyLocationItemEl = this.overflowItem("link", t("toolbar.copyLocationLink"), (evt) =>
 			callbacks.onCopyLocationLink?.(evt.shiftKey)
 		);
@@ -202,9 +235,7 @@ export class ViewerToolbar {
 			this.closeOverflow();
 		};
 		this.onDocKeyDown = (evt: KeyboardEvent) => {
-			if (!this.overflowOpen || evt.key !== "Escape") return;
-			evt.preventDefault();
-			this.closeOverflow();
+			this.handleOpenOverflowKeyDown(evt);
 		};
 	}
 
@@ -215,7 +246,7 @@ export class ViewerToolbar {
 	): HTMLButtonElement {
 		const el = this.overflowMenuEl.createEl("button", {
 			cls: "ne-office-overflow-item",
-			attr: { type: "button", role: "menuitem" },
+			attr: { type: "button", role: "menuitem", tabindex: "-1" },
 		});
 		const iconEl = el.createSpan({ cls: "ne-office-overflow-icon" });
 		setIcon(iconEl, iconId);
@@ -224,7 +255,57 @@ export class ViewerToolbar {
 			this.closeOverflow();
 			onClick(evt);
 		});
+		this.overflowItems.push(el);
 		return el;
+	}
+
+	private getVisibleOverflowItems(): HTMLButtonElement[] {
+		return this.overflowItems.filter((item) => !item.classList.contains("ne-office-hidden"));
+	}
+
+	private focusOverflowItem(position: "first" | "last"): void {
+		const items = this.getVisibleOverflowItems();
+		if (items.length === 0) return;
+		const target = position === "first" ? items[0] : items[items.length - 1];
+		target?.focus();
+	}
+
+	private handleOpenOverflowKeyDown(evt: KeyboardEvent): void {
+		if (!this.overflowOpen) return;
+		if (evt.key === "Escape") {
+			evt.preventDefault();
+			evt.stopPropagation();
+			this.closeOverflow(true);
+			return;
+		}
+		if (evt.key === "Tab") {
+			this.closeOverflow(false);
+			return;
+		}
+		const items = this.getVisibleOverflowItems();
+		if (items.length === 0) return;
+		const active = this.containerEl.ownerDocument.activeElement;
+		const currentIndex = items.findIndex((item) => item === active);
+
+		if (evt.key === "ArrowDown") {
+			evt.preventDefault();
+			evt.stopPropagation();
+			const nextIndex = currentIndex < 0 ? 0 : (currentIndex + 1) % items.length;
+			items[nextIndex]?.focus();
+		} else if (evt.key === "ArrowUp") {
+			evt.preventDefault();
+			evt.stopPropagation();
+			const prevIndex = currentIndex < 0 ? items.length - 1 : (currentIndex - 1 + items.length) % items.length;
+			items[prevIndex]?.focus();
+		} else if (evt.key === "Home") {
+			evt.preventDefault();
+			evt.stopPropagation();
+			items[0]?.focus();
+		} else if (evt.key === "End") {
+			evt.preventDefault();
+			evt.stopPropagation();
+			items[items.length - 1]?.focus();
+		}
 	}
 
 	private bindOverflowDocListeners(): void {
@@ -242,21 +323,27 @@ export class ViewerToolbar {
 		this.boundDoc = null;
 	}
 
-	private openOverflow(): void {
+	private openOverflow(initialFocus: "first" | "last" | "none" = "none"): void {
 		if (this.overflowOpen) return;
 		this.overflowOpen = true;
 		this.overflowMenuEl.removeClass("ne-office-hidden");
 		this.overflowBtnEl.addClass("is-active");
 		this.overflowBtnEl.setAttribute("aria-expanded", "true");
 		this.bindOverflowDocListeners();
+		if (initialFocus !== "none") {
+			this.focusOverflowItem(initialFocus);
+		}
 	}
 
-	closeOverflow(): void {
+	closeOverflow(restoreFocus = false): void {
 		this.overflowOpen = false;
 		this.overflowMenuEl.addClass("ne-office-hidden");
 		this.overflowBtnEl.removeClass("is-active");
 		this.overflowBtnEl.setAttribute("aria-expanded", "false");
 		this.unbindOverflowDocListeners();
+		if (restoreFocus) {
+			this.overflowBtnEl.focus();
+		}
 	}
 
 	isOverflowOpen(): boolean {
@@ -341,7 +428,9 @@ export class ViewerToolbar {
 	}
 
 	destroy(): void {
-		this.closeOverflow();
+		this.closeOverflow(false);
+		this.overflowBtnEl.removeEventListener("keydown", this.onOverflowBtnKeyDown);
+		this.overflowMenuEl.removeEventListener("keydown", this.onOverflowMenuKeyDown);
 		this.containerEl.remove();
 	}
 }

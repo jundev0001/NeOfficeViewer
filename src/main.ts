@@ -45,6 +45,7 @@ import {
 } from "./settings";
 import { NeOfficeCacheStore } from "./storage/indexeddb-cache";
 import { promptForDocumentPassword } from "./ui/password-modal";
+import { ViewerShortcutsModal } from "./ui/shortcuts-modal";
 import { ViewerToolbar } from "./ui/toolbar";
 import {
 	clearAllSharedDocumentCaches,
@@ -59,6 +60,20 @@ const INITIAL_INDEX_DELAY_MS = 1500;
 
 const formatByteSize = (bytes: number): string =>
 	bytes < 1024 ? `${bytes} B` : bytes < 1048576 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1048576).toFixed(2)} MB`;
+
+function isEditableEventTarget(target: EventTarget | null): boolean {
+	if (!target || typeof target !== "object") return false;
+	const el = target as {
+		tagName?: unknown;
+		isContentEditable?: unknown;
+		getAttribute?: (name: string) => string | null;
+	};
+	if (el.isContentEditable === true) return true;
+	const contentEditable = typeof el.getAttribute === "function" ? el.getAttribute("contenteditable") : null;
+	if (contentEditable === "" || contentEditable === "true" || contentEditable === "plaintext-only") return true;
+	const tag = typeof el.tagName === "string" ? el.tagName.toUpperCase() : "";
+	return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+}
 
 export class NeOfficeFileView extends FileView {
 	private readonly plugin: NeOfficeViewerPlugin;
@@ -140,6 +155,11 @@ export class NeOfficeFileView extends FileView {
 			if ((evt.ctrlKey || evt.metaKey) && evt.key.toLowerCase() === "f") {
 				evt.preventDefault();
 				this.toolbar?.openSearch();
+				return;
+			}
+			if (evt.key === "?" && !evt.ctrlKey && !evt.metaKey && !evt.altKey && !isEditableEventTarget(evt.target)) {
+				evt.preventDefault();
+				new ViewerShortcutsModal(this.app).open();
 			}
 		});
 		this.syncToolbar();
@@ -680,6 +700,11 @@ export default class NeOfficeViewerPlugin extends Plugin implements NeOfficeSett
 			id: "clear-offline-cache",
 			name: t("command.clearCache"),
 			callback: () => void this.clearCache().then(() => new Notice(t("toast.cacheCleared"))),
+		});
+		this.addCommand({
+			id: "show-viewer-shortcuts",
+			name: t("command.showShortcuts"),
+			callback: () => new ViewerShortcutsModal(this.app).open(),
 		});
 
 		this.registerEvent(
