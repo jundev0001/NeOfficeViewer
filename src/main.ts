@@ -218,10 +218,10 @@ export class NeOfficeFileView extends FileView {
 				if (
 					typeof savedState.zoom === "number" &&
 					Number.isFinite(savedState.zoom) &&
-					savedState.zoom >= 0.5 &&
-					savedState.zoom <= 3
+					savedState.zoom >= 0.25 &&
+					savedState.zoom <= 4
 				) {
-					this.zoom = clamp(Number(savedState.zoom.toFixed(2)), 0.5, 3.0);
+					this.zoom = clamp(Number(savedState.zoom.toFixed(2)), 0.25, 4.0);
 				}
 				if (!this.pendingSubpath && savedState.subpath) {
 					const restored = parseEmbedSubpath(savedState.subpath, family);
@@ -386,7 +386,22 @@ export class NeOfficeFileView extends FileView {
 			new Notice(t("toast.printUnavailable"));
 			return false;
 		}
-		win.print();
+		const cleanup = this.session?.prepareForPrint?.();
+		let cleanedUp = false;
+		const runCleanup = (): void => {
+			if (cleanedUp) return;
+			cleanedUp = true;
+			try {
+				cleanup?.();
+			} catch {
+				// Ignore cleanup errors after printing.
+			}
+		};
+		try {
+			win.print();
+		} finally {
+			runCleanup();
+		}
 		return true;
 	}
 
@@ -413,7 +428,12 @@ export class NeOfficeFileView extends FileView {
 		const path = this.loadedFilePath;
 		const loc = this.session.getCurrentLocation?.();
 		const subpath = loc ? formatEmbedSubpath(loc.target) : "";
-		const zoom = this.zoom;
+		const sessionZoom = this.session.getZoom?.();
+		const zoom =
+			typeof sessionZoom === "number" && Number.isFinite(sessionZoom)
+				? clamp(Number(sessionZoom.toFixed(2)), 0.25, 4.0)
+				: this.zoom;
+		this.zoom = zoom;
 		const themeMode = this.themeOverriddenForFile ? this.themeMode : undefined;
 		return (
 			this.plugin.cache?.setDocState({
@@ -456,7 +476,7 @@ export class NeOfficeFileView extends FileView {
 	}
 
 	private applyZoom(nextZoom: number, persist = true): void {
-		this.zoom = clamp(Number(nextZoom.toFixed(2)), 0.5, 3.0);
+		this.zoom = clamp(Number(nextZoom.toFixed(2)), 0.25, 4.0);
 		this.viewportEl?.setCssProps({ "--ne-office-zoom": String(this.zoom) });
 		this.session?.setZoom?.(this.zoom);
 		this.syncToolbar();

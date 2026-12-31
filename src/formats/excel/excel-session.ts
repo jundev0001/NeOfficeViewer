@@ -33,6 +33,8 @@ import type { ParsedWorkbookModel } from "./workbook-loader";
 
 const MAX_MD_ROWS = 200;
 const MAX_MD_COLS = 30;
+const MAX_PRINT_ROWS = 2000;
+const MAX_PRINT_COLS = 50;
 const MAX_QUOTE_ROWS = 50;
 const MAX_QUOTE_COLS = 20;
 const MAX_SEARCH_MATCHES = 2000;
@@ -78,6 +80,8 @@ export class ExcelRenderSession implements FormatRenderSession {
 	private currentSelection: CellRange = { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
 	private currentStats: SelectionStats = { count: 0, numericCount: 0, sum: 0, avg: 0, min: 0, max: 0 };
 	private figuresOpen = false;
+	private zoom = 1;
+	private printSheetEl: HTMLElement | null = null;
 	private searchHits: InternalExcelSearchHit[] = [];
 	private blobUrls: string[] = [];
 	private destroyed = false;
@@ -448,7 +452,47 @@ export class ExcelRenderSession implements FormatRenderSession {
 		this.grid?.setHighlightedCell({ r: hit.r, c: hit.c });
 	}
 	clearSearch(): void { this.searchHits = []; this.grid?.setHighlightedCell(null); }
-	setZoom(scale: number): void { this.rootEl.style.setProperty("--ne-excel-zoom", String(clamp(Number(scale.toFixed(2)), 0.5, 3))); }
+	setZoom(scale: number): void {
+		this.zoom = clamp(Number(scale.toFixed(2)), 0.5, 3);
+		this.rootEl.style.setProperty("--ne-excel-zoom", String(this.zoom));
+	}
+	getZoom(): number { return this.zoom; }
+	prepareForPrint(): () => void {
+		this.printSheetEl?.remove();
+		this.printSheetEl = null;
+		const sheet = this.getActiveSheet();
+		if (!sheet || this.destroyed) return () => {};
+
+		const doc = this.rootEl.ownerDocument;
+		const printHost = makeEl(doc, "section", "ne-excel-print-sheet ne-office-paper");
+		printHost.appendChild(makeEl(doc, "h2", "ne-excel-print-title", sheet.name));
+
+		const rowMap = this.grid?.getVisibleRows() ?? null;
+		const totalVisibleRows = rowMap ? rowMap.length : sheet.rowCount;
+		const rowLimit = Math.min(totalVisibleRows, MAX_PRINT_ROWS);
+		const colLimit = Math.min(sheet.colCount, MAX_PRINT_COLS);
+
+		const table = makeEl(doc, "table", "ne-excel-print-table");
+		const tbody = createEl("tbody");
+		for (let vr = 0; vr < rowLimit; vr += 1) {
+			const actualR = rowMap ? (rowMap[vr] ?? vr) : vr;
+			const tr = createEl("tr");
+			for (let c = 0; c < colLimit; c += 1) {
+				const cell = sheet.getCell(actualR, c);
+				tr.appendChild(makeEl(doc, vr === 0 ? "th" : "td", undefined, cell?.text ?? ""));
+			}
+			tbody.appendChild(tr);
+		}
+		table.appendChild(tbody);
+		printHost.appendChild(table);
+		this.rootEl.appendChild(printHost);
+		this.printSheetEl = printHost;
+
+		return () => {
+			printHost.remove();
+			if (this.printSheetEl === printHost) this.printSheetEl = null;
+		};
+	}
 	setThemeMode(mode: ViewerThemeMode): void {
 		this.rootEl.classList.toggle("ne-office-smart-dark", mode === "smart-dark");
 		this.rootEl.setAttribute("data-theme-mode", mode);
@@ -465,6 +509,8 @@ export class ExcelRenderSession implements FormatRenderSession {
 	destroy(): void {
 		if (this.destroyed) return;
 		this.destroyed = true;
+		this.printSheetEl?.remove();
+		this.printSheetEl = null;
 		this.grid?.destroy();
 		revokeBlobUrls(this.blobUrls);
 		this.blobUrls.length = 0;

@@ -296,6 +296,7 @@ class TiffViewerSession implements FormatRenderSession {
 	highlightMatch(): void {}
 	clearSearch(): void {}
 	setZoom(scale: number): void { this.zoom = clamp(Number(scale.toFixed(2)), MIN_ZOOM, MAX_ZOOM); this.zoomMode = this.zoom === 1 ? "fit" : "custom"; this.applyPresentation(); }
+	getZoom(): number { return this.zoom; }
 	setThemeMode(mode: ViewerThemeMode): void { this.themeMode = mode; this.applyThemeState(); }
 	toMarkdown(): string {
 		return [`![[${this.filePath}]]`, "", `- Pages: ${this.pages.length}`, ...this.pages.map((p) => `- Page ${p.pageIndex + 1}: ${formatTiffPageMetadata(p, this.pages.length)}`)].join("\n");

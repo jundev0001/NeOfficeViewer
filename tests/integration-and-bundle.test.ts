@@ -2111,9 +2111,26 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 		expect(updatedCompanion).toContain("> [!quote] [[decks/deck.pptx#slide=2|deck.pptx · Slide 2]]");
 		expect(updatedCompanion).toContain("Architecture Deep Dive");
 
-		// 6) printDocument() and print-office-document command invoke window.print()
+		// 6) Session-originated zoom (e.g. PPT wheel/pinch) is captured on unload and restored on reload
+		plugin.settings.rememberDocumentState = true;
+		view.getActiveSession()?.setZoom?.(1.75);
+		await view.onUnloadFile(pptFile);
+		const savedAfterSessionZoom = await plugin.cache.getDocState(pptFile.path);
+		expect(savedAfterSessionZoom?.zoom).toBe(1.75);
+
+		// 7) printDocument() materializes virtualized Excel sheet during window.print() and cleans up afterward
+		const xlsxFile = harness.addBinaryFile("sheets/print-data.xlsx", xlsxBytes, 200);
+		Object.assign(view, { file: xlsxFile });
+		await view.onLoadFile(xlsxFile);
+
 		const originalPrintDescriptor = Object.getOwnPropertyDescriptor(window, "print");
-		const printMock = vi.fn();
+		let materializedRowsDuringPrint = 0;
+		let materializedTitleDuringPrint = "";
+		const printMock = vi.fn(() => {
+			const printSheet = contentEl.querySelector<HTMLElement>(".ne-excel-print-sheet");
+			materializedTitleDuringPrint = printSheet?.querySelector(".ne-excel-print-title")?.textContent ?? "";
+			materializedRowsDuringPrint = printSheet?.querySelectorAll("tbody tr").length ?? 0;
+		});
 		Object.defineProperty(window, "print", {
 			value: printMock,
 			configurable: true,
@@ -2122,6 +2139,10 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 		try {
 			expect(view.printDocument()).toBe(true);
 			expect(printMock).toHaveBeenCalledTimes(1);
+			expect(materializedTitleDuringPrint.length).toBeGreaterThan(0);
+			expect(materializedRowsDuringPrint).toBeGreaterThan(0);
+			// Print table is cleaned up cleanly after window.print() returns
+			expect(contentEl.querySelector(".ne-excel-print-sheet")).toBeNull();
 
 			printCmd?.checkCallback?.(false);
 			expect(printMock).toHaveBeenCalledTimes(2);

@@ -1161,6 +1161,10 @@ export class PptRenderSession implements FormatRenderSession {
 		this.updateFitScale();
 	}
 
+	getZoom(): number {
+		return this.zoom;
+	}
+
 	setThemeMode(mode: ViewerThemeMode): void {
 		this.rootEl.classList.toggle("ne-office-smart-dark", mode === "smart-dark");
 		this.rootEl.setAttribute("data-theme-mode", mode);

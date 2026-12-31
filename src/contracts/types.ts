@@ -347,6 +347,8 @@ export interface FormatRenderSession {
 	highlightMatch(matchIndex: number): void;
 	clearSearch(): void;
 	setZoom?(scale: number): void;
+	getZoom?(): number;
+	prepareForPrint?(): () => void;
 	setLayoutMode?(mode: WordLayoutMode): void;
 	setThemeMode?(mode: ViewerThemeMode): void;
 	toggleSpeakerNotes?(visible: boolean): void;
