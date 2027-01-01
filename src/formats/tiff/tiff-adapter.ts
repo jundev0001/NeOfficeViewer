@@ -47,6 +47,26 @@ export function formatTiffPageMetadata(page: TiffDecodedPage, totalPages: number
 export const resolveTiffTargetPages = (target: EmbedSubpathTarget | undefined, totalPages: number): number[] =>
 	resolvePageSubpathIndices(target, totalPages, true);
 
+export function classifyTiffTouchSwipe(
+	dx: number,
+	dy: number,
+	elapsedMs: number,
+	isFitOrUnzoomed: boolean
+): -1 | 0 | 1 {
+	if (
+		!isFitOrUnzoomed ||
+		!Number.isFinite(dx) ||
+		!Number.isFinite(dy) ||
+		!Number.isFinite(elapsedMs)
+	) {
+		return 0;
+	}
+	if (elapsedMs > 600 || elapsedMs < 0) return 0;
+	const absDx = Math.abs(dx);
+	if (absDx < 48 || absDx <= Math.abs(dy) * 1.5) return 0;
+	return dx < 0 ? 1 : -1;
+}
+
 class TiffPngCache {
 	private readonly pngBytes = new Map<number, Uint8Array>();
 	private readonly urls = new Map<number, string>();
@@ -85,6 +105,7 @@ class TiffViewerSession implements FormatRenderSession {
 	private readonly metaBadgeEl: HTMLElement;
 	private readonly prevBtnEl: HTMLButtonElement | null = null;
 	private readonly nextBtnEl: HTMLButtonElement | null = null;
+	private readonly pageInputEl: HTMLInputElement | null = null;
 	private readonly pagerLabelEl: HTMLElement | null = null;
 	private readonly thumbButtons: HTMLButtonElement[] = [];
 	private readonly fitBtnEl: HTMLButtonElement;
@@ -92,15 +113,29 @@ class TiffViewerSession implements FormatRenderSession {
 	private readonly zoomOutBtnEl: HTMLButtonElement;
 	private readonly zoomInBtnEl: HTMLButtonElement;
 	private readonly zoomLabelEl: HTMLElement;
+	private readonly flipHBtnEl: HTMLButtonElement;
+	private readonly flipVBtnEl: HTMLButtonElement;
 	private readonly darkModeBtnEl: HTMLButtonElement;
 	private currentPageIndex = 0;
 	private zoomMode: "fit" | "custom" = "fit";
 	private zoom = 1;
 	private rotationDeg = 0;
+	private flipH = false;
+	private flipV = false;
 	private themeMode: ViewerThemeMode;
 	private disposed = false;
+	private touchStartX: number | null = null;
+	private touchStartY: number | null = null;
+	private touchStartTime: number | null = null;
+	private touchMulti = false;
+	private pinchStartDist: number | null = null;
+	private pinchStartZoom = 1;
 	private readonly onWheelHandler: (evt: WheelEvent) => void;
 	private readonly onKeyDownHandler: (evt: KeyboardEvent) => void;
+	private readonly onTouchStartHandler: (evt: TouchEvent) => void;
+	private readonly onTouchMoveHandler: (evt: TouchEvent) => void;
+	private readonly onTouchEndHandler: (evt: TouchEvent) => void;
+	private readonly onTouchCancelHandler: () => void;
 
 	constructor(pages: readonly TiffDecodedPage[], context: FormatRenderContext) {
 		this.pages = pages;
@@ -124,9 +159,27 @@ class TiffViewerSession implements FormatRenderSession {
 		if (pages.length > 1) {
 			const pager = makeEl(doc, "div", "ne-tiff-controls-group ne-tiff-pager");
 			this.prevBtnEl = makeBtn(doc, "ne-office-btn ne-tiff-prev-btn", t("tiff.prev"), () => { if (this.currentPageIndex > 0) this.selectPage(this.currentPageIndex - 1); }, { "aria-label": t("tiff.prevAria") });
+			const pageInput = makeEl(doc, "input", "ne-tiff-page-input", undefined, { inputmode: "numeric", "aria-label": t("tiff.pageNumberAria") });
+			pageInput.type = "number";
+			pageInput.min = "1";
+			pageInput.max = String(pages.length);
+			pageInput.value = String(this.currentPageIndex + 1);
+			pageInput.addEventListener("focus", () => pageInput.select());
+			pageInput.addEventListener("click", () => pageInput.select());
+			pageInput.addEventListener("keydown", (evt: KeyboardEvent) => {
+				if (evt.key !== "Enter" && evt.key !== "Escape") return;
+				evt.preventDefault();
+				evt.stopPropagation();
+				if (evt.key === "Enter") this.commitPageInput();
+				else pageInput.value = String(this.currentPageIndex + 1);
+				pageInput.blur();
+			});
+			pageInput.addEventListener("change", () => this.commitPageInput());
+			pageInput.addEventListener("blur", () => this.commitPageInput());
+			this.pageInputEl = pageInput;
 			this.pagerLabelEl = makeEl(doc, "span", "ne-tiff-page-indicator");
 			this.nextBtnEl = makeBtn(doc, "ne-office-btn ne-tiff-next-btn", t("tiff.next"), () => { if (this.currentPageIndex + 1 < this.pages.length) this.selectPage(this.currentPageIndex + 1); }, { "aria-label": t("tiff.nextAria") });
-			pager.append(this.prevBtnEl, this.pagerLabelEl, this.nextBtnEl);
+			pager.append(this.prevBtnEl, pageInput, this.pagerLabelEl, this.nextBtnEl);
 			controlsEl.appendChild(pager);
 		}
 
@@ -136,10 +189,13 @@ class TiffViewerSession implements FormatRenderSession {
 		this.zoomOutBtnEl = makeBtn(doc, "ne-office-btn ne-tiff-zoom-out-btn", "−", () => this.adjustZoom(-ZOOM_STEP), { "aria-label": t("toolbar.zoomOut") });
 		this.zoomLabelEl = makeEl(doc, "span", "ne-tiff-zoom-label");
 		this.zoomInBtnEl = makeBtn(doc, "ne-office-btn ne-tiff-zoom-in-btn", "+", () => this.adjustZoom(ZOOM_STEP), { "aria-label": t("toolbar.zoomIn") });
+		this.flipHBtnEl = makeBtn(doc, "ne-office-btn ne-tiff-flip-h-btn", "⇄", () => this.toggleFlipH(), { "aria-label": t("tiff.flipHorizontalAria"), "aria-pressed": "false" });
+		this.flipVBtnEl = makeBtn(doc, "ne-office-btn ne-tiff-flip-v-btn", "⇅", () => this.toggleFlipV(), { "aria-label": t("tiff.flipVerticalAria"), "aria-pressed": "false" });
 		transformGroup.append(
 			this.fitBtnEl, this.actualBtnEl, this.zoomOutBtnEl, this.zoomLabelEl, this.zoomInBtnEl,
 			makeBtn(doc, "ne-office-btn ne-tiff-rotate-left-btn", "-90°", () => this.rotateBy(-90), { "aria-label": t("tiff.rotateLeftAria") }),
-			makeBtn(doc, "ne-office-btn ne-tiff-rotate-right-btn", "+90°", () => this.rotateBy(90), { "aria-label": t("tiff.rotateRightAria") })
+			makeBtn(doc, "ne-office-btn ne-tiff-rotate-right-btn", "+90°", () => this.rotateBy(90), { "aria-label": t("tiff.rotateRightAria") }),
+			this.flipHBtnEl, this.flipVBtnEl
 		);
 		controlsEl.appendChild(transformGroup);
 
@@ -179,8 +235,96 @@ class TiffViewerSession implements FormatRenderSession {
 			this.adjustZoom(evt.deltaY < 0 ? ZOOM_STEP : -ZOOM_STEP);
 		};
 		this.stageWrapEl.addEventListener("wheel", this.onWheelHandler, { passive: false });
+		this.onTouchStartHandler = (evt: TouchEvent) => {
+			if (this.disposed) return;
+			if (evt.touches.length === 1) {
+				const t0 = evt.touches[0];
+				if (!t0) return;
+				this.touchStartX = t0.clientX;
+				this.touchStartY = t0.clientY;
+				this.touchStartTime = Date.now();
+				this.touchMulti = false;
+				this.pinchStartDist = null;
+			} else if (evt.touches.length === 2) {
+				this.touchMulti = true;
+				const t0 = evt.touches[0];
+				const t1 = evt.touches[1];
+				if (t0 && t1) {
+					const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+					if (this.pinchStartDist === null && dist >= 10) {
+						this.pinchStartDist = dist;
+						this.pinchStartZoom = this.zoom;
+					}
+				}
+			} else if (evt.touches.length > 2) {
+				this.touchMulti = true;
+				this.pinchStartDist = null;
+			}
+		};
+		this.onTouchMoveHandler = (evt: TouchEvent) => {
+			if (this.disposed) return;
+			if (evt.touches.length === 2) {
+				this.touchMulti = true;
+				const t0 = evt.touches[0];
+				const t1 = evt.touches[1];
+				if (!t0 || !t1) return;
+				const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+				if (this.pinchStartDist === null && dist >= 10) {
+					this.pinchStartDist = dist;
+					this.pinchStartZoom = this.zoom;
+				}
+				if (this.pinchStartDist !== null && Number.isFinite(dist)) {
+					evt.preventDefault();
+					this.setCustomZoom(this.pinchStartZoom * (dist / this.pinchStartDist));
+				}
+			} else if (evt.touches.length > 2) {
+				this.touchMulti = true;
+				this.pinchStartDist = null;
+			}
+		};
+		this.onTouchEndHandler = (evt: TouchEvent) => {
+			if (this.disposed) return;
+			if (evt.touches.length < 2) {
+				this.pinchStartDist = null;
+			}
+			if (evt.touches.length === 0) {
+				if (
+					!this.touchMulti &&
+					this.pages.length > 1 &&
+					this.touchStartX !== null &&
+					this.touchStartY !== null &&
+					this.touchStartTime !== null
+				) {
+					const changed = evt.changedTouches[0];
+					if (changed) {
+						const dx = changed.clientX - this.touchStartX;
+						const dy = changed.clientY - this.touchStartY;
+						const elapsedMs = Date.now() - this.touchStartTime;
+						const isFitOrUnzoomed = this.zoomMode === "fit" || this.zoom <= 1.05;
+						const dir = classifyTiffTouchSwipe(dx, dy, elapsedMs, isFitOrUnzoomed);
+						if (dir !== 0) {
+							const nextIndex = this.currentPageIndex + dir;
+							if (nextIndex >= 0 && nextIndex < this.pages.length) {
+								this.selectPage(nextIndex);
+							}
+						}
+					}
+				}
+				this.resetTouchState();
+			}
+		};
+		this.onTouchCancelHandler = () => {
+			if (this.disposed) return;
+			this.resetTouchState();
+		};
+		this.stageWrapEl.addEventListener("touchstart", this.onTouchStartHandler, { passive: true });
+		this.stageWrapEl.addEventListener("touchmove", this.onTouchMoveHandler, { passive: false });
+		this.stageWrapEl.addEventListener("touchend", this.onTouchEndHandler, { passive: true });
+		this.stageWrapEl.addEventListener("touchcancel", this.onTouchCancelHandler, { passive: true });
 		this.onKeyDownHandler = (evt: KeyboardEvent) => {
 			if (this.pages.length <= 1) return;
+			const target = evt.target as HTMLElement | null;
+			if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
 			if ((evt.key === "ArrowLeft" || evt.key === "PageUp") && this.currentPageIndex > 0) { evt.preventDefault(); this.selectPage(this.currentPageIndex - 1); }
 			else if ((evt.key === "ArrowRight" || evt.key === "PageDown") && this.currentPageIndex + 1 < this.pages.length) { evt.preventDefault(); this.selectPage(this.currentPageIndex + 1); }
 		};
@@ -206,6 +350,7 @@ class TiffViewerSession implements FormatRenderSession {
 			"data-dpi-y": page.dpiY !== undefined ? String(page.dpiY) : null,
 		});
 		this.metaBadgeEl.textContent = formatTiffPageMetadata(page, this.pages.length);
+		if (this.pageInputEl) this.pageInputEl.value = String(pageNum);
 		if (this.pagerLabelEl) this.pagerLabelEl.textContent = pageOfLabel;
 		if (this.prevBtnEl) this.prevBtnEl.disabled = pageIndex <= 0;
 		if (this.nextBtnEl) this.nextBtnEl.disabled = pageIndex + 1 >= this.pages.length;
@@ -217,24 +362,64 @@ class TiffViewerSession implements FormatRenderSession {
 		this.applyPresentation();
 	}
 
-	private adjustZoom(delta: number): void {
+	private commitPageInput(): void {
+		if (!this.pageInputEl || this.disposed || this.pages.length === 0) return;
+		const raw = this.pageInputEl.value.trim();
+		const parsed = raw ? Number(raw) : Number.NaN;
+		if (!Number.isFinite(parsed)) {
+			this.pageInputEl.value = String(this.currentPageIndex + 1);
+			return;
+		}
+		const clamped = clamp(Math.trunc(parsed), 1, this.pages.length);
+		this.pageInputEl.value = String(clamped);
+		if (clamped - 1 !== this.currentPageIndex) this.selectPage(clamped - 1);
+	}
+
+	private resetTouchState(): void {
+		this.touchStartX = null;
+		this.touchStartY = null;
+		this.touchStartTime = null;
+		this.touchMulti = false;
+		this.pinchStartDist = null;
+	}
+
+	private setCustomZoom(scale: number): void {
 		this.zoomMode = "custom";
-		this.zoom = clamp(Number((this.zoom + delta).toFixed(2)), MIN_ZOOM, MAX_ZOOM);
+		this.zoom = clamp(Number(scale.toFixed(2)), MIN_ZOOM, MAX_ZOOM);
 		this.applyPresentation();
+	}
+
+	private adjustZoom(delta: number): void {
+		this.setCustomZoom(this.zoom + delta);
 	}
 	private rotateBy(deltaDeg: number): void {
 		this.rotationDeg = (((this.rotationDeg + deltaDeg) % 360) + 360) % 360;
 		this.applyPresentation();
 	}
+	private toggleFlipH(): void {
+		this.flipH = !this.flipH;
+		this.applyPresentation();
+	}
+	private toggleFlipV(): void {
+		this.flipV = !this.flipV;
+		this.applyPresentation();
+	}
 	private applyPresentation(): void {
 		const page = this.pages[this.currentPageIndex];
-		setAttrs(this.rootEl, { "data-rotation": String(this.rotationDeg), "data-zoom": String(this.zoom) });
+		setAttrs(this.rootEl, {
+			"data-rotation": String(this.rotationDeg),
+			"data-zoom": String(this.zoom),
+			"data-flip-h": String(this.flipH),
+			"data-flip-v": String(this.flipV),
+		});
 		this.rootEl.style.setProperty("--ne-tiff-zoom", String(this.zoom));
 		this.rootEl.classList.toggle("ne-tiff-zoom-fit", this.zoomMode === "fit");
 		this.rootEl.classList.toggle("ne-tiff-zoom-custom", this.zoomMode === "custom");
 		this.paperEl.setAttribute("data-rotation", String(this.rotationDeg));
 		setCssVars(this.imageEl, {
 			"--ne-tiff-rotation": `${this.rotationDeg}deg`,
+			"--ne-tiff-scale-x": this.flipH ? "-1" : "1",
+			"--ne-tiff-scale-y": this.flipV ? "-1" : "1",
 			...(page ? { "--ne-tiff-natural-w": `${page.width}px`, "--ne-tiff-natural-h": `${page.height}px`, "--ne-tiff-display-w": `${Math.round(page.width * this.zoom)}px`, "--ne-tiff-display-h": `${Math.round(page.height * this.zoom)}px` } : {}),
 		});
 		this.zoomLabelEl.textContent = this.zoomMode === "fit" ? t("tiff.fit") : `${Math.round(this.zoom * 100)}%`;
@@ -242,6 +427,10 @@ class TiffViewerSession implements FormatRenderSession {
 		this.actualBtnEl.classList.toggle("is-active", this.zoomMode === "custom" && this.zoom === 1);
 		this.zoomOutBtnEl.disabled = this.zoomMode === "custom" && this.zoom <= MIN_ZOOM;
 		this.zoomInBtnEl.disabled = this.zoomMode === "custom" && this.zoom >= MAX_ZOOM;
+		this.flipHBtnEl.classList.toggle("is-active", this.flipH);
+		this.flipHBtnEl.setAttribute("aria-pressed", String(this.flipH));
+		this.flipVBtnEl.classList.toggle("is-active", this.flipV);
+		this.flipVBtnEl.setAttribute("aria-pressed", String(this.flipV));
 	}
 	private applyThemeState(): void {
 		const isDark = this.themeMode === "smart-dark";
@@ -305,7 +494,12 @@ class TiffViewerSession implements FormatRenderSession {
 		if (this.disposed) return;
 		this.disposed = true;
 		this.stageWrapEl.removeEventListener("wheel", this.onWheelHandler);
+		this.stageWrapEl.removeEventListener("touchstart", this.onTouchStartHandler);
+		this.stageWrapEl.removeEventListener("touchmove", this.onTouchMoveHandler);
+		this.stageWrapEl.removeEventListener("touchend", this.onTouchEndHandler);
+		this.stageWrapEl.removeEventListener("touchcancel", this.onTouchCancelHandler);
 		this.rootEl.removeEventListener("keydown", this.onKeyDownHandler);
+		this.resetTouchState();
 		this.pngCache.dispose();
 		this.containerEl.replaceChildren();
 	}

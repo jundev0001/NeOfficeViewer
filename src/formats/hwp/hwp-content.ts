@@ -4,7 +4,7 @@ import type { DocumentOutlineItem, IndexedDocumentSection } from "../../contract
 import { createMathWidget, formatLatexForClipboard, hwpEquationToLatex } from "../../core/math";
 import { isExternalNetworkUrl, sanitizeSvgWithReport } from "../../core/media";
 import { t } from "../../i18n";
-import { clamp, copyTextToClipboard, escapeMarkdownTableCell, makeBtn, makeEl, tryParseJson } from "../../utils/dom";
+import { clamp, copyTextToClipboard, escapeMarkdownTableCell, makeBtn, makeEl, showNotice, tryParseJson } from "../../utils/dom";
 import { getDomParser } from "../../utils/ooxml-helpers";
 import { parsePageControlLayout, type HwpExtractedEquation, type HwpPageControlItem } from "./equation-extractor";
 
@@ -218,6 +218,52 @@ function buildFlowTable(tableEl: Element, tableControl: HwpPageControlItem | und
 const findLineEquations = (eqs: readonly HwpExtractedEquation[], placed: ReadonlySet<string>, lineTop: number, lineH: number) =>
 	eqs.filter((eq) => !placed.has(eq.id) && eq.bounds && Math.abs(eq.bounds.y - lineTop) <= Math.max(14, lineH * 0.75));
 
+export async function copyImageElementAsPng(img: HTMLImageElement): Promise<boolean> {
+	if (
+		typeof navigator === "undefined" ||
+		!navigator.clipboard ||
+		typeof navigator.clipboard.write !== "function" ||
+		typeof ClipboardItem !== "function"
+	) {
+		showNotice(t("tiff.copyPageImageUnsupported"));
+		return false;
+	}
+	const width = img.naturalWidth || img.width;
+	const height = img.naturalHeight || img.height;
+	if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+		showNotice(t("tiff.copyPageImageFailed"));
+		return false;
+	}
+	try {
+		const canvas = createEl("canvas");
+		canvas.width = width;
+		canvas.height = height;
+		const ctx = canvas.getContext("2d");
+		if (!ctx) {
+			showNotice(t("tiff.copyPageImageFailed"));
+			return false;
+		}
+		ctx.drawImage(img, 0, 0, width, height);
+		const blob = await new Promise<Blob | null>((resolve) => {
+			if (typeof canvas.toBlob !== "function") {
+				resolve(null);
+				return;
+			}
+			canvas.toBlob((result) => resolve(result), "image/png");
+		});
+		if (!blob) {
+			showNotice(t("tiff.copyPageImageFailed"));
+			return false;
+		}
+		await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+		showNotice(t("hwp.copiedImage"));
+		return true;
+	} catch {
+		showNotice(t("tiff.copyPageImageFailed"));
+		return false;
+	}
+}
+
 export function renderReflowedHwpPageHtml(
 	doc: HwpDocument,
 	pageIndex: number,
@@ -280,7 +326,19 @@ export function renderReflowedHwpPageHtml(
 		if (isExternalNetworkUrl(src) || !SAFE_IMAGE_URL_RE.test(src)) { externalRefsBlocked += 1; continue; }
 		const st = imgEl.getAttribute("style") ?? "";
 		const fig = makeEl(targetDoc, "figure", "ne-hwp-flow-figure");
-		fig.appendChild(makeEl(targetDoc, "img", "ne-hwp-flow-image", undefined, { src, alt: imgEl.getAttribute("alt") ?? "" }));
+		const wrapEl = makeEl(targetDoc, "div", "ne-hwp-flow-image-wrap");
+		const flowImg = makeEl(targetDoc, "img", "ne-hwp-flow-image", undefined, { src, alt: imgEl.getAttribute("alt") ?? "" });
+		const copyBtn = makeBtn(
+			targetDoc,
+			"ne-office-btn ne-hwp-image-copy-btn",
+			t("hwp.copyImageAria"),
+			() => {
+				void copyImageElementAsPng(flowImg);
+			},
+			{ "aria-label": t("hwp.copyImageAria"), title: t("hwp.copyImageAria") }
+		);
+		wrapEl.append(copyBtn, flowImg);
+		fig.appendChild(wrapEl);
 		blocks.push({ top: parsePixelStyle(st, "top") ?? order * 20, left: parsePixelStyle(st, "left") ?? 0, order: order++, node: fig });
 	}
 

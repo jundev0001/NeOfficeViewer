@@ -25,9 +25,10 @@ import {
 	setRhwpWasmBytesForTest,
 	setRhwpWasmGzipForTest,
 } from "../src/formats/hwp";
-import { hwpTableRowsToMarkdown } from "../src/formats/hwp/hwp-content";
+import { copyImageElementAsPng, hwpTableRowsToMarkdown, renderReflowedHwpPageHtml } from "../src/formats/hwp/hwp-content";
 import { decodeBase91ToBytes, decodeEmbeddedPayload, decompressBrotliBytes } from "../src/formats/hwp/rhwp-loader";
 import { TiffFormatAdapter } from "../src/formats/tiff";
+import { classifyTiffTouchSwipe } from "../src/formats/tiff/tiff-adapter";
 import NeOfficeViewerPlugin from "../src/main";
 import { NeOfficeCacheStore } from "../src/storage/indexeddb-cache";
 
@@ -951,6 +952,104 @@ describe("HwpFormatAdapter (.hwpx / .hwp) viewer, equations, embeds & disposal",
 		expect(clipboardWriteText).toHaveBeenCalledWith("| 항목 | 값 |\n| --- | --- |\n| 매출액 | 120억원 |");
 	});
 
+	it("wraps Hangul continuous-view images with a PNG copy button and copies images via copyImageElementAsPng", async () => {
+		const sampleDataUrl =
+			"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+		const mockDoc = {
+			renderPageHtml: () =>
+				`<div class="page-body"><img src="${sampleDataUrl}" alt="Sample diagram" style="top: 12px; left: 8px;" /><img src="https://tracker.example/pixel.png" alt="Blocked" /></div>`,
+			getPageControlLayout: () => JSON.stringify({ controls: [] }),
+			getPageText: () => '""',
+		} as unknown as HwpDocument;
+
+		const reflowed = renderReflowedHwpPageHtml(mockDoc, 0, [], window.document, true);
+		expect(reflowed.externalRefsBlocked).toBe(1);
+
+		const imageWrap = reflowed.element.querySelector<HTMLElement>(".ne-hwp-flow-image-wrap");
+		expect(imageWrap).not.toBeNull();
+		const flowImg = imageWrap?.querySelector<HTMLImageElement>("img.ne-hwp-flow-image");
+		expect(flowImg).not.toBeNull();
+		expect(flowImg?.getAttribute("src")).toBe(sampleDataUrl);
+
+		const copyBtn = imageWrap?.querySelector<HTMLButtonElement>("button.ne-hwp-image-copy-btn");
+		expect(copyBtn).not.toBeNull();
+		expect(copyBtn?.getAttribute("aria-label")).toBe("Copy image as PNG");
+
+		const clipboardDesc = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+		const clipboardItemDesc = Object.getOwnPropertyDescriptor(window, "ClipboardItem");
+		try {
+			// 1. Graceful degradation when ClipboardItem is unavailable
+			Object.defineProperty(window, "ClipboardItem", {
+				value: undefined,
+				configurable: true,
+				writable: true,
+			});
+			const writeSpyWhenUnsupported = vi.fn().mockResolvedValue(undefined);
+			Object.defineProperty(navigator, "clipboard", {
+				value: { write: writeSpyWhenUnsupported },
+				configurable: true,
+			});
+			expect(await copyImageElementAsPng(flowImg!)).toBe(false);
+			expect(writeSpyWhenUnsupported).not.toHaveBeenCalled();
+
+			// 2. Full mocked canvas + ClipboardItem PNG copy path
+			const capturedItems: Array<Record<string, Blob>> = [];
+			class MockClipboardItem {
+				readonly items: Record<string, Blob>;
+				constructor(items: Record<string, Blob>) {
+					this.items = items;
+					capturedItems.push(items);
+				}
+			}
+			Object.defineProperty(window, "ClipboardItem", {
+				value: MockClipboardItem,
+				configurable: true,
+				writable: true,
+			});
+			const clipboardWrite = vi.fn().mockResolvedValue(undefined);
+			Object.defineProperty(navigator, "clipboard", {
+				value: { write: clipboardWrite },
+				configurable: true,
+			});
+
+			const drawImage = vi.fn();
+			const fakePngBlob = new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" });
+			vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+				drawImage,
+			} as unknown as CanvasRenderingContext2D);
+			vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((cb) => {
+				cb(fakePngBlob);
+			});
+
+			// Zero-dimension image fails gracefully
+			Object.defineProperty(flowImg!, "naturalWidth", { value: 0, configurable: true });
+			Object.defineProperty(flowImg!, "naturalHeight", { value: 0, configurable: true });
+			flowImg!.width = 0;
+			flowImg!.height = 0;
+			expect(await copyImageElementAsPng(flowImg!)).toBe(false);
+			expect(clipboardWrite).not.toHaveBeenCalled();
+
+			// Valid dimensions succeed via direct call and button click
+			Object.defineProperty(flowImg!, "naturalWidth", { value: 24, configurable: true });
+			Object.defineProperty(flowImg!, "naturalHeight", { value: 16, configurable: true });
+			expect(await copyImageElementAsPng(flowImg!)).toBe(true);
+			expect(drawImage).toHaveBeenCalledWith(flowImg, 0, 0, 24, 16);
+			expect(clipboardWrite).toHaveBeenCalledTimes(1);
+			expect(capturedItems[0]?.["image/png"]).toBe(fakePngBlob);
+
+			clipboardWrite.mockClear();
+			copyBtn?.click();
+			await vi.waitFor(() => {
+				expect(clipboardWrite).toHaveBeenCalledTimes(1);
+			});
+		} finally {
+			if (clipboardDesc) Object.defineProperty(navigator, "clipboard", clipboardDesc);
+			else Reflect.deleteProperty(navigator, "clipboard");
+			if (clipboardItemDesc) Object.defineProperty(window, "ClipboardItem", clipboardItemDesc);
+			else Reflect.deleteProperty(window, "ClipboardItem");
+		}
+	});
+
 	it("persists hwp-snapshot-v1, serves cold Page View with zero WASM init, and lazily opens WASM on Continuous View switch", async () => {
 		const clipboardWriteText = vi.fn().mockResolvedValue(undefined);
 		Object.defineProperty(navigator, "clipboard", {
@@ -1278,5 +1377,263 @@ describe("TiffFormatAdapter multi-page viewer, controls & inline embeds", () => 
 
 		embedSession.destroy();
 		expect(context.containerEl.childElementCount).toBe(0);
+	});
+
+	it("supports TIFF page-number jump input (valid jump, clamping, Escape reset) and horizontal/vertical flip", async () => {
+		const threePageTiffBytes = buildMultiPageTiff([
+			{ width: 4, height: 3, rgba: createSolidRgba(4, 3, 200, 30, 30), dpiX: 150, dpiY: 150 },
+			{ width: 6, height: 4, rgba: createSolidRgba(6, 4, 30, 180, 30), dpiX: 200, dpiY: 200 },
+			{ width: 8, height: 5, rgba: createSolidRgba(8, 5, 30, 60, 220), dpiX: 300, dpiY: 300 },
+		]);
+		const adapter = new TiffFormatAdapter();
+		const context = createRenderContext({
+			data: toExactArrayBuffer(threePageTiffBytes),
+			filePath: "scans/fax-3page.tiff",
+			fileName: "fax-3page.tiff",
+			extension: "tiff",
+		});
+
+		const session = await adapter.render(context);
+		activeSessions.push(session);
+
+		const rootEl = context.containerEl.querySelector<HTMLElement>(".ne-tiff-root");
+		const imgEl = context.containerEl.querySelector<HTMLImageElement>(".ne-tiff-image");
+		const pagerLabelEl = context.containerEl.querySelector<HTMLElement>(".ne-tiff-page-indicator");
+		const pageInput = context.containerEl.querySelector<HTMLInputElement>(".ne-tiff-pager .ne-tiff-page-input");
+		expect(pageInput).not.toBeNull();
+		expect(pageInput?.type).toBe("number");
+		expect(pageInput?.min).toBe("1");
+		expect(pageInput?.max).toBe("3");
+		expect(pageInput?.value).toBe("1");
+		expect(pageInput?.getAttribute("aria-label")).toBe("Jump to page number");
+		expect(pagerLabelEl?.textContent).toBe("Page 1 of 3");
+
+		// Valid jump via Enter
+		pageInput!.value = "3";
+		pageInput!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+		expect(rootEl?.getAttribute("data-current-page")).toBe("3");
+		expect(pagerLabelEl?.textContent).toBe("Page 3 of 3");
+		expect(pageInput?.value).toBe("3");
+
+		// Clamp below min via change
+		pageInput!.value = "0";
+		pageInput!.dispatchEvent(new Event("change", { bubbles: true }));
+		expect(rootEl?.getAttribute("data-current-page")).toBe("1");
+		expect(pageInput?.value).toBe("1");
+
+		// Clamp above max via blur
+		pageInput!.value = "99";
+		pageInput!.dispatchEvent(new Event("blur"));
+		expect(rootEl?.getAttribute("data-current-page")).toBe("3");
+		expect(pageInput?.value).toBe("3");
+
+		// Escape restores current page without navigating
+		pageInput!.value = "2";
+		pageInput!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+		expect(rootEl?.getAttribute("data-current-page")).toBe("3");
+		expect(pageInput?.value).toBe("3");
+
+		// Invalid empty input restores current page on blur
+		pageInput!.value = "";
+		pageInput!.dispatchEvent(new Event("blur"));
+		expect(rootEl?.getAttribute("data-current-page")).toBe("3");
+		expect(pageInput?.value).toBe("3");
+
+		// Arrow keys inside the input do not hijack page navigation
+		pageInput!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+		expect(rootEl?.getAttribute("data-current-page")).toBe("3");
+
+		// Horizontal & vertical flip toggles CSS vars, data attributes, and aria-pressed
+		const flipHBtn = context.containerEl.querySelector<HTMLButtonElement>(".ne-tiff-flip-h-btn");
+		const flipVBtn = context.containerEl.querySelector<HTMLButtonElement>(".ne-tiff-flip-v-btn");
+		expect(flipHBtn).not.toBeNull();
+		expect(flipVBtn).not.toBeNull();
+		expect(flipHBtn?.getAttribute("aria-label")).toBe("Flip horizontally");
+		expect(flipVBtn?.getAttribute("aria-label")).toBe("Flip vertically");
+		expect(flipHBtn?.getAttribute("aria-pressed")).toBe("false");
+		expect(flipVBtn?.getAttribute("aria-pressed")).toBe("false");
+		expect(rootEl?.getAttribute("data-flip-h")).toBe("false");
+		expect(rootEl?.getAttribute("data-flip-v")).toBe("false");
+		expect(imgEl?.style.getPropertyValue("--ne-tiff-scale-x")).toBe("1");
+		expect(imgEl?.style.getPropertyValue("--ne-tiff-scale-y")).toBe("1");
+
+		flipHBtn?.click();
+		expect(flipHBtn?.getAttribute("aria-pressed")).toBe("true");
+		expect(flipHBtn?.classList.contains("is-active")).toBe(true);
+		expect(rootEl?.getAttribute("data-flip-h")).toBe("true");
+		expect(imgEl?.style.getPropertyValue("--ne-tiff-scale-x")).toBe("-1");
+		expect(imgEl?.style.getPropertyValue("--ne-tiff-scale-y")).toBe("1");
+
+		flipVBtn?.click();
+		expect(flipVBtn?.getAttribute("aria-pressed")).toBe("true");
+		expect(flipVBtn?.classList.contains("is-active")).toBe(true);
+		expect(rootEl?.getAttribute("data-flip-v")).toBe("true");
+		expect(imgEl?.style.getPropertyValue("--ne-tiff-scale-x")).toBe("-1");
+		expect(imgEl?.style.getPropertyValue("--ne-tiff-scale-y")).toBe("-1");
+
+		flipHBtn?.click();
+		expect(flipHBtn?.getAttribute("aria-pressed")).toBe("false");
+		expect(rootEl?.getAttribute("data-flip-h")).toBe("false");
+		expect(imgEl?.style.getPropertyValue("--ne-tiff-scale-x")).toBe("1");
+		expect(imgEl?.style.getPropertyValue("--ne-tiff-scale-y")).toBe("-1");
+	});
+
+	it("classifyTiffTouchSwipe enforces distance, horizontal ratio, elapsed time, and zoom guard", () => {
+		expect(classifyTiffTouchSwipe(-80, 10, 200, true)).toBe(1);
+		expect(classifyTiffTouchSwipe(80, -10, 200, true)).toBe(-1);
+		expect(classifyTiffTouchSwipe(-48, 0, 600, true)).toBe(1);
+		expect(classifyTiffTouchSwipe(48, 0, 0, true)).toBe(-1);
+
+		expect(classifyTiffTouchSwipe(-47, 0, 150, true)).toBe(0);
+		expect(classifyTiffTouchSwipe(47, 0, 150, true)).toBe(0);
+
+		expect(classifyTiffTouchSwipe(-60, 40, 150, true)).toBe(0);
+		expect(classifyTiffTouchSwipe(60, -40, 150, true)).toBe(0);
+		expect(classifyTiffTouchSwipe(-61, 40, 150, true)).toBe(1);
+
+		expect(classifyTiffTouchSwipe(-100, 0, 601, true)).toBe(0);
+		expect(classifyTiffTouchSwipe(-100, 0, -1, true)).toBe(0);
+
+		expect(classifyTiffTouchSwipe(-100, 0, 150, false)).toBe(0);
+		expect(classifyTiffTouchSwipe(100, 0, 150, false)).toBe(0);
+
+		expect(classifyTiffTouchSwipe(Number.NaN, 0, 150, true)).toBe(0);
+		expect(classifyTiffTouchSwipe(-100, 0, Number.POSITIVE_INFINITY, true)).toBe(0);
+	});
+
+	it("supports TIFF touch swipe navigation, zoomed ignore, two-finger pinch-to-zoom without post-pinch swipe, and destroy() cleanup", async () => {
+		const threePageTiffBytes = buildMultiPageTiff([
+			{ width: 4, height: 3, rgba: createSolidRgba(4, 3, 200, 30, 30), dpiX: 150, dpiY: 150 },
+			{ width: 6, height: 4, rgba: createSolidRgba(6, 4, 30, 180, 30), dpiX: 200, dpiY: 200 },
+			{ width: 8, height: 5, rgba: createSolidRgba(8, 5, 30, 60, 220), dpiX: 300, dpiY: 300 },
+		]);
+		const adapter = new TiffFormatAdapter();
+		const context = createRenderContext({
+			data: toExactArrayBuffer(threePageTiffBytes),
+			filePath: "scans/touch-3page.tiff",
+			fileName: "touch-3page.tiff",
+			extension: "tiff",
+		});
+
+		const session = await adapter.render(context);
+		activeSessions.push(session);
+
+		const rootEl = context.containerEl.querySelector<HTMLElement>(".ne-tiff-root");
+		const stageEl = context.containerEl.querySelector<HTMLElement>(".ne-tiff-stage");
+		expect(rootEl).not.toBeNull();
+		expect(stageEl).not.toBeNull();
+		const removeSpy = vi.spyOn(stageEl!, "removeEventListener");
+
+		const makeTouchEvent = (
+			type: "touchstart" | "touchmove" | "touchend" | "touchcancel",
+			touches: ReadonlyArray<{ clientX: number; clientY: number }>,
+			changedTouches: ReadonlyArray<{ clientX: number; clientY: number }> = touches
+		): TouchEvent => {
+			const evt = new Event(type, { bubbles: true, cancelable: true }) as unknown as TouchEvent;
+			Object.defineProperty(evt, "touches", { value: touches, configurable: true });
+			Object.defineProperty(evt, "changedTouches", { value: changedTouches, configurable: true });
+			return evt;
+		};
+
+		// Swipe left -> next page (1 -> 2 -> 3)
+		stageEl!.dispatchEvent(makeTouchEvent("touchstart", [{ clientX: 240, clientY: 120 }]));
+		stageEl!.dispatchEvent(makeTouchEvent("touchend", [], [{ clientX: 120, clientY: 125 }]));
+		expect(rootEl?.getAttribute("data-current-page")).toBe("2");
+
+		stageEl!.dispatchEvent(makeTouchEvent("touchstart", [{ clientX: 240, clientY: 120 }]));
+		stageEl!.dispatchEvent(makeTouchEvent("touchend", [], [{ clientX: 140, clientY: 118 }]));
+		expect(rootEl?.getAttribute("data-current-page")).toBe("3");
+
+		// Swipe right -> previous page (3 -> 2)
+		stageEl!.dispatchEvent(makeTouchEvent("touchstart", [{ clientX: 100, clientY: 120 }]));
+		stageEl!.dispatchEvent(makeTouchEvent("touchend", [], [{ clientX: 220, clientY: 130 }]));
+		expect(rootEl?.getAttribute("data-current-page")).toBe("2");
+
+		// Swipe is ignored while custom zoomed (> 1.05)
+		session.setZoom?.(1.5);
+		expect(rootEl?.classList.contains("ne-tiff-zoom-custom")).toBe(true);
+		stageEl!.dispatchEvent(makeTouchEvent("touchstart", [{ clientX: 240, clientY: 120 }]));
+		stageEl!.dispatchEvent(makeTouchEvent("touchend", [], [{ clientX: 100, clientY: 120 }]));
+		expect(rootEl?.getAttribute("data-current-page")).toBe("2");
+
+		// touchcancel clears active swipe gesture
+		session.setZoom?.(1);
+		stageEl!.dispatchEvent(makeTouchEvent("touchstart", [{ clientX: 240, clientY: 120 }]));
+		stageEl!.dispatchEvent(makeTouchEvent("touchcancel", []));
+		stageEl!.dispatchEvent(makeTouchEvent("touchend", [], [{ clientX: 100, clientY: 120 }]));
+		expect(rootEl?.getAttribute("data-current-page")).toBe("2");
+
+		// Two-finger pinch-out zooms in (1.0 -> 2.0 -> clamped 4.0) and sets custom mode without post-pinch swipe
+		stageEl!.dispatchEvent(makeTouchEvent("touchstart", [{ clientX: 100, clientY: 100 }]));
+		stageEl!.dispatchEvent(
+			makeTouchEvent("touchstart", [
+				{ clientX: 100, clientY: 100 },
+				{ clientX: 200, clientY: 100 },
+			])
+		);
+		const pinchOut = makeTouchEvent("touchmove", [
+			{ clientX: 50, clientY: 100 },
+			{ clientX: 250, clientY: 100 },
+		]);
+		stageEl!.dispatchEvent(pinchOut);
+		expect(pinchOut.defaultPrevented).toBe(true);
+		expect(rootEl?.classList.contains("ne-tiff-zoom-custom")).toBe(true);
+		expect(session.getZoom?.()).toBe(2);
+
+		const pinchClampMax = makeTouchEvent("touchmove", [
+			{ clientX: 0, clientY: 100 },
+			{ clientX: 600, clientY: 100 },
+		]);
+		stageEl!.dispatchEvent(pinchClampMax);
+		expect(session.getZoom?.()).toBe(4);
+
+		// Releasing fingers with wide horizontal drift after pinch must NOT swipe pages
+		stageEl!.dispatchEvent(makeTouchEvent("touchend", [{ clientX: 0, clientY: 100 }], [{ clientX: 600, clientY: 100 }]));
+		stageEl!.dispatchEvent(makeTouchEvent("touchend", [], [{ clientX: 300, clientY: 100 }]));
+		expect(rootEl?.getAttribute("data-current-page")).toBe("2");
+
+		// Two-finger pinch-in clamps to MIN_ZOOM (0.25) and next single-finger swipe still works cleanly
+		session.setZoom?.(1);
+		stageEl!.dispatchEvent(
+			makeTouchEvent("touchstart", [
+				{ clientX: 100, clientY: 120 },
+				{ clientX: 300, clientY: 120 },
+			])
+		);
+		stageEl!.dispatchEvent(
+			makeTouchEvent("touchmove", [
+				{ clientX: 195, clientY: 120 },
+				{ clientX: 205, clientY: 120 },
+			])
+		);
+		expect(session.getZoom?.()).toBe(0.25);
+		expect(rootEl?.classList.contains("ne-tiff-zoom-custom")).toBe(true);
+		stageEl!.dispatchEvent(makeTouchEvent("touchend", [], [{ clientX: 350, clientY: 120 }]));
+		expect(rootEl?.getAttribute("data-current-page")).toBe("2");
+
+		// Single-finger swipe right works at zoom <= 1.05 after multi-touch reset (2 -> 1)
+		stageEl!.dispatchEvent(makeTouchEvent("touchstart", [{ clientX: 100, clientY: 120 }]));
+		stageEl!.dispatchEvent(makeTouchEvent("touchend", [], [{ clientX: 220, clientY: 120 }]));
+		expect(rootEl?.getAttribute("data-current-page")).toBe("1");
+
+		// destroy() removes all 4 touch listeners cleanly
+		session.destroy();
+		expect(removeSpy).toHaveBeenCalledWith("touchstart", expect.any(Function));
+		expect(removeSpy).toHaveBeenCalledWith("touchmove", expect.any(Function));
+		expect(removeSpy).toHaveBeenCalledWith("touchend", expect.any(Function));
+		expect(removeSpy).toHaveBeenCalledWith("touchcancel", expect.any(Function));
+
+		const postDestroyPinch = makeTouchEvent("touchmove", [
+			{ clientX: 50, clientY: 100 },
+			{ clientX: 250, clientY: 100 },
+		]);
+		stageEl!.dispatchEvent(
+			makeTouchEvent("touchstart", [
+				{ clientX: 100, clientY: 100 },
+				{ clientX: 200, clientY: 100 },
+			])
+		);
+		stageEl!.dispatchEvent(postDestroyPinch);
+		expect(postDestroyPinch.defaultPrevented).toBe(false);
 	});
 });

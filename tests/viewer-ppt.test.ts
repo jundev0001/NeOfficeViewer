@@ -2571,4 +2571,173 @@ describe("PowerPoint Viewer Suite (.pptx / .pptm)", () => {
 		expect(postDestroyPinch.defaultPrevented).toBe(false);
 		expect(session.getCurrentSlideIndex()).toBe(0);
 	});
+
+	it("opens Slide Overview Grid via button and Shift+G, renders all slide cards, navigates and disposes on card click, closes on Escape before Focus mode, and cleans up on destroy", async () => {
+		const deckBytes = buildSyntheticPptx([
+			{ title: "Overview Alpha", bodyShapesXml: buildSimpleBodyShapeXml("First overview slide body.") },
+			{ title: "Overview Beta", bodyShapesXml: buildSimpleBodyShapeXml("Second overview slide body.") },
+			{ title: "Overview Gamma", bodyShapesXml: buildSimpleBodyShapeXml("Third overview slide body.") },
+		]);
+
+		const trackedDisposers: Array<{ slideIndex: number; dispose: ReturnType<typeof vi.fn> }> = [];
+		const origLoadPptxDeck = pptxLoader.loadPptxDeck;
+		vi.spyOn(pptxLoader, "loadPptxDeck").mockImplementation(async (input, options) => {
+			const deck = await origLoadPptxDeck(input, options);
+			const origRenderSlide = deck.renderSlideElement.bind(deck);
+			deck.renderSlideElement = (idx, doc, onSlideLinkClick) => {
+				const rendered = origRenderSlide(idx, doc, onSlideLinkClick);
+				const origDispose = rendered.dispose;
+				const disposeSpy = vi.fn(() => origDispose());
+				trackedDisposers.push({ slideIndex: idx, dispose: disposeSpy });
+				return { ...rendered, dispose: disposeSpy };
+			};
+			return deck;
+		});
+
+		const session = (await pptFormatAdapter.render(
+			makePptContext(hostEl, deckBytes, {
+				filePath: "slides/overview-grid.pptx",
+				initialPptRailVisible: false,
+			})
+		)) as PptRenderSession;
+
+		const rootEl = hostEl.querySelector<HTMLElement>(".ne-ppt-root")!;
+		const gridToggleBtn = hostEl.querySelector<HTMLButtonElement>(".ne-ppt-nav-bar .ne-ppt-grid-toggle-btn")!;
+		const slideInput = hostEl.querySelector<HTMLInputElement>(".ne-ppt-slide-input")!;
+
+		expect(gridToggleBtn).not.toBeNull();
+		expect(gridToggleBtn.textContent).toBe("Grid");
+		expect(gridToggleBtn.getAttribute("aria-label")).toBe("Toggle slide overview grid");
+		expect(gridToggleBtn.getAttribute("aria-pressed")).toBe("false");
+		expect(session.isOverviewGridOpen()).toBe(false);
+		expect(hostEl.querySelector(".ne-ppt-overview-overlay")).toBeNull();
+
+		// 1. Open overview grid via nav button
+		const countBeforeOpen = trackedDisposers.length;
+		gridToggleBtn.click();
+		expect(session.isOverviewGridOpen()).toBe(true);
+		expect(gridToggleBtn.classList.contains("is-active")).toBe(true);
+		expect(gridToggleBtn.getAttribute("aria-pressed")).toBe("true");
+
+		const overlay = hostEl.querySelector<HTMLElement>(".ne-ppt-overview-overlay");
+		expect(overlay).not.toBeNull();
+		expect(overlay?.querySelector(".ne-ppt-overview-close-btn")?.textContent).toBe("Close grid");
+
+		const cards = Array.from(hostEl.querySelectorAll<HTMLButtonElement>(".ne-ppt-overview-card"));
+		expect(cards.length).toBe(3);
+		expect(cards.map((c) => c.getAttribute("data-slide-index"))).toEqual(["0", "1", "2"]);
+		expect(cards[0]?.textContent).toContain("Overview Alpha");
+		expect(cards[1]?.textContent).toContain("Overview Beta");
+		expect(cards[2]?.textContent).toContain("Overview Gamma");
+
+		// Active slide (#1 / index 0) is highlighted with .is-active and aria-current="true"
+		expect(cards[0]?.classList.contains("is-active")).toBe(true);
+		expect(cards[0]?.getAttribute("aria-current")).toBe("true");
+		expect(cards[1]?.classList.contains("is-active")).toBe(false);
+		expect(cards[1]?.getAttribute("aria-current")).toBeNull();
+
+		// Flush lazy rAF batch hydration and verify all 3 previews rendered
+		session.flushOverviewGrid();
+		expect(hostEl.querySelectorAll(".ne-ppt-overview-card .ne-ppt-overview-canvas").length).toBe(3);
+		const firstOpenDisposers = trackedDisposers.slice(countBeforeOpen);
+		expect(firstOpenDisposers.length).toBe(3);
+		expect(firstOpenDisposers.every((d) => d.dispose.mock.calls.length === 0)).toBe(true);
+
+		// 2. Clicking card #2 (index 1) navigates to slide 2, closes grid, and disposes all overview renders
+		cards[1]?.click();
+		expect(session.getCurrentSlideIndex()).toBe(1);
+		expect(hostEl.querySelector(".ne-ppt-slide-canvas")?.getAttribute("data-active-slide")).toBe("2");
+		expect(session.isOverviewGridOpen()).toBe(false);
+		expect(gridToggleBtn.classList.contains("is-active")).toBe(false);
+		expect(gridToggleBtn.getAttribute("aria-pressed")).toBe("false");
+		expect(hostEl.querySelector(".ne-ppt-overview-overlay")).toBeNull();
+		expect(hostEl.querySelectorAll(".ne-ppt-overview-card").length).toBe(0);
+		expect(firstOpenDisposers.every((d) => d.dispose.mock.calls.length === 1)).toBe(true);
+
+		// 3. Shift+G inside slide input is ignored; Shift+G on rootEl opens grid highlighting Slide 2
+		slideInput.dispatchEvent(new KeyboardEvent("keydown", { key: "G", shiftKey: true, bubbles: true }));
+		expect(session.isOverviewGridOpen()).toBe(false);
+
+		// Enter Focus mode, then open overview grid via Shift+G: Escape closes grid BEFORE exiting Focus mode
+		session.toggleFocusMode(true);
+		expect(session.isFocusMode()).toBe(true);
+
+		const countBeforeShiftG = trackedDisposers.length;
+		rootEl.dispatchEvent(new KeyboardEvent("keydown", { key: "G", shiftKey: true, bubbles: true }));
+		expect(session.isOverviewGridOpen()).toBe(true);
+		session.flushOverviewGrid();
+
+		const cards2 = Array.from(hostEl.querySelectorAll<HTMLButtonElement>(".ne-ppt-overview-card"));
+		expect(cards2[1]?.classList.contains("is-active")).toBe(true);
+		expect(cards2[1]?.getAttribute("aria-current")).toBe("true");
+		expect(cards2[0]?.classList.contains("is-active")).toBe(false);
+		const secondOpenDisposers = trackedDisposers.slice(countBeforeShiftG);
+		expect(secondOpenDisposers.length).toBe(3);
+
+		// First Escape closes overview grid without leaving focus mode
+		rootEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+		expect(session.isOverviewGridOpen()).toBe(false);
+		expect(session.isFocusMode()).toBe(true);
+		expect(hostEl.querySelector(".ne-ppt-overview-overlay")).toBeNull();
+		expect(secondOpenDisposers.every((d) => d.dispose.mock.calls.length === 1)).toBe(true);
+
+		// Second Escape exits focus mode
+		rootEl.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+		expect(session.isFocusMode()).toBe(false);
+
+		// 4. Close button and Shift+G toggle close overview grid and dispose overview renders
+		const countBeforeCloseBtn = trackedDisposers.length;
+		session.toggleOverviewGrid(true);
+		session.flushOverviewGrid();
+		const closeBtnDisposers = trackedDisposers.slice(countBeforeCloseBtn);
+		expect(closeBtnDisposers.length).toBe(3);
+		hostEl.querySelector<HTMLButtonElement>(".ne-ppt-overview-close-btn")?.click();
+		expect(session.isOverviewGridOpen()).toBe(false);
+		expect(closeBtnDisposers.every((d) => d.dispose.mock.calls.length === 1)).toBe(true);
+
+		rootEl.dispatchEvent(new KeyboardEvent("keydown", { key: "G", shiftKey: true, bubbles: true }));
+		expect(session.isOverviewGridOpen()).toBe(true);
+		rootEl.dispatchEvent(new KeyboardEvent("keydown", { key: "G", shiftKey: true, bubbles: true }));
+		expect(session.isOverviewGridOpen()).toBe(false);
+
+		// 5. destroy() while overview grid is open cleans up overlay and disposes all overview renders
+		const countBeforeDestroyOpen = trackedDisposers.length;
+		session.toggleOverviewGrid(true);
+		session.flushOverviewGrid();
+		const destroyOpenDisposers = trackedDisposers.slice(countBeforeDestroyOpen);
+		expect(destroyOpenDisposers.length).toBe(3);
+		expect(session.isOverviewGridOpen()).toBe(true);
+
+		session.destroy();
+		expect(session.isOverviewGridOpen()).toBe(false);
+		expect(hostEl.querySelector(".ne-ppt-overview-overlay")).toBeNull();
+		expect(destroyOpenDisposers.every((d) => d.dispose.mock.calls.length === 1)).toBe(true);
+
+		// 6. Embeds (single & range) do not render Grid button or open overview grid
+		const embedHost = createEl("div");
+		document.body.appendChild(embedHost);
+		try {
+			const rangeSession = (await pptFormatAdapter.renderEmbed({
+				...makePptContext(embedHost, deckBytes, { filePath: "slides/overview-grid.pptx" }),
+				target: parseEmbedSubpath("#slide=1-2", "ppt"),
+			})) as PptRenderSession;
+			expect(embedHost.querySelector(".ne-ppt-grid-toggle-btn")).toBeNull();
+			rangeSession.toggleOverviewGrid(true);
+			expect(rangeSession.isOverviewGridOpen()).toBe(false);
+			expect(embedHost.querySelector(".ne-ppt-overview-overlay")).toBeNull();
+			rangeSession.destroy();
+
+			const singleSession = (await pptFormatAdapter.renderEmbed({
+				...makePptContext(embedHost, deckBytes, { filePath: "slides/overview-grid.pptx" }),
+				target: parseEmbedSubpath("#slide=1", "ppt"),
+			})) as PptRenderSession;
+			expect(embedHost.querySelector(".ne-ppt-grid-toggle-btn")).toBeNull();
+			singleSession.toggleOverviewGrid(true);
+			expect(singleSession.isOverviewGridOpen()).toBe(false);
+			expect(embedHost.querySelector(".ne-ppt-overview-overlay")).toBeNull();
+			singleSession.destroy();
+		} finally {
+			embedHost.remove();
+		}
+	});
 });

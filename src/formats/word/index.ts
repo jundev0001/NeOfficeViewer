@@ -411,7 +411,7 @@ export class WordFormatAdapter implements FormatRendererAdapter {
 			try {
 				await renderAsync(prepared.arrayBuffer, contentEl, styleHostEl, {
 					className: "ne-docx", inWrapper: true, ignoreWidth: false, ignoreHeight: false, ignoreFonts: useNativeFontFaceApi, breakPages: true,
-					renderHeaders: true, renderFooters: true, renderFootnotes: true, renderEndnotes: true,
+					renderHeaders: true, renderFooters: true, renderFootnotes: true, renderEndnotes: true, renderChanges: true,
 					useBase64URL: typeof URL === "undefined" || typeof URL.createObjectURL !== "function",
 				});
 			} catch (error) {
@@ -452,6 +452,7 @@ export const wordFormatAdapter = new WordFormatAdapter();
 
 export {
 	decryptWordBytesIfNeeded,
+	extractDocxCommentAnchorsFromXml,
 	extractDocxCommentsFromXml,
 	prepareDocxPackage,
 	WORD_CHART_MARKER_PREFIX,

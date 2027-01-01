@@ -18,6 +18,11 @@ import {
 	parseOoxmlStylesXml,
 	scanWorksheetStyleIndices,
 } from "../src/formats/excel/excel-styles";
+import {
+	collectUniqueColumnValues,
+	escapeCsvField,
+	sheetRowsToCsv,
+} from "../src/formats/excel/excel-utils";
 import { VirtualExcelGrid } from "../src/formats/excel/virtual-grid";
 
 const utf8Encoder = new TextEncoder();
@@ -1131,5 +1136,259 @@ describe("Excel & CSV Virtualized Viewer Suite (.xlsx / .xlsm / .csv)", () => {
 		expect(linkStrike?.textContent).toBe("Deprecated Docs");
 
 		session.destroy();
+	});
+
+	it("exports RFC 4180 CSV with escapeCsvField & sheetRowsToCsv and collects sorted unique column values", async () => {
+		expect(escapeCsvField("")).toBe("");
+		expect(escapeCsvField("Seoul")).toBe("Seoul");
+		expect(escapeCsvField("Seoul, KR")).toBe('"Seoul, KR"');
+		expect(escapeCsvField('Say "hello"')).toBe('"Say ""hello"""');
+		expect(escapeCsvField("line1\nline2")).toBe('"line1\nline2"');
+		expect(escapeCsvField("line1\r\nline2")).toBe('"line1\r\nline2"');
+		expect(escapeCsvField('a,"b"\nc')).toBe('"a,""b""\nc"');
+
+		const wb = XLSX.utils.book_new();
+		const ws = XLSX.utils.aoa_to_sheet([
+			["City", "Note", "Amount"],
+			["  Seoul  ", 'He said "hi", ok', 1200],
+			["Busan", "Line1\nLine2", 800],
+			["", "Plain", 500],
+			["Seoul", "Comma, value", 1500],
+		]);
+		XLSX.utils.book_append_sheet(wb, ws, "CsvData");
+		const bytes = new Uint8Array(XLSX.write(wb, { bookType: "xlsx", type: "array" }) as ArrayBuffer);
+		const parsed = await loadExcelWorkbook(bytes, {
+			extension: "xlsx",
+			fileName: "csv-export.xlsx",
+		});
+		const sheet = parsed.sheets[0]!;
+
+		// Full sheet export when visibleRows is null
+		const fullCsv = sheetRowsToCsv(sheet, null);
+		expect(fullCsv).toBe(
+			[
+				"City,Note,Amount",
+				'  Seoul  ,"He said ""hi"", ok",1200',
+				'Busan,"Line1\nLine2",800',
+				",Plain,500",
+				'Seoul,"Comma, value",1500',
+			].join("\n")
+		);
+
+		// Filtered + sorted rowMap export
+		const filteredCsv = sheetRowsToCsv(sheet, [0, 4, 1]);
+		expect(filteredCsv).toBe(
+			[
+				"City,Note,Amount",
+				'Seoul,"Comma, value",1500',
+				'  Seoul  ,"He said ""hi"", ok",1200',
+			].join("\n")
+		);
+
+		// maxRows cap and empty visibleRows
+		expect(sheetRowsToCsv(sheet, [0, 1, 2], 2)).toBe(
+			["City,Note,Amount", '  Seoul  ,"He said ""hi"", ok",1200'].join("\n")
+		);
+		expect(sheetRowsToCsv(sheet, [])).toBe("");
+
+		// Unique column values: trimmed, sorted, blank "" placed last, header excluded
+		const uniqueAll = collectUniqueColumnValues(sheet, 0, 1);
+		expect(uniqueAll).toEqual({ values: ["Busan", "Seoul", ""], truncated: false });
+
+		const uniqueCapped = collectUniqueColumnValues(sheet, 0, 1, 2);
+		expect(uniqueCapped.values.length).toBe(2);
+		expect(uniqueCapped.truncated).toBe(true);
+	});
+
+	it("opens column filter popover without triggering sort, filters & combines with global text filter/sort, copies filtered CSV, resets on clear/sheet switch, and cleans up on destroy", async () => {
+		const wb = XLSX.utils.book_new();
+		const ws1 = XLSX.utils.aoa_to_sheet([
+			["City", "Tag", "Revenue", "Note"],
+			["Seoul", "Alpha", 1200, "Q1, core"],
+			["Busan", "Beta", 1850, 'Quote "B"'],
+			["", "Alpha", 400, "Blank city"],
+			["Seoul", "Beta", 950, "Line1\nLine2"],
+			["Incheon", "Alpha", 2100, "Port"],
+		]);
+		const ws2 = XLSX.utils.aoa_to_sheet([
+			["Item", "Count"],
+			["Widget", 10],
+			["Gadget", 20],
+		]);
+		XLSX.utils.book_append_sheet(wb, ws1, "Sales");
+		XLSX.utils.book_append_sheet(wb, ws2, "Stock");
+		const bytes = new Uint8Array(XLSX.write(wb, { bookType: "xlsx", type: "array" }) as ArrayBuffer);
+		const parsed = await loadExcelWorkbook(bytes, {
+			extension: "xlsx",
+			fileName: "col-filter.xlsx",
+		});
+
+		const session = new ExcelRenderSession({
+			containerEl: hostEl,
+			filePath: "sheets/col-filter.xlsx",
+			workbook: parsed,
+			themeMode: "original",
+		});
+
+		const readCol = (col: number): string[] =>
+			Array.from(hostEl.querySelectorAll<HTMLElement>(`.ne-excel-cell[data-c="${col}"]`))
+				.sort((a, b) => Number(a.getAttribute("data-r")) - Number(b.getAttribute("data-r")))
+				.map((el) => el.textContent ?? "");
+
+		const filterInput = hostEl.querySelector<HTMLInputElement>(".ne-excel-filter-input");
+		const filterCount = hostEl.querySelector<HTMLElement>(".ne-excel-filter-count");
+		const copyCsvBtn = hostEl.querySelector<HTMLButtonElement>(".ne-excel-copy-csv-btn");
+		expect(copyCsvBtn).not.toBeNull();
+		expect(copyCsvBtn?.textContent).toBe("Copy filtered CSV");
+
+		// Clicking .ne-excel-col-filter-btn opens popover and must NOT trigger sort
+		const col0FilterBtn = hostEl.querySelector<HTMLButtonElement>('.ne-excel-col-filter-btn[data-col="0"]');
+		expect(col0FilterBtn).not.toBeNull();
+		expect(col0FilterBtn?.getAttribute("aria-label")).toBe("Filter column values");
+		col0FilterBtn?.click();
+
+		expect(hostEl.querySelector(".ne-excel-col-sort-indicator")).toBeNull();
+		expect(hostEl.querySelector('.ne-excel-col-header[data-col="0"]')?.getAttribute("aria-sort")).toBe("none");
+
+		const popover = hostEl.querySelector<HTMLElement>(".ne-excel-col-filter-popover");
+		expect(popover).not.toBeNull();
+		expect(popover?.style.getPropertyValue("--ne-filter-x")).toMatch(/^\d+px$/);
+		expect(popover?.style.getPropertyValue("--ne-filter-y")).toMatch(/^\d+px$/);
+
+		const items = Array.from(popover?.querySelectorAll<HTMLElement>(".ne-excel-col-filter-item") ?? []);
+		expect(items.map((el) => el.getAttribute("data-value"))).toEqual(["Busan", "Incheon", "Seoul", ""]);
+		expect(items[3]?.querySelector(".ne-excel-col-filter-label")?.textContent).toBe("(Blank)");
+
+		// Click Clear -> unchecks all checkboxes -> 0 / 5 matched
+		popover?.querySelector<HTMLButtonElement>(".ne-excel-col-filter-clear")?.click();
+		expect(filterCount?.classList.contains("ne-excel-hidden")).toBe(false);
+		expect(filterCount?.textContent).toBe("0 / 5");
+		expect(readCol(0)).toEqual(["City"]);
+		expect(hostEl.querySelector('.ne-excel-col-filter-btn[data-col="0"]')?.classList.contains("is-filtered")).toBe(true);
+
+		// Check "Seoul" and "(Blank)" -> matches rows 1, 3, 4 (3 / 5)
+		const toggleValue = (val: string, checked: boolean): void => {
+			const cb = hostEl.querySelector<HTMLInputElement>(
+				`.ne-excel-col-filter-item[data-value="${val}"] input[type="checkbox"]`
+			);
+			expect(cb).not.toBeNull();
+			if (cb) {
+				cb.checked = checked;
+				cb.dispatchEvent(new Event("change", { bubbles: true }));
+			}
+		};
+		toggleValue("Seoul", true);
+		toggleValue("", true);
+		expect(filterCount?.textContent).toBe("3 / 5");
+		expect(readCol(0)).toEqual(["City", "Seoul", "", "Seoul"]);
+
+		// Escape closes the popover cleanly
+		document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+		expect(hostEl.querySelector(".ne-excel-col-filter-popover")).toBeNull();
+
+		// Combine column filter with global text filter ("alpha" -> Seoul/Alpha and Blank/Alpha) + Revenue asc sort (400 then 1200)
+		if (filterInput) {
+			filterInput.value = "alpha";
+			filterInput.dispatchEvent(new Event("input", { bubbles: true }));
+		}
+		expect(filterCount?.textContent).toBe("2 / 5");
+		expect(readCol(2)).toEqual(["Revenue", "1200", "400"]);
+
+		hostEl.querySelector<HTMLElement>('.ne-excel-col-header[data-col="2"]')?.click();
+		expect(readCol(2)).toEqual(["Revenue", "400", "1200"]);
+		expect(readCol(0)).toEqual(["City", "", "Seoul"]);
+
+		// Copy filtered CSV exports ONLY the filtered & sorted rows with RFC 4180 quoting
+		copyCsvBtn?.click();
+		expect(clipboardWriteText).toHaveBeenLastCalledWith(
+			["City,Tag,Revenue,Note", ",Alpha,400,Blank city", 'Seoul,Alpha,1200,"Q1, core"'].join("\n")
+		);
+
+		// Clear global filter, re-open column 0 popover, click Select all -> clears column filter & restores all 5 rows
+		if (filterInput) {
+			filterInput.value = "";
+			filterInput.dispatchEvent(new Event("input", { bubbles: true }));
+		}
+		expect(filterCount?.textContent).toBe("3 / 5");
+
+		hostEl.querySelector<HTMLButtonElement>('.ne-excel-col-filter-btn[data-col="0"]')?.click();
+		const popover2 = hostEl.querySelector<HTMLElement>(".ne-excel-col-filter-popover");
+		expect(popover2).not.toBeNull();
+		popover2?.querySelector<HTMLButtonElement>(".ne-excel-col-filter-select-all")?.click();
+		expect(hostEl.querySelector('.ne-excel-col-filter-btn[data-col="0"]')?.classList.contains("is-filtered")).toBe(false);
+		expect(filterCount?.classList.contains("ne-excel-hidden")).toBe(true);
+		expect(readCol(0).length).toBe(6);
+
+		// Clicking outside closes popover
+		document.body.click();
+		expect(hostEl.querySelector(".ne-excel-col-filter-popover")).toBeNull();
+
+		// Re-checking all distinct checkboxes (not truncated) automatically clears column filter
+		hostEl.querySelector<HTMLButtonElement>('.ne-excel-col-filter-btn[data-col="0"]')?.click();
+		toggleValue("Busan", false);
+		expect(hostEl.querySelector('.ne-excel-col-filter-btn[data-col="0"]')?.classList.contains("is-filtered")).toBe(true);
+		expect(filterCount?.textContent).toBe("4 / 5");
+		toggleValue("Busan", true);
+		expect(hostEl.querySelector('.ne-excel-col-filter-btn[data-col="0"]')?.classList.contains("is-filtered")).toBe(false);
+		expect(filterCount?.classList.contains("ne-excel-hidden")).toBe(true);
+
+		// Clicking same column filter button again toggles popover closed
+		hostEl.querySelector<HTMLButtonElement>('.ne-excel-col-filter-btn[data-col="0"]')?.click();
+		expect(hostEl.querySelector(".ne-excel-col-filter-popover")).toBeNull();
+
+		// Re-apply column filter while popover is open, then switch sheet -> closes popover & resets column filter
+		hostEl.querySelector<HTMLButtonElement>('.ne-excel-col-filter-btn[data-col="0"]')?.click();
+		toggleValue("Busan", false);
+		expect(hostEl.querySelector('.ne-excel-col-filter-btn[data-col="0"]')?.classList.contains("is-filtered")).toBe(true);
+		expect(filterCount?.textContent).toBe("4 / 5");
+
+		const tabs = hostEl.querySelectorAll<HTMLButtonElement>(".ne-excel-sheet-tab");
+		tabs[1]?.click();
+		expect(hostEl.querySelector(".ne-excel-col-filter-popover")).toBeNull();
+		expect(hostEl.querySelector('.ne-excel-col-filter-btn[data-col="0"]')?.classList.contains("is-filtered")).toBe(false);
+		expect(filterCount?.classList.contains("ne-excel-hidden")).toBe(true);
+		expect(readCol(0)).toEqual(["Item", "Widget", "Gadget"]);
+
+		// Direct VirtualExcelGrid API check for columnFilters & fast path
+		const onViewChange = vi.fn();
+		const gridHost = createDiv();
+		const grid = new VirtualExcelGrid(gridHost, parsed.sheets[0]!, {
+			onSelectionChange: vi.fn(),
+			onViewChange,
+		});
+		try {
+			expect(grid.getVisibleRows()).toBeNull();
+			expect(grid.getColumnFilter(0)).toBeNull();
+			expect(grid.getFilterCounts()).toEqual({ matched: 5, total: 5, active: false });
+
+			grid.setColumnFilter(0, new Set(["Seoul"]));
+			expect(grid.getColumnFilter(0)).toEqual(new Set(["Seoul"]));
+			expect(grid.getFilterCounts()).toEqual({ matched: 2, total: 5, active: true });
+			expect(grid.getVisibleRows()).toEqual([0, 1, 4]);
+			expect(onViewChange).toHaveBeenCalledTimes(1);
+
+			grid.setColumnFilter(1, new Set(["Beta"]));
+			expect(grid.getVisibleRows()).toEqual([0, 4]);
+			expect(grid.getFilterCounts()).toEqual({ matched: 1, total: 5, active: true });
+
+			grid.clearAllColumnFilters();
+			expect(grid.getColumnFilter(0)).toBeNull();
+			expect(grid.getColumnFilter(1)).toBeNull();
+			expect(grid.getVisibleRows()).toBeNull();
+			expect(grid.getFilterCounts()).toEqual({ matched: 5, total: 5, active: false });
+		} finally {
+			grid.destroy();
+		}
+
+		// Open popover and destroy session -> removes popover and document listeners cleanly
+		hostEl.querySelector<HTMLButtonElement>('.ne-excel-col-filter-btn[data-col="0"]')?.click();
+		expect(hostEl.querySelector(".ne-excel-col-filter-popover")).not.toBeNull();
+		session.destroy();
+		expect(hostEl.querySelector(".ne-excel-col-filter-popover")).toBeNull();
+		expect(hostEl.querySelector(".ne-excel-root")).toBeNull();
+		expect(() => {
+			document.body.click();
+			document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+		}).not.toThrow();
 	});
 });

@@ -52,6 +52,25 @@
 .ne-ppt-notes-empty { color: var(--text-muted); font-style: italic; }
 .ne-ppt-search-hit { background-color: #fde047; color: #111111; border-radius: 2px; padding: 0 1px; }
 
+/* Slide Overview Grid Overlay */
+.ne-ppt-overview-overlay { position: absolute; inset: 0; z-index: 30; display: flex; flex-direction: column; background-color: var(--background-primary); border-radius: var(--radius-s, 4px); overflow: hidden; box-sizing: border-box; }
+.ne-ppt-overview-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--background-modifier-border); background-color: var(--background-secondary); flex-shrink: 0; }
+.ne-ppt-overview-heading { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ne-ppt-overview-title { font-size: var(--font-ui-medium, 14px); font-weight: 600; color: var(--text-normal); }
+.ne-ppt-overview-count { font-size: var(--font-ui-smaller, 11px); font-variant-numeric: tabular-nums; color: var(--text-muted); padding: 1px 6px; border-radius: var(--radius-s, 4px); background-color: var(--background-primary); border: 1px solid var(--background-modifier-border); }
+.ne-ppt-overview-grid { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); align-content: start; gap: 12px; padding: 12px; box-sizing: border-box; }
+.ne-ppt-overview-card { display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding: 8px; border: 2px solid var(--background-modifier-border); border-radius: var(--radius-m, 6px); background-color: var(--background-secondary); color: var(--text-normal); cursor: pointer; text-align: left; box-sizing: border-box; transition: border-color 120ms ease, background-color 120ms ease; }
+.ne-ppt-overview-card:hover { background-color: var(--background-modifier-hover); border-color: var(--text-faint); }
+.ne-ppt-overview-card:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
+.ne-ppt-overview-card.is-active { border-color: var(--interactive-accent); background-color: var(--background-modifier-hover); }
+.ne-ppt-overview-preview-stage { width: 100%; min-height: 112px; display: flex; align-items: center; justify-content: center; border-radius: 4px; background-color: var(--background-primary); padding: 4px; box-sizing: border-box; overflow: hidden; pointer-events: none; }
+.ne-ppt-overview-preview { width: calc(var(--ne-ppt-width, 960px) * var(--ne-overview-scale, 0.2)); height: calc(var(--ne-ppt-height, 540px) * var(--ne-overview-scale, 0.2)); padding: 0; overflow: hidden; border-radius: 3px; border: 1px solid rgba(0, 0, 0, 0.12); position: relative; flex-shrink: 0; pointer-events: none; box-sizing: content-box; background-color: #ffffff; }
+.ne-ppt-overview-canvas { position: absolute; top: 0; left: 0; width: var(--ne-ppt-width, 960px); height: var(--ne-ppt-height, 540px); transform: scale(var(--ne-overview-scale, 0.2)); transform-origin: top left; }
+.ne-ppt-overview-meta { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ne-ppt-overview-badge { flex-shrink: 0; min-width: 22px; padding: 1px 6px; border-radius: var(--radius-s, 4px); background-color: var(--background-primary); border: 1px solid var(--background-modifier-border); font-size: var(--font-ui-smaller, 11px); font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text-muted); text-align: center; }
+.ne-ppt-overview-card.is-active .ne-ppt-overview-badge { background-color: var(--interactive-accent); border-color: var(--interactive-accent); color: var(--text-on-accent); }
+.ne-ppt-overview-card-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-ui-small, 12px); color: var(--text-normal); }
+
 /* Focus mode, Embeds & Smart Dark */
 .ne-ppt-focus-floating-bar { position: absolute; top: 10px; right: 12px; z-index: 20; display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: var(--radius-m, 6px); border: 1px solid var(--background-modifier-border); background-color: var(--background-secondary); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.16); opacity: 0.35; transition: opacity 160ms ease; }
 .ne-ppt-focus-floating-bar:hover, .ne-ppt-focus-floating-bar:focus-within { opacity: 1; }

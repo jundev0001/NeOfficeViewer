@@ -222,6 +222,8 @@ export function getSheetHeaderRowCount(sheet: ParsedSheetModel): number {
 }
 
 const EXCEL_SORT_COLLATOR = new Intl.Collator(undefined, { sensitivity: "base" });
+const EXCEL_FILTER_VALUE_COLLATOR = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+const CSV_NEEDS_QUOTE_RE = /[",\r\n]/;
 
 interface RowSortEntry {
 	row: number;
@@ -246,7 +248,8 @@ export function buildProjectedRowIndices(
 	sheet: ParsedSheetModel,
 	sortCol: number | null,
 	sortDir: ExcelSortDirection | null,
-	filterNeedle: string
+	filterNeedle: string,
+	columnFilters?: ReadonlyMap<number, ReadonlySet<string>> | null
 ): number[] | null {
 	const hasSort =
 		sortCol !== null &&
@@ -254,7 +257,16 @@ export function buildProjectedRowIndices(
 		sortCol >= 0 &&
 		sortCol < sheet.colCount;
 	const hasFilter = filterNeedle.length > 0;
-	if ((!hasSort && !hasFilter) || sheet.rowCount === 0) return null;
+	const activeColumnFilters: Array<[number, ReadonlySet<string>]> = [];
+	if (columnFilters && columnFilters.size > 0) {
+		for (const [col, allowed] of columnFilters.entries()) {
+			if (col >= 0 && col < sheet.colCount) {
+				activeColumnFilters.push([col, allowed]);
+			}
+		}
+	}
+	const hasColumnFilters = activeColumnFilters.length > 0;
+	if ((!hasSort && !hasFilter && !hasColumnFilters) || sheet.rowCount === 0) return null;
 
 	const headerRows = getSheetHeaderRowCount(sheet);
 	const projected: number[] = [];
@@ -262,6 +274,18 @@ export function buildProjectedRowIndices(
 
 	const dataRows: number[] = [];
 	for (let r = headerRows; r < sheet.rowCount; r += 1) {
+		if (hasColumnFilters) {
+			let colMatch = true;
+			for (let i = 0; i < activeColumnFilters.length; i += 1) {
+				const [col, allowed] = activeColumnFilters[i]!;
+				const cellText = (sheet.getCell(r, col)?.text ?? "").trim();
+				if (!allowed.has(cellText)) {
+					colMatch = false;
+					break;
+				}
+			}
+			if (!colMatch) continue;
+		}
 		if (!hasFilter) {
 			dataRows.push(r);
 			continue;
@@ -387,6 +411,75 @@ export function rangeToTsv(
 		lines.push(cols.join("\t"));
 	}
 	return lines.join("\n");
+}
+
+export function escapeCsvField(value: string): string {
+	if (CSV_NEEDS_QUOTE_RE.test(value)) {
+		return `"${value.replace(/"/g, '""')}"`;
+	}
+	return value;
+}
+
+export function sheetRowsToCsv(
+	sheet: ParsedSheetModel,
+	visibleRows?: readonly number[] | null,
+	maxRows = 50_000
+): string {
+	if (sheet.colCount <= 0 || maxRows <= 0) return "";
+	const lines: string[] = [];
+	if (visibleRows !== null && visibleRows !== undefined) {
+		const rowLimit = Math.min(visibleRows.length, maxRows);
+		for (let i = 0; i < rowLimit; i += 1) {
+			const actualR = visibleRows[i];
+			if (actualR === undefined || actualR < 0 || actualR >= sheet.rowCount) continue;
+			const cols: string[] = [];
+			for (let c = 0; c < sheet.colCount; c += 1) {
+				cols.push(escapeCsvField(sheet.getCell(actualR, c)?.text ?? ""));
+			}
+			lines.push(cols.join(","));
+		}
+		return lines.join("\n");
+	}
+	const rowLimit = Math.min(sheet.rowCount, maxRows);
+	for (let r = 0; r < rowLimit; r += 1) {
+		const cols: string[] = [];
+		for (let c = 0; c < sheet.colCount; c += 1) {
+			cols.push(escapeCsvField(sheet.getCell(r, c)?.text ?? ""));
+		}
+		lines.push(cols.join(","));
+	}
+	return lines.join("\n");
+}
+
+export function collectUniqueColumnValues(
+	sheet: ParsedSheetModel,
+	colIndex: number,
+	headerRowCount: number,
+	maxDistinct = 200
+): { values: string[]; truncated: boolean } {
+	const startRow = Math.max(0, headerRowCount);
+	if (colIndex < 0 || colIndex >= sheet.colCount || startRow >= sheet.rowCount || maxDistinct <= 0) {
+		return { values: [], truncated: false };
+	}
+	const seen = new Set<string>();
+	let truncated = false;
+	for (let r = startRow; r < sheet.rowCount; r += 1) {
+		const val = (sheet.getCell(r, colIndex)?.text ?? "").trim();
+		if (seen.has(val)) continue;
+		if (seen.size >= maxDistinct) {
+			truncated = true;
+			break;
+		}
+		seen.add(val);
+	}
+	const values = Array.from(seen);
+	values.sort((a, b) => {
+		if (a === "" && b !== "") return 1;
+		if (b === "" && a !== "") return -1;
+		const cmp = EXCEL_FILTER_VALUE_COLLATOR.compare(a, b);
+		return cmp !== 0 ? cmp : a < b ? -1 : a > b ? 1 : 0;
+	});
+	return { values, truncated };
 }
 
 export const formatRangeEmbedLink = (filePath: string, sheetName: string, range: CellRange): string =>

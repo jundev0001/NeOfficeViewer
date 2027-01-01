@@ -12,17 +12,21 @@ import {
 } from "../../contracts/types";
 import { renderOoxmlChartToSvg } from "../../core/ooxml-charts";
 import { t } from "../../i18n";
-import { clamp, clearElement, copyTextToClipboard, createSafeMediaUrl, makeBtn, makeEl, revokeBlobUrls, showNotice } from "../../utils/dom";
+import { clamp, clearElement, copyTextToClipboard, createSafeMediaUrl, makeBtn, makeEl, revokeBlobUrls, setCssVars, showNotice } from "../../utils/dom";
 import {
+	collectUniqueColumnValues,
+	colIndexToLetter,
 	computeSelectionStats,
 	formatCellAddress,
 	formatRangeAddress,
 	formatRangeEmbedLink,
 	formatStatNumber,
+	getSheetHeaderRowCount,
 	normalizeRange,
 	parseA1Range,
 	rangeToMarkdownTable,
 	rangeToTsv,
+	sheetRowsToCsv,
 	type CellCoord,
 	type CellRange,
 	type ParsedSheetModel,
@@ -82,6 +86,10 @@ export class ExcelRenderSession implements FormatRenderSession {
 	private figuresOpen = false;
 	private zoom = 1;
 	private printSheetEl: HTMLElement | null = null;
+	private filterPopoverEl: HTMLElement | null = null;
+	private filterPopoverCol: number | null = null;
+	private filterOutsideClickListener: ((evt: MouseEvent) => void) | null = null;
+	private filterKeydownListener: ((evt: KeyboardEvent) => void) | null = null;
 	private searchHits: InternalExcelSearchHit[] = [];
 	private blobUrls: string[] = [];
 	private destroyed = false;
@@ -151,6 +159,13 @@ export class ExcelRenderSession implements FormatRenderSession {
 			filterWrap,
 			makeBtn(doc, "ne-excel-btn ne-excel-copy-md-btn", t("excel.copyMarkdown"), copySel(rangeToMarkdownTable, t("excel.copiedMarkdown"))),
 			makeBtn(doc, "ne-excel-btn ne-excel-copy-tsv-btn", t("excel.copyTsv"), copySel(rangeToTsv, t("excel.copiedTsv"))),
+			makeBtn(doc, "ne-excel-btn ne-excel-copy-csv-btn", t("excel.copyFilteredCsv"), () => {
+				const sheet = this.getActiveSheet();
+				if (!sheet || this.destroyed) return;
+				if (this.grid && this.grid.getVisibleRowCount() === 0) return;
+				const csv = sheetRowsToCsv(sheet, this.grid?.getVisibleRows() ?? null);
+				void copyTextToClipboard(csv, t("excel.copiedFilteredCsv"));
+			}),
 			makeBtn(doc, "ne-excel-btn ne-excel-copy-embed-btn", t("excel.copyEmbedLink"), copySel((s, r) => {
 				const projected = this.getProjectedSelectionRange(r);
 				return projected ? formatRangeEmbedLink(this.filePath, s.name, projected) : null;
@@ -171,6 +186,7 @@ export class ExcelRenderSession implements FormatRenderSession {
 			this.grid = new VirtualExcelGrid(mainArea, firstSheet, {
 				onSelectionChange: (a, r) => this.handleSelectionChange(a, r),
 				onViewChange: () => this.updateFilterCountBadge(),
+				onOpenColumnFilter: (col, anchorEl) => this.openColumnFilterPopover(col, anchorEl),
 				onNavigateHyperlink: (target) => {
 					const stripped = target.trim().replace(/^#/, "").trim();
 					const activeSheet = this.getActiveSheet();
@@ -212,6 +228,7 @@ export class ExcelRenderSession implements FormatRenderSession {
 
 	switchSheet(index: number): boolean {
 		if (index < 0 || index >= this.workbook.sheets.length || this.destroyed) return false;
+		this.closeColumnFilterPopover();
 		this.activeSheetIndex = index;
 		this.filterInputEl.value = "";
 		const sheet = this.workbook.sheets[index];
@@ -220,6 +237,148 @@ export class ExcelRenderSession implements FormatRenderSession {
 		this.renderSheetTabs();
 		this.refreshFiguresDrawer();
 		return true;
+	}
+
+	private closeColumnFilterPopover(): void {
+		const doc = this.rootEl.ownerDocument;
+		if (this.filterOutsideClickListener) {
+			doc.removeEventListener("mousedown", this.filterOutsideClickListener);
+			doc.removeEventListener("click", this.filterOutsideClickListener);
+			this.filterOutsideClickListener = null;
+		}
+		if (this.filterKeydownListener) {
+			doc.removeEventListener("keydown", this.filterKeydownListener);
+			this.filterKeydownListener = null;
+		}
+		if (this.filterPopoverEl) {
+			this.filterPopoverEl.remove();
+			this.filterPopoverEl = null;
+		}
+		this.filterPopoverCol = null;
+	}
+
+	private openColumnFilterPopover(colIndex: number, anchorEl: HTMLElement): void {
+		if (this.destroyed || !this.grid) return;
+		if (this.filterPopoverEl !== null && this.filterPopoverCol === colIndex) {
+			this.closeColumnFilterPopover();
+			return;
+		}
+		this.closeColumnFilterPopover();
+
+		const sheet = this.getActiveSheet();
+		if (!sheet || colIndex < 0 || colIndex >= sheet.colCount) return;
+
+		const doc = this.rootEl.ownerDocument;
+		const headerRowCount = getSheetHeaderRowCount(sheet);
+		const { values, truncated } = collectUniqueColumnValues(sheet, colIndex, headerRowCount);
+		const currentFilter = this.grid.getColumnFilter(colIndex);
+		const selected = currentFilter ? new Set<string>(currentFilter) : new Set<string>(values);
+
+		const popover = makeEl(doc, "div", "ne-excel-col-filter-popover", undefined, {
+			role: "dialog",
+			"aria-label": t("excel.columnFilterAria"),
+			"data-col": String(colIndex),
+		});
+
+		const rootRect = this.rootEl.getBoundingClientRect();
+		const anchorRect = anchorEl.getBoundingClientRect();
+		const popoverWidth = 220;
+		const rawX = anchorRect.left - rootRect.left;
+		const maxX = rootRect.width > 0 ? Math.max(8, rootRect.width - popoverWidth - 8) : Math.max(8, rawX);
+		const x = Math.round(clamp(rawX, 8, maxX));
+		const y = Math.round(Math.max(8, anchorRect.bottom - rootRect.top + 4));
+		setCssVars(popover, {
+			"--ne-filter-x": `${x}px`,
+			"--ne-filter-y": `${y}px`,
+		});
+
+		const colLetter = colIndexToLetter(colIndex);
+		const headerText = headerRowCount > 0 ? (sheet.getCell(0, colIndex)?.text ?? "").trim() : "";
+		const titleText = headerText ? `${colLetter} — ${headerText}` : colLetter;
+
+		const checkboxes: HTMLInputElement[] = [];
+		const applySelection = (): void => {
+			if (this.destroyed || !this.grid) return;
+			const allSelected = !truncated && values.every((v) => selected.has(v));
+			if (allSelected) {
+				this.grid.setColumnFilter(colIndex, null);
+			} else {
+				this.grid.setColumnFilter(colIndex, selected);
+			}
+		};
+
+		const headerEl = makeEl(doc, "div", "ne-excel-col-filter-header");
+		const titleEl = makeEl(doc, "span", "ne-excel-col-filter-title", titleText);
+		const actionsEl = makeEl(doc, "div", "ne-excel-col-filter-actions");
+		const selectAllBtn = makeBtn(
+			doc,
+			"ne-excel-col-filter-action ne-excel-col-filter-select-all",
+			t("excel.filterSelectAll"),
+			() => {
+				if (this.destroyed || !this.grid) return;
+				selected.clear();
+				for (const v of values) selected.add(v);
+				for (const cb of checkboxes) cb.checked = true;
+				this.grid.setColumnFilter(colIndex, null);
+			}
+		);
+		const clearBtn = makeBtn(
+			doc,
+			"ne-excel-col-filter-action ne-excel-col-filter-clear",
+			t("excel.filterClear"),
+			() => {
+				if (this.destroyed || !this.grid || values.length === 0) return;
+				selected.clear();
+				for (const cb of checkboxes) cb.checked = false;
+				this.grid.setColumnFilter(colIndex, selected);
+			}
+		);
+		if (values.length === 0) {
+			selectAllBtn.disabled = true;
+			clearBtn.disabled = true;
+		}
+		actionsEl.append(selectAllBtn, clearBtn);
+		headerEl.append(titleEl, actionsEl);
+
+		const listAttrs: Record<string, string> | undefined = truncated ? { "data-truncated": "true" } : undefined;
+		const listEl = makeEl(doc, "div", "ne-excel-col-filter-list", undefined, listAttrs);
+		const frag = createFragment();
+		for (const val of values) {
+			const itemEl = makeEl(doc, "label", "ne-excel-col-filter-item", undefined, { "data-value": val });
+			const checkbox = makeEl(doc, "input", "ne-excel-col-filter-checkbox", undefined, { type: "checkbox" });
+			checkbox.checked = selected.has(val);
+			checkbox.addEventListener("change", () => {
+				if (checkbox.checked) selected.add(val);
+				else selected.delete(val);
+				applySelection();
+			});
+			checkboxes.push(checkbox);
+			const labelText = val === "" ? t("excel.filterBlank") : val;
+			itemEl.append(checkbox, makeEl(doc, "span", "ne-excel-col-filter-label", labelText));
+			frag.appendChild(itemEl);
+		}
+		listEl.appendChild(frag);
+		popover.append(headerEl, listEl);
+		this.rootEl.appendChild(popover);
+		this.filterPopoverEl = popover;
+		this.filterPopoverCol = colIndex;
+
+		this.filterOutsideClickListener = (evt: MouseEvent) => {
+			if (!this.filterPopoverEl) return;
+			const target = evt.target as Node | null;
+			if (target && this.filterPopoverEl.contains(target)) return;
+			this.closeColumnFilterPopover();
+		};
+		this.filterKeydownListener = (evt: KeyboardEvent) => {
+			if (evt.key === "Escape") {
+				evt.preventDefault();
+				evt.stopPropagation();
+				this.closeColumnFilterPopover();
+			}
+		};
+		doc.addEventListener("mousedown", this.filterOutsideClickListener);
+		doc.addEventListener("click", this.filterOutsideClickListener);
+		doc.addEventListener("keydown", this.filterKeydownListener);
 	}
 
 	private updateFilterCountBadge(): void {
@@ -533,6 +692,7 @@ export class ExcelRenderSession implements FormatRenderSession {
 	}
 	destroy(): void {
 		if (this.destroyed) return;
+		this.closeColumnFilterPopover();
 		this.destroyed = true;
 		this.printSheetEl?.remove();
 		this.printSheetEl = null;

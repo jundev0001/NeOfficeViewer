@@ -1,5 +1,5 @@
 /* NeOfficeViewer — Excel & CSV/TSV Virtualized Grid Styles */
-.ne-excel-root { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 480px; gap: 8px; box-sizing: border-box; --ne-excel-zoom: 1; }
+.ne-excel-root { position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 480px; gap: 8px; box-sizing: border-box; --ne-excel-zoom: 1; }
 .ne-excel-root .ne-excel-hidden,
 .ne-excel-hidden { display: none; }
 
@@ -32,11 +32,28 @@
 .ne-excel-row-headers { z-index: 5; transform: translate3d(var(--ne-scroll-x, 0px), 0, 0); pointer-events: none; }
 .ne-excel-corner-header { position: absolute; top: 0; left: 0; width: 52px; height: 28px; z-index: 6; transform: translate3d(var(--ne-scroll-x, 0px), var(--ne-scroll-y, 0px), 0); background-color: #f3f4f6; border-right: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; box-sizing: border-box; }
 .ne-excel-col-header, .ne-excel-row-header { position: absolute; top: 0; left: 0; display: flex; align-items: center; justify-content: center; background-color: #f3f4f6; color: #374151; font-size: 11px; border-right: 1px solid #cbd5e1; border-bottom: 1px solid #cbd5e1; box-sizing: border-box; user-select: none; }
-.ne-excel-col-header { height: 28px; width: var(--ne-w, 104px); transform: translate3d(var(--ne-x, 0px), 0, 0); font-weight: 600; gap: 4px; padding: 0 10px 0 6px; pointer-events: auto; cursor: pointer; }
+.ne-excel-col-header { height: 28px; width: var(--ne-w, 104px); transform: translate3d(var(--ne-x, 0px), 0, 0); font-weight: 600; gap: 4px; padding: 0 22px 0 6px; pointer-events: auto; cursor: pointer; }
 .ne-excel-col-header:hover { background-color: #e5e7eb; }
-.ne-excel-col-header.is-sorted { background-color: #e0e7ff; color: #1d4ed8; }
+.ne-excel-col-header.is-sorted,
+.ne-excel-col-header.is-filtered { background-color: #e0e7ff; color: #1d4ed8; }
 .ne-excel-col-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ne-excel-col-sort-indicator { font-size: 9px; line-height: 1; flex-shrink: 0; color: #1d4ed8; }
+.ne-excel-col-filter-btn { position: absolute; right: 5px; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border: 1px solid transparent; border-radius: 3px; background-color: transparent; color: #6b7280; font-size: 10px; line-height: 1; cursor: pointer; pointer-events: auto; }
+.ne-excel-col-filter-btn:hover { background-color: rgba(37, 99, 235, 0.12); color: #1d4ed8; }
+.ne-excel-col-filter-btn.is-filtered { background-color: #2563eb; color: #ffffff; border-color: #1d4ed8; }
+
+/* Column Value Filter Popover */
+.ne-excel-col-filter-popover { position: absolute; left: var(--ne-filter-x, 8px); top: var(--ne-filter-y, 44px); z-index: 30; width: 220px; max-width: calc(100% - 16px); display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: var(--radius-m, 6px); border: 1px solid var(--background-modifier-border); background-color: var(--background-primary); color: var(--text-normal); box-shadow: var(--shadow-s, 0 8px 24px rgba(0, 0, 0, 0.18)); box-sizing: border-box; }
+.ne-excel-col-filter-header { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--background-modifier-border); }
+.ne-excel-col-filter-title { font-size: var(--font-ui-smaller, 11px); font-weight: 600; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ne-excel-col-filter-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.ne-excel-col-filter-action { padding: 2px 6px; border-radius: var(--radius-s, 4px); border: 1px solid var(--background-modifier-border); background-color: var(--background-secondary); color: var(--text-normal); font-size: var(--font-ui-smaller, 11px); cursor: pointer; }
+.ne-excel-col-filter-action:hover { background-color: var(--background-modifier-hover); }
+.ne-excel-col-filter-list { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow-y: auto; }
+.ne-excel-col-filter-item { display: flex; align-items: center; gap: 6px; padding: 3px 4px; border-radius: var(--radius-s, 4px); font-size: var(--font-ui-small, 12px); color: var(--text-normal); cursor: pointer; user-select: none; }
+.ne-excel-col-filter-item:hover { background-color: var(--background-modifier-hover); }
+.ne-excel-col-filter-checkbox { margin: 0; flex-shrink: 0; cursor: pointer; }
+.ne-excel-col-filter-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ne-excel-row-header { width: 52px; height: var(--ne-h, 26px); transform: translate3d(0, var(--ne-y, 0px), 0); font-variant-numeric: tabular-nums; }
 .ne-excel-col-header.is-frozen, .ne-excel-row-header.is-frozen, .ne-excel-cell--merged { z-index: 2; }
 .ne-excel-col-header.is-selected, .ne-excel-row-header.is-selected { background-color: #dbeafe; color: #1d4ed8; }
