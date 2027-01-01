@@ -12,6 +12,7 @@ NeOfficeViewer bundles and depends on the following open-source software package
 | `rtf.js` | 3.0.9 | MIT | Rich Text / legacy Word fallback parsing |
 | `utif2` | 4.1.0 | MIT | Multi-page TIFF image decoding |
 | `fflate` | 0.8.4 | MIT | High-speed pure-JS ZIP and DEFLATE compression/decompression |
+| `brotli` | 2.2.0 | MIT | Pure-JS Brotli decompression for embedded `@rhwp/core` WebAssembly payload |
 | `cfb` | 1.2.2 | Apache-2.0 | Compound File Binary (OLE2) container parsing |
 | `dompurify` | 3.5.1 | Apache-2.0 / MPL-2.0 | HTML and SVG sanitization |
 | `jszip` | 3.10.2 | MIT / GPL-3.0-or-later | ZIP container compatibility layer for OOXML rendering |
@@ -19,7 +20,7 @@ NeOfficeViewer bundles and depends on the following open-source software package
 ## License Summaries
 
 ### MIT License
-Applies to `@rhwp/core`, `rtf.js`, `utif2`, `fflate`, and `jszip` (used under the MIT license option).
+Applies to `@rhwp/core`, `brotli`, `rtf.js`, `utif2`, `fflate`, and `jszip` (used under the MIT license option).
 Permission is hereby granted, free of charge, to any person obtaining a copy of the software and associated documentation files, to deal in the software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the software, subject to preserving the copyright and permission notice.
 
 ### Apache License 2.0

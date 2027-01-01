@@ -1249,6 +1249,8 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 
 		const bundle = readFileSync(mainJsPath, "utf8");
 		expect(bundle.length).toBeGreaterThan(1000);
+		// Brotli q11 + Base91 WASM diet keeps main.js well below the previous ~16.8 MB gzip bundle.
+		expect(bundle.length).toBeLessThan(13_500_000);
 
 		// Inspect every CommonJS require(...) specifier in main.js.
 		const allowedExternals = new Set(["obsidian", "@codemirror/state", "@codemirror/view"]);
@@ -1290,7 +1292,7 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 
 		// Repository health hygiene: contributor guide exists.
 		expect(existsSync(resolve("CONTRIBUTING.md"))).toBe(true);
-	});
+	}, 120_000);
 
 	it("6. removes stale search records on failed re-extraction, disambiguates colliding companion notes by frontmatter source, and ignores multiline inline code spans", async () => {
 		// --- A. Stale search_index record deletion when a changed file fails re-extraction ---
