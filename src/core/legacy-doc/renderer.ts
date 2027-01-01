@@ -8,7 +8,65 @@ import type {
 	LegacyDocImage,
 	LegacyDocRenderOptions,
 	LegacyDocRun,
+	LegacyDocTableCell,
+	LegacyDocTableRow,
 } from "./types";
+
+const MAX_TABLE_GRID_SPAN = 256;
+
+function buildTableTextGrid(
+	rows: readonly LegacyDocTableRow[],
+	formatCell: (cell: LegacyDocTableCell) => string
+): { grid: string[][]; colCount: number } {
+	const rowCount = rows.length;
+	const grid: string[][] = Array.from({ length: rowCount }, () => []);
+	const occupied: boolean[][] = Array.from({ length: rowCount }, () => []);
+	let colCount = 1;
+
+	for (let r = 0; r < rowCount; r += 1) {
+		const row = rows[r];
+		const occRow = occupied[r];
+		if (!row || !occRow) continue;
+
+		let c = 0;
+		for (const cell of row.cells) {
+			while (occRow[c]) c += 1;
+			const colSpan = cell.colSpan && Number.isFinite(cell.colSpan)
+				? Math.min(MAX_TABLE_GRID_SPAN, Math.max(1, Math.floor(cell.colSpan)))
+				: 1;
+			const rowSpan = cell.rowSpan && Number.isFinite(cell.rowSpan)
+				? Math.max(1, Math.floor(cell.rowSpan))
+				: 1;
+			const maxRow = Math.min(rowCount, r + rowSpan);
+			const text = formatCell(cell);
+
+			for (let rr = r; rr < maxRow; rr += 1) {
+				const targetGrid = grid[rr];
+				const targetOcc = occupied[rr];
+				if (!targetGrid || !targetOcc) continue;
+				for (let cc = c; cc < c + colSpan; cc += 1) {
+					targetOcc[cc] = true;
+					targetGrid[cc] = rr === r && cc === c ? text : "";
+				}
+			}
+			colCount = Math.max(colCount, c + colSpan);
+			c += colSpan;
+		}
+		if (occRow.length > colCount) {
+			colCount = occRow.length;
+		}
+	}
+
+	for (let r = 0; r < rowCount; r += 1) {
+		const gridRow = grid[r];
+		if (!gridRow) continue;
+		for (let c = 0; c < colCount; c += 1) {
+			if (gridRow[c] === undefined) gridRow[c] = "";
+		}
+	}
+
+	return { grid, colCount };
+}
 
 function el<K extends keyof HTMLElementTagNameMap>(_doc: Document, tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
 	const node = createEl(tag);
@@ -83,15 +141,14 @@ export function renderLegacyDocToMarkdown(
 			}).filter(Boolean);
 			if (lines.length > 0) parts.push(lines.join("\n"));
 		} else if (b.kind === "table" && b.rows.length > 0) {
-			const cols = Math.max(1, ...b.rows.map((r) => r.cells.length));
+			const { grid, colCount } = buildTableTextGrid(b.rows, (cell) => {
+				const txt = cell.paragraphs.map((p) => runsToMd(p.runs, imgMap).trim()).filter(Boolean).join(" ");
+				return txt.replace(/\|/g, "\\|").replace(/\r?\n/g, "<br>").trim();
+			});
 			const mdRows: string[] = [];
-			b.rows.forEach((row, rIdx) => {
-				const cells = Array.from({ length: cols }, (_, c) => {
-					const txt = row.cells[c]?.paragraphs.map((p) => runsToMd(p.runs, imgMap).trim()).filter(Boolean).join(" ") ?? "";
-					return txt.replace(/\|/g, "\\|").replace(/\r?\n/g, "<br>").trim();
-				});
+			grid.forEach((cells, rIdx) => {
 				mdRows.push(`| ${cells.join(" | ")} |`);
-				if (rIdx === 0) mdRows.push(`| ${Array<string>(cols).fill("---").join(" | ")} |`);
+				if (rIdx === 0) mdRows.push(`| ${Array<string>(colCount).fill("---").join(" | ")} |`);
 			});
 			parts.push(mdRows.join("\n"));
 		} else if (b.kind === "page-break") {
@@ -115,10 +172,17 @@ export function renderLegacyDocToPlainText(
 			if (t) lines.push(t);
 		} else if (b.kind === "list") {
 			for (const it of b.items) { const t = runsToPlainText(it.runs).trim(); if (t) lines.push(t); }
-		} else if (b.kind === "table") {
-			for (const row of b.rows) {
-				const rt = row.cells.map((c) => c.paragraphs.map((p) => runsToPlainText(p.runs).trim()).filter(Boolean).join(" ")).join("\t");
-				if (rt.trim()) lines.push(rt);
+		} else if (b.kind === "table" && b.rows.length > 0) {
+			const { grid } = buildTableTextGrid(b.rows, (cell) =>
+				cell.paragraphs.map((p) => runsToPlainText(p.runs).trim()).filter(Boolean).join(" ")
+			);
+			for (const rowCells of grid) {
+				let end = rowCells.length;
+				while (end > 0 && rowCells[end - 1] === "") end -= 1;
+				if (end > 0) {
+					const rt = rowCells.slice(0, end).join("\t");
+					if (rt.trim()) lines.push(rt);
+				}
 			}
 		}
 	}
@@ -226,6 +290,10 @@ export function renderLegacyDocToDom(model: LegacyDocDocument, container: HTMLEl
 				const tr = el(doc, "tr", "ne-legacy-table-row");
 				for (const cell of row.cells) {
 					const cellEl = el(doc, row.isHeader || cell.isHeader ? "th" : "td", "ne-legacy-table-cell");
+					const colSpan = cell.colSpan ? Math.floor(cell.colSpan) : 1;
+					const rowSpan = cell.rowSpan ? Math.floor(cell.rowSpan) : 1;
+					if (Number.isFinite(colSpan) && colSpan > 1) cellEl.colSpan = colSpan;
+					if (Number.isFinite(rowSpan) && rowSpan > 1) cellEl.rowSpan = rowSpan;
 					for (const p of cell.paragraphs) {
 						if (cell.paragraphs.length === 1) appendRuns(doc, cellEl, p.runs, imgMap, options);
 						else { const cp = el(doc, "p", "ne-legacy-table-para"); appendRuns(doc, cp, p.runs, imgMap, options); cellEl.appendChild(cp); }
