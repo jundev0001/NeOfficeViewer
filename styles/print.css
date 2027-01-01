@@ -1,0 +1,114 @@
+/* NeOfficeViewer — Print / Save-as-PDF Stylesheet */
+.ne-excel-print-sheet {
+	display: none;
+}
+
+@media print {
+	/* Hide viewer chrome */
+	.ne-office-view .ne-office-toolbar,
+	.ne-office-view .ne-office-outline,
+	.ne-office-view .ne-ppt-rail,
+	.ne-office-view .ne-ppt-nav-bar,
+	.ne-office-view .ne-ppt-focus-floating-bar,
+	.ne-office-view .ne-excel-formula-bar,
+	.ne-office-view .ne-excel-footer-bar,
+	.ne-office-view .ne-excel-main-area,
+	.ne-office-view .ne-hwp-subbar,
+	.ne-office-view .ne-hwp-table-copy-btn,
+	.ne-office-view .ne-tiff-controls,
+	.ne-office-view .ne-tiff-thumbnails,
+	.ne-office-view .ne-word-meta-bar {
+		display: none;
+	}
+
+	/* Expand viewport and stage for clean page flow */
+	.ne-office-view,
+	.ne-office-view .ne-office-body,
+	.ne-office-view .ne-office-viewport,
+	.ne-office-view .ne-office-stage,
+	.ne-office-view .ne-ppt-root,
+	.ne-office-view .ne-ppt-slide-viewport,
+	.ne-office-view .ne-excel-root,
+	.ne-office-view .ne-hwp-pages,
+	.ne-office-view .ne-tiff-stage {
+		overflow: visible;
+		height: auto;
+		max-height: none;
+		background-color: #ffffff;
+		padding: 0;
+	}
+
+	.ne-office-view .ne-excel-print-sheet {
+		display: block;
+		width: 100%;
+		padding: 0;
+		background-color: #ffffff;
+		color: #111111;
+	}
+
+	.ne-office-view .ne-excel-print-title {
+		margin: 0 0 8px;
+		font-size: 13pt;
+		font-weight: 600;
+	}
+
+	.ne-office-view .ne-excel-print-notice {
+		margin: 0 0 8px;
+		font-size: 9pt;
+		color: #4b5563;
+	}
+
+	.ne-office-view .ne-excel-print-table {
+		width: 100%;
+		border-collapse: collapse;
+		font-size: 9.5pt;
+	}
+
+	.ne-office-view .ne-excel-print-table th,
+	.ne-office-view .ne-excel-print-table td {
+		border: 1px solid #d1d5db;
+		padding: 3px 6px;
+		text-align: left;
+		vertical-align: top;
+	}
+
+	.ne-office-view .ne-excel-print-table th {
+		background-color: #f3f4f6;
+		font-weight: 600;
+	}
+
+	/* Neutralize paper drop shadows and Smart Dark Mode inversion for printing */
+	.ne-office-view .ne-office-paper {
+		box-shadow: none;
+	}
+
+	.ne-office-view.ne-office-smart-dark .ne-office-paper,
+	.ne-office-view .ne-office-smart-dark .ne-office-paper,
+	.ne-office-view .ne-office-smart-dark .ne-office-paper.ne-hwp-page-paper,
+	.ne-office-view .ne-office-smart-dark .ne-office-paper.ne-hwp-continuous-paper,
+	.ne-office-view .ne-office-smart-dark .ne-office-paper.ne-tiff-paper,
+	.ne-office-view.ne-office-smart-dark .ne-office-paper img,
+	.ne-office-view.ne-office-smart-dark .ne-office-paper canvas,
+	.ne-office-view.ne-office-smart-dark .ne-office-paper .ne-preserve-color,
+	.ne-office-view.ne-office-smart-dark .ne-office-paper svg.ne-chart,
+	.ne-office-view.ne-office-smart-dark .ne-office-paper svg.ne-smartart,
+	.ne-office-view .ne-office-smart-dark .ne-office-paper img,
+	.ne-office-view .ne-office-smart-dark .ne-office-paper canvas,
+	.ne-office-view .ne-office-smart-dark .ne-office-paper .ne-preserve-color,
+	.ne-office-view .ne-office-smart-dark .ne-office-paper svg.ne-chart,
+	.ne-office-view .ne-office-smart-dark .ne-office-paper svg.ne-smartart,
+	.ne-office-view .ne-office-smart-dark .ne-hwp-page-svg image,
+	.ne-office-view .ne-office-smart-dark .ne-hwp-flow-image {
+		filter: none;
+		box-shadow: none;
+	}
+
+	/* Avoid splitting document pages, slides, and TIFF frames across printed sheets */
+	.ne-office-view .ne-word-page,
+	.ne-office-view .ne-hwp-page-card,
+	.ne-office-view .ne-ppt-slide-frame,
+	.ne-office-view .ne-tiff-paper {
+		break-inside: avoid;
+		page-break-inside: avoid;
+	}
+}

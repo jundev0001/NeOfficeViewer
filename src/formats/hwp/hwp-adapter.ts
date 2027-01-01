@@ -876,6 +876,17 @@ class HwpViewerSession implements FormatRenderSession {
 		this.applyZoomStyles();
 		this.updateControlsState();
 	}
+	getZoom(): number {
+		return this.zoom;
+	}
+	prepareForPrint(): () => void {
+		if (!this.disposed && !this.isEmbed) {
+			for (let p = 0; p < this.pageCount; p += 1) {
+				this.ensurePageRendered(p);
+			}
+		}
+		return () => {};
+	}
 	setLayoutMode(mode: WordLayoutMode): void {
 		if (this.isEmbed || this.layoutMode === mode) return;
 		this.layoutMode = mode;

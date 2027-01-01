@@ -52,6 +52,7 @@ const STYLE_SOURCES = [
 	"styles/ppt.css",
 	"styles/excel.css",
 	"styles/hwp-tiff.css",
+	"styles/print.css",
 ];
 
 function buildStylesheet() {

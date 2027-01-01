@@ -1,5 +1,10 @@
-import type { App, TFile, WorkspaceLeaf } from "obsidian";
+import { TFile, type App, type WorkspaceLeaf } from "obsidian";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	appendQuoteToCompanionNote,
+	createOrOpenCompanionNote,
+	type CompanionHostContext,
+} from "../src/companion/companion-note";
 import {
 	ALL_SUPPORTED_EXTENSIONS,
 	CorruptedDocumentError,
@@ -45,6 +50,7 @@ import {
 } from "../src/settings";
 import {
 	buildParsedCacheKey,
+	DEFAULT_MAX_DOC_STATE_ENTRIES,
 	NeOfficeCacheStore,
 	parseSearchQuery,
 } from "../src/storage/indexeddb-cache";
@@ -1694,5 +1700,501 @@ describe("VaultOfficeIndexer oversized-file guard & main-thread yield", () => {
 		} finally {
 			vi.unstubAllGlobals();
 		}
+	});
+});
+
+describe("Wave 3A: per-document state memory, rememberDocumentState setting & companion split/quote append", () => {
+	function makeMockTFile(rawPath: string): TFile {
+		const normalized = rawPath.replace(/\\/g, "/").replace(/^\/+/, "");
+		const slashIdx = normalized.lastIndexOf("/");
+		const folderPath = slashIdx >= 0 ? normalized.slice(0, slashIdx) : "";
+		const name = slashIdx >= 0 ? normalized.slice(slashIdx + 1) : normalized;
+		const dotIdx = name.lastIndexOf(".");
+		const file = new TFile();
+		file.path = normalized;
+		file.name = name;
+		file.basename = dotIdx > 0 ? name.slice(0, dotIdx) : name;
+		file.extension = dotIdx > 0 ? name.slice(dotIdx + 1) : "";
+		file.stat = { ctime: 1000, mtime: 1000, size: 128 };
+		file.parent = { path: folderPath } as TFile["parent"];
+		return file;
+	}
+
+	it("stores, retrieves, updates, deletes, clears, and LRU-caps per-document state entries (500 cap + clearAll)", async () => {
+		expect(DEFAULT_MAX_DOC_STATE_ENTRIES).toBe(500);
+		const store = new NeOfficeCacheStore({ vaultId: "doc-state-basic", forceMemory: true });
+
+		expect(await store.getDocState("decks/missing.pptx")).toBeNull();
+
+		await store.setDocState({
+			path: "decks/intro.pptx",
+			subpath: "#slide=4",
+			zoom: 1.25,
+			themeMode: "smart-dark",
+		});
+		const saved = await store.getDocState("decks/intro.pptx");
+		expect(saved).not.toBeNull();
+		expect(saved?.path).toBe("decks/intro.pptx");
+		expect(saved?.subpath).toBe("#slide=4");
+		expect(saved?.zoom).toBe(1.25);
+		expect(saved?.themeMode).toBe("smart-dark");
+		expect(typeof saved?.updatedAt).toBe("number");
+
+		// Mutating returned object does not corrupt stored state.
+		if (saved) saved.subpath = "#slide=99";
+		expect((await store.getDocState("decks/intro.pptx"))?.subpath).toBe("#slide=4");
+
+		await store.setDocState({
+			path: "sheets/q1.xlsx",
+			subpath: "#Summary",
+			zoom: 0.9,
+			themeMode: "original",
+		});
+		await store.deleteDocState("decks/intro.pptx");
+		expect(await store.getDocState("decks/intro.pptx")).toBeNull();
+		expect((await store.getDocState("sheets/q1.xlsx"))?.subpath).toBe("#Summary");
+
+		await store.clearDocStates();
+		expect(await store.getDocState("sheets/q1.xlsx")).toBeNull();
+
+		// clearAll() also clears doc states alongside parsed cache and search index.
+		await store.setDocState({ path: "docs/spec.docx", subpath: "#page=3" });
+		await store.setParsed("docs/spec.docx", 1, 100, { html: "ok" }, 50);
+		await store.clearAll();
+		expect(await store.getDocState("docs/spec.docx")).toBeNull();
+		expect(await store.getParsed("docs/spec.docx", 1, 100)).toBeNull();
+
+		// Default 500-entry cap evicts oldest updatedAt entries when exceeded.
+		const capStore = new NeOfficeCacheStore({ vaultId: "doc-state-cap", forceMemory: true });
+		for (let i = 1; i <= 505; i += 1) {
+			await capStore.setDocState({
+				path: `docs/doc-${i}.docx`,
+				subpath: `#page=${i}`,
+				updatedAt: i * 10,
+			});
+		}
+		// Refreshing doc-6 with a newer updatedAt keeps it alive when one more entry is added.
+		await capStore.setDocState({
+			path: "docs/doc-6.docx",
+			subpath: "#page=60",
+			updatedAt: 99_999,
+		});
+		await capStore.setDocState({
+			path: "docs/doc-506.docx",
+			subpath: "#page=506",
+			updatedAt: 5060,
+		});
+
+		// doc-1..5 were evicted during the loop, and doc-7 (oldest remaining after doc-6 refresh) was evicted for doc-506.
+		for (let i = 1; i <= 5; i += 1) {
+			expect(await capStore.getDocState(`docs/doc-${i}.docx`)).toBeNull();
+		}
+		expect(await capStore.getDocState("docs/doc-7.docx")).toBeNull();
+		expect((await capStore.getDocState("docs/doc-6.docx"))?.subpath).toBe("#page=60");
+		expect((await capStore.getDocState("docs/doc-8.docx"))?.subpath).toBe("#page=8");
+		expect((await capStore.getDocState("docs/doc-506.docx"))?.subpath).toBe("#page=506");
+
+		store.close();
+		capStore.close();
+	});
+
+	it("upgrades IndexedDB schema to v2 with doc_state object store and cleans doc states on file delete/rename", async () => {
+		const createdStores: Array<{ name: string; options?: IDBObjectStoreParameters }> = [];
+		const backingStores = new Map<string, Map<string, unknown>>();
+		let openedVersion = 0;
+
+		const makeReq = <T>(getResult: () => T): IDBRequest<T> => {
+			const req = {
+				result: undefined as unknown as T,
+				error: null,
+				onsuccess: null as ((ev: Event) => void) | null,
+				onerror: null as ((ev: Event) => void) | null,
+			};
+			queueMicrotask(() => {
+				req.result = getResult();
+				req.onsuccess?.(new Event("success"));
+			});
+			return req as unknown as IDBRequest<T>;
+		};
+
+		const fakeDb = {
+			objectStoreNames: {
+				contains: (name: string) => backingStores.has(name),
+			},
+			createObjectStore: (name: string, options?: IDBObjectStoreParameters) => {
+				createdStores.push({ name, options });
+				backingStores.set(name, new Map());
+				return { createIndex: vi.fn() };
+			},
+			close: vi.fn(),
+			onversionchange: null as (() => void) | null,
+			transaction: (storeName: string, _mode: IDBTransactionMode) => {
+				const map = backingStores.get(storeName) ?? new Map<string, unknown>();
+				backingStores.set(storeName, map);
+				const tx = {
+					error: null,
+					oncomplete: null as ((ev: Event) => void) | null,
+					onerror: null as ((ev: Event) => void) | null,
+					onabort: null as ((ev: Event) => void) | null,
+					objectStore: () => ({
+						put: (item: { path?: string; key?: string }) => {
+							const id = item.path ?? item.key ?? "";
+							map.set(id, item);
+							return makeReq(() => id);
+						},
+						get: (id: string) => makeReq(() => map.get(id)),
+						delete: (id: string) => {
+							map.delete(id);
+							return makeReq(() => undefined);
+						},
+						getAll: () => makeReq(() => Array.from(map.values())),
+						clear: () => {
+							map.clear();
+							return makeReq(() => undefined);
+						},
+						index: () => ({
+							getAllKeys: () => makeReq(() => [] as IDBValidKey[]),
+						}),
+					}),
+				};
+				window.setTimeout(() => {
+					tx.oncomplete?.(new Event("complete"));
+				}, 0);
+				return tx as unknown as IDBTransaction;
+			},
+		} as unknown as IDBDatabase;
+
+		const fakeIdb = {
+			open: (_name: string, version?: number) => {
+				openedVersion = version ?? 0;
+				const req = {
+					result: fakeDb,
+					error: null,
+					onupgradeneeded: null as ((ev: Event) => void) | null,
+					onsuccess: null as ((ev: Event) => void) | null,
+					onerror: null as ((ev: Event) => void) | null,
+				};
+				queueMicrotask(() => {
+					req.onupgradeneeded?.(new Event("upgradeneeded"));
+					req.onsuccess?.(new Event("success"));
+				});
+				return req as unknown as IDBOpenDBRequest;
+			},
+		} as unknown as IDBFactory;
+
+		const originalDescriptor = Object.getOwnPropertyDescriptor(window, "indexedDB");
+		Object.defineProperty(window, "indexedDB", { value: fakeIdb, configurable: true });
+		const store = new NeOfficeCacheStore({ vaultId: "doc-state-idb-v2", maxDocStateEntries: 2 });
+
+		try {
+			await store.setDocState({ path: "a.docx", subpath: "#page=2", zoom: 1.1, updatedAt: 100 });
+			await store.setDocState({ path: "b.pptx", subpath: "#slide=3", themeMode: "smart-dark", updatedAt: 200 });
+			await store.setDocState({ path: "c.xlsx", subpath: "#Sheet2", updatedAt: 300 });
+
+			expect(openedVersion).toBe(2);
+			expect(createdStores).toContainEqual({ name: "doc_state", options: { keyPath: "path" } });
+			expect(await store.getDocState("a.docx")).toBeNull();
+			expect((await store.getDocState("b.pptx"))?.subpath).toBe("#slide=3");
+			expect((await store.getDocState("c.xlsx"))?.subpath).toBe("#Sheet2");
+
+			// VaultOfficeIndexer deletes stored doc states on delete and rename.
+			const indexer = new VaultOfficeIndexer({
+				app: { vault: { getFiles: () => [], readBinary: vi.fn() } } as unknown as App,
+				registry: new AdapterRegistry(),
+				cache: store,
+				settings: DEFAULT_SETTINGS,
+			});
+			await indexer.handleFileDeleted("b.pptx");
+			expect(await store.getDocState("b.pptx")).toBeNull();
+
+			await indexer.handleFileRenamed("c.xlsx", makeMockTFile("renamed/c.xlsx"));
+			expect(await store.getDocState("c.xlsx")).toBeNull();
+			indexer.dispose();
+		} finally {
+			store.close();
+			if (originalDescriptor) {
+				Object.defineProperty(window, "indexedDB", originalDescriptor);
+			} else {
+				delete (window as unknown as { indexedDB?: IDBFactory }).indexedDB;
+			}
+		}
+	});
+
+	it("exposes rememberDocumentState default, mergeSettings preservation, and NeOfficeSettingTab toggle persistence", async () => {
+		expect(DEFAULT_SETTINGS.rememberDocumentState).toBe(true);
+		expect(mergeSettings(undefined).rememberDocumentState).toBe(true);
+		expect(mergeSettings({ rememberDocumentState: false }).rememberDocumentState).toBe(false);
+		expect(mergeSettings({ rememberDocumentState: true }).rememberDocumentState).toBe(true);
+
+		const saveSettings = vi.fn(() => Promise.resolve());
+		const settings = mergeSettings({});
+		const host = {
+			settings,
+			saveSettings,
+			clearCache: vi.fn(() => Promise.resolve()),
+		} as unknown as NeOfficeSettingsHost;
+		const tab = new NeOfficeSettingTab({} as App, host);
+
+		const defs = tab.getSettingDefinitions();
+		const displayGroup = defs.find(
+			(d) => "type" in d && d.type === "group" && d.heading === t("settings.sectionDisplay")
+		);
+		const displayItems = displayGroup && "items" in displayGroup ? displayGroup.items ?? [] : [];
+		const rememberDef = displayItems.find(
+			(item) => "control" in item && item.control !== undefined && item.control.key === "rememberDocumentState"
+		);
+		expect(rememberDef).toBeDefined();
+		expect(rememberDef && "name" in rememberDef ? rememberDef.name : "").toBe(
+			t("settings.rememberDocumentState.name")
+		);
+		expect(rememberDef && "desc" in rememberDef ? rememberDef.desc : "").toBe(
+			t("settings.rememberDocumentState.desc")
+		);
+		expect(rememberDef && "control" in rememberDef ? rememberDef.control?.type : "").toBe("toggle");
+
+		expect(tab.getControlValue("rememberDocumentState")).toBe(true);
+		await tab.setControlValue("rememberDocumentState", false);
+		expect(settings.rememberDocumentState).toBe(false);
+		expect(tab.getControlValue("rememberDocumentState")).toBe(false);
+		expect(saveSettings).toHaveBeenCalledTimes(1);
+
+		await tab.setControlValue("rememberDocumentState", true);
+		expect(settings.rememberDocumentState).toBe(true);
+		expect(saveSettings).toHaveBeenCalledTimes(2);
+	});
+
+	it("opens companion notes in split mode via workspace.getLeaf('split') and supports openMode 'none'", async () => {
+		const files = new Map<string, { file: TFile; text: string }>();
+		const openFile = vi.fn(() => Promise.resolve());
+		const getLeaf = vi.fn(() => ({ openFile }));
+		const app = {
+			vault: {
+				getAbstractFileByPath: (path: string) => files.get(path)?.file ?? null,
+				createFolder: vi.fn(() => Promise.resolve()),
+				create: vi.fn((path: string, data: string) => {
+					const created = makeMockTFile(path);
+					files.set(path, { file: created, text: data });
+					return Promise.resolve(created);
+				}),
+				cachedRead: vi.fn((f: TFile) => Promise.resolve(files.get(f.path)?.text ?? "")),
+				read: vi.fn((f: TFile) => Promise.resolve(files.get(f.path)?.text ?? "")),
+			},
+			workspace: { getLeaf },
+		} as unknown as App;
+
+		const sourceFile = makeMockTFile("decks/architecture.pptx");
+		const activeSession: FormatRenderSession = {
+			family: "ppt",
+			getOutline: () => [
+				{ id: "s1", title: "Overview", level: 1, subpath: "#slide=1", target: { kind: "slide", slide: 1 } },
+			],
+			navigateTo: () => true,
+			search: () => [],
+			highlightMatch: () => {},
+			clearSearch: () => {},
+			toMarkdown: () => "Slide 1 summary text",
+			destroy: () => {},
+		};
+		const host: CompanionHostContext = {
+			app,
+			registry: new AdapterRegistry(),
+			settings: mergeSettings({ companionNoteFolder: "Notes/Companions" }),
+		};
+
+		const created = await createOrOpenCompanionNote(host, sourceFile, {
+			activeSession,
+			openMode: "split",
+			extractedAtIso: "2026-12-31T00:00:00.000Z",
+		});
+		expect(created?.status).toBe("created");
+		expect(created?.path).toBe("Notes/Companions/architecture.md");
+		expect(getLeaf).toHaveBeenCalledTimes(1);
+		expect(getLeaf).toHaveBeenCalledWith("split");
+		expect(openFile).toHaveBeenCalledWith(created?.file);
+
+		// Re-opening existing companion note in split mode also routes through getLeaf("split").
+		getLeaf.mockClear();
+		openFile.mockClear();
+		const reopened = await createOrOpenCompanionNote(host, sourceFile, {
+			activeSession,
+			openMode: "split",
+		});
+		expect(reopened?.status).toBe("opened");
+		expect(getLeaf).toHaveBeenCalledTimes(1);
+		expect(getLeaf).toHaveBeenCalledWith("split");
+		expect(openFile).toHaveBeenCalledWith(reopened?.file);
+
+		// openMode: "none" opens no workspace leaf.
+		getLeaf.mockClear();
+		openFile.mockClear();
+		const background = await createOrOpenCompanionNote(host, sourceFile, {
+			activeSession,
+			openMode: "none",
+		});
+		expect(background?.status).toBe("opened");
+		expect(getLeaf).not.toHaveBeenCalled();
+		expect(openFile).not.toHaveBeenCalled();
+	});
+
+	it("appendQuoteToCompanionNote creates on first append, preserves user edits on subsequent appends, and supports append/process/modify fallbacks", async () => {
+		const createHarness = (mode: "append" | "process" | "modify") => {
+			const files = new Map<string, { file: TFile; text: string }>();
+			const openFile = vi.fn(() => Promise.resolve());
+			const getLeaf = vi.fn(() => ({ openFile }));
+			const appendMock = vi.fn((f: TFile, data: string) => {
+				const entry = files.get(f.path);
+				if (entry) entry.text += data;
+				return Promise.resolve();
+			});
+			const processMock = vi.fn((f: TFile, fn: (data: string) => string) => {
+				const entry = files.get(f.path);
+				const updated = fn(entry?.text ?? "");
+				if (entry) entry.text = updated;
+				return Promise.resolve(updated);
+			});
+			const modifyMock = vi.fn((f: TFile, data: string) => {
+				const entry = files.get(f.path);
+				if (entry) entry.text = data;
+				return Promise.resolve();
+			});
+			const vault: Record<string, unknown> = {
+				getAbstractFileByPath: (path: string) => files.get(path)?.file ?? null,
+				createFolder: vi.fn(() => Promise.resolve()),
+				create: vi.fn((path: string, data: string) => {
+					const created = makeMockTFile(path);
+					files.set(path, { file: created, text: data });
+					return Promise.resolve(created);
+				}),
+				cachedRead: vi.fn((f: TFile) => Promise.resolve(files.get(f.path)?.text ?? "")),
+				read: vi.fn((f: TFile) => Promise.resolve(files.get(f.path)?.text ?? "")),
+			};
+			if (mode === "append") vault.append = appendMock;
+			else if (mode === "process") vault.process = processMock;
+			else vault.modify = modifyMock;
+
+			const app = { vault, workspace: { getLeaf } } as unknown as App;
+			const host: CompanionHostContext = {
+				app,
+				registry: new AdapterRegistry(),
+				settings: mergeSettings({ companionNoteFolder: "Notes/Quotes" }),
+			};
+			return { files, host, getLeaf, openFile, appendMock, processMock, modifyMock };
+		};
+
+		const sourceFile = makeMockTFile("papers/vision.docx");
+		const activeSession: FormatRenderSession = {
+			family: "word",
+			getOutline: () => [
+				{ id: "h1", title: "Abstract", level: 1, subpath: "#page=1", target: { kind: "page", page: 1 } },
+			],
+			navigateTo: () => true,
+			search: () => [],
+			highlightMatch: () => {},
+			clearSearch: () => {},
+			toMarkdown: () => "Paper extracted body.",
+			destroy: () => {},
+		};
+
+		// 1) Empty quote text returns null without creating a note.
+		const hAppend = createHarness("append");
+		const emptyRes = await appendQuoteToCompanionNote(
+			hAppend.host,
+			sourceFile,
+			{
+				filePath: sourceFile.path,
+				fileName: sourceFile.name,
+				target: { kind: "page", page: 1 },
+				label: "Page 1",
+				text: "   \n  ",
+			},
+			{ activeSession }
+		);
+		expect(emptyRes).toBeNull();
+		expect(hAppend.files.size).toBe(0);
+
+		// 2) First append creates companion note and appends formatted quote callout (default openMode: "none").
+		const first = await appendQuoteToCompanionNote(
+			hAppend.host,
+			sourceFile,
+			{
+				filePath: sourceFile.path,
+				fileName: sourceFile.name,
+				target: { kind: "page", page: 2 },
+				label: "Page 2",
+				text: "Key finding:\nAccuracy reached 98.4%.",
+			},
+			{ activeSession, extractedAtIso: "2026-12-31T00:00:00.000Z" }
+		);
+		expect(first).not.toBeNull();
+		expect(first?.status).toBe("created");
+		expect(first?.path).toBe("Notes/Quotes/vision.md");
+		expect(first?.callout).toBe(
+			"> [!quote] [[papers/vision.docx#page=2|vision.docx · Page 2]]\n> Key finding:\n> Accuracy reached 98.4%."
+		);
+		expect(hAppend.appendMock).toHaveBeenCalledTimes(1);
+		expect(hAppend.getLeaf).not.toHaveBeenCalled();
+
+		const noteEntry = hAppend.files.get("Notes/Quotes/vision.md")!;
+		expect(noteEntry.text).toContain("Paper extracted body.\n\n> [!quote] [[papers/vision.docx#page=2|vision.docx · Page 2]]");
+		expect(noteEntry.text).not.toContain("\n\n\n> [!quote]");
+
+		// 3) User edits companion note (ending with \n\n); subsequent append preserves edits & avoids extra blank lines.
+		noteEntry.text += "\n## My Research Notes\nImportant follow-up experiment.\n\n";
+		const second = await appendQuoteToCompanionNote(
+			hAppend.host,
+			sourceFile,
+			{
+				filePath: sourceFile.path,
+				fileName: sourceFile.name,
+				target: { kind: "page", page: 5 },
+				label: "Page 5",
+				text: "Latency dropped by 42%.",
+			},
+			{ activeSession, openMode: "split" }
+		);
+		expect(second?.status).toBe("opened");
+		expect(second?.path).toBe("Notes/Quotes/vision.md");
+		expect(hAppend.appendMock).toHaveBeenCalledTimes(2);
+		expect(hAppend.getLeaf).toHaveBeenCalledWith("split");
+		expect(hAppend.openFile).toHaveBeenCalledWith(second?.file);
+		expect(noteEntry.text).toContain("## My Research Notes\nImportant follow-up experiment.");
+		expect(noteEntry.text).toContain("Important follow-up experiment.\n\n> [!quote] [[papers/vision.docx#page=5|vision.docx · Page 5]]\n> Latency dropped by 42%.\n");
+		expect(noteEntry.text).not.toContain("\n\n\n> [!quote]");
+
+		// 4) Fallback to vault.process when vault.append is unavailable.
+		const hProcess = createHarness("process");
+		const procRes = await appendQuoteToCompanionNote(
+			hProcess.host,
+			sourceFile,
+			{
+				filePath: sourceFile.path,
+				fileName: sourceFile.name,
+				target: { kind: "page", page: 3 },
+				label: "Page 3",
+				text: "Processed quote text.",
+			},
+			{ activeSession }
+		);
+		expect(procRes?.status).toBe("created");
+		expect(hProcess.processMock).toHaveBeenCalledTimes(1);
+		expect(hProcess.files.get("Notes/Quotes/vision.md")?.text).toContain("> Processed quote text.");
+
+		// 5) Fallback to vault.read + vault.modify when append and process are unavailable.
+		const hModify = createHarness("modify");
+		const modRes = await appendQuoteToCompanionNote(
+			hModify.host,
+			sourceFile,
+			{
+				filePath: sourceFile.path,
+				fileName: sourceFile.name,
+				target: { kind: "page", page: 4 },
+				label: "Page 4",
+				text: "Modified quote text.",
+			},
+			{ activeSession }
+		);
+		expect(modRes?.status).toBe("created");
+		expect(hModify.modifyMock).toHaveBeenCalledTimes(1);
+		expect(hModify.files.get("Notes/Quotes/vision.md")?.text).toContain("> Modified quote text.");
 	});
 });

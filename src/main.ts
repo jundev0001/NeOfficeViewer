@@ -1,11 +1,14 @@
 import { FileView, Notice, Plugin, TFile, type Menu, type TAbstractFile, type WorkspaceLeaf } from "obsidian";
 import {
+	appendQuoteToCompanionNote,
 	createOrOpenCompanionNote,
 	exportDocumentToMarkdownClipboard,
 	formatCitedQuoteCallout,
+	type CompanionOpenMode,
 } from "./companion/companion-note";
 import {
 	CorruptedDocumentError,
+	formatEmbedSubpath,
 	formatLocationLink,
 	getFormatBadgeLabel,
 	getFormatFamily,
@@ -20,6 +23,7 @@ import {
 	type FormatRenderSession,
 	type OfficeExtension,
 	type SanitizationReport,
+	type SessionQuoteExcerpt,
 	type ViewerThemeMode,
 	type WordLayoutMode,
 } from "./contracts/types";
@@ -96,6 +100,8 @@ export class NeOfficeFileView extends FileView {
 	private pendingTarget: EmbedSubpathTarget | null = null;
 	private pendingSubpath: string | null = null;
 	private renderToken = 0;
+	private loadedFilePath: string | null = null;
+	private themeOverriddenForFile = false;
 
 	constructor(leaf: WorkspaceLeaf, plugin: NeOfficeViewerPlugin) {
 		super(leaf);
@@ -128,9 +134,9 @@ export class NeOfficeFileView extends FileView {
 			onToggleOutline: () => this.toggleOutline(),
 			onChangeLayout: (mode) => this.setLayoutMode(mode),
 			onToggleSpeakerNotes: () => this.toggleSpeakerNotes(),
-			onZoomIn: () => this.setZoom(this.zoom + ZOOM_STEP),
-			onZoomOut: () => this.setZoom(this.zoom - ZOOM_STEP),
-			onZoomFit: () => this.setZoom(1),
+			onZoomIn: () => this.applyZoom(this.zoom + ZOOM_STEP, true),
+			onZoomOut: () => this.applyZoom(this.zoom - ZOOM_STEP, true),
+			onZoomFit: () => this.applyZoom(1, true),
 			onSearchQuery: (query) => this.runSearch(query),
 			onSearchNext: () => this.stepSearch(1),
 			onSearchPrev: () => this.stepSearch(-1),
@@ -138,8 +144,18 @@ export class NeOfficeFileView extends FileView {
 			onToggleThemeMode: () => this.toggleThemeMode(),
 			onCopyLocationLink: (asEmbed) => void this.copyCurrentLocationLink(asEmbed),
 			onCopyCitedQuote: () => void this.copyCurrentCitedQuote(),
+			onAppendQuoteToCompanion: () => {
+				void this.appendCurrentQuoteToCompanion();
+			},
 			onCopyMarkdown: () => void this.copyMarkdownToClipboard(),
-			onCreateCompanionNote: () => void this.createCompanionNote(),
+			onCreateCompanionNote: (openSplit?: boolean) => {
+				if (this.file) {
+					void this.plugin.createCompanionNoteForFile(this.file, this.session, openSplit ? "split" : "tab");
+				}
+			},
+			onPrint: () => {
+				this.printDocument();
+			},
 			onOpenDefaultApp: () => void this.openCurrentFileInDefaultApp(),
 		});
 
@@ -168,10 +184,16 @@ export class NeOfficeFileView extends FileView {
 
 	override async onLoadFile(file: TFile): Promise<void> {
 		const token = ++this.renderToken;
+		const persistPromise = this.persistCurrentDocumentState();
 		this.resetDocumentState(false);
+		this.themeMode = this.plugin.settings.defaultThemeMode;
+		this.zoom = 1;
+		this.themeOverriddenForFile = false;
 		if (!this.stageEl) await this.onOpen();
+		await persistPromise;
 		if (token !== this.renderToken) return;
 
+		this.applyViewportClasses();
 		this.renderStatusState(t("view.loading"));
 		this.syncToolbar();
 
@@ -180,10 +202,42 @@ export class NeOfficeFileView extends FileView {
 			this.renderStatusState(t("view.errorUnsupportedTitle"), t("view.errorUnsupportedDesc"), true);
 			return;
 		}
+
+		const family = getFormatFamily(ext) ?? undefined;
+		if (!this.pendingSubpath) {
+			this.pendingTarget = null;
+		}
+		if (this.plugin.settings.rememberDocumentState && this.plugin.cache) {
+			const savedState = await this.plugin.cache.getDocState(file.path).catch(() => null);
+			if (token !== this.renderToken) return;
+			if (savedState) {
+				if (savedState.themeMode === "original" || savedState.themeMode === "smart-dark") {
+					this.themeMode = savedState.themeMode;
+					this.themeOverriddenForFile = true;
+				}
+				if (
+					typeof savedState.zoom === "number" &&
+					Number.isFinite(savedState.zoom) &&
+					savedState.zoom >= 0.25 &&
+					savedState.zoom <= 4
+				) {
+					this.zoom = clamp(Number(savedState.zoom.toFixed(2)), 0.25, 4.0);
+				}
+				if (!this.pendingSubpath && savedState.subpath) {
+					const restored = parseEmbedSubpath(savedState.subpath, family);
+					if (restored.kind !== "none") {
+						this.pendingTarget = restored;
+					}
+				}
+			}
+		}
+
 		if (this.pendingSubpath) {
-			const reparsed = parseEmbedSubpath(this.pendingSubpath, getFormatFamily(ext) ?? undefined);
+			const reparsed = parseEmbedSubpath(this.pendingSubpath, family);
 			if (reparsed.kind !== "none") this.pendingTarget = reparsed;
 		}
+		this.applyViewportClasses();
+		this.syncToolbar();
 
 		const adapter = this.plugin.registry.getAdapterForExtension(ext);
 		this.currentAdapter = adapter;
@@ -206,18 +260,20 @@ export class NeOfficeFileView extends FileView {
 		}
 	}
 
-	override onUnloadFile(_file: TFile): Promise<void> {
+	override async onUnloadFile(_file: TFile): Promise<void> {
 		this.renderToken += 1;
+		const persistPromise = this.persistCurrentDocumentState();
 		this.resetDocumentState(true);
-		return Promise.resolve();
+		await persistPromise;
 	}
 
 	override async onClose(): Promise<void> {
 		this.renderToken += 1;
-		this.destroySession();
+		const persistPromise = this.persistCurrentDocumentState();
+		this.resetDocumentState(true);
 		this.toolbar?.destroy();
 		this.toolbar = this.outlineEl = this.outlineListEl = this.viewportEl = this.stageEl = null;
-		await Promise.resolve();
+		await persistPromise;
 	}
 
 	override setEphemeralState(state: unknown): void {
@@ -246,9 +302,15 @@ export class NeOfficeFileView extends FileView {
 
 	toggleThemeMode(): void {
 		this.themeMode = this.themeMode === "original" ? "smart-dark" : "original";
+		this.themeOverriddenForFile = true;
 		this.applyViewportClasses();
 		this.session?.setThemeMode?.(this.themeMode);
 		this.syncToolbar();
+		void this.persistCurrentDocumentState();
+	}
+
+	setZoom(nextZoom: number): void {
+		this.applyZoom(nextZoom, true);
 	}
 
 	async copyCurrentLocationLink(asEmbed = false): Promise<string | null> {
@@ -268,19 +330,8 @@ export class NeOfficeFileView extends FileView {
 			new Notice(t("toast.quoteUnavailable"));
 			return null;
 		}
-		let excerpt = this.session?.getQuoteExcerpt?.() ?? null;
-		if (!excerpt || !excerpt.text.trim()) {
-			const selectedText = this.getSelectedStageText();
-			if (selectedText) {
-				const location = this.session?.getCurrentLocation?.() ?? null;
-				excerpt = {
-					text: selectedText,
-					target: location?.target ?? { kind: "none" },
-					label: location?.label ?? "",
-				};
-			}
-		}
-		if (!excerpt || !excerpt.text.trim()) {
+		const excerpt = this.resolveCurrentQuoteExcerpt();
+		if (!excerpt) {
 			new Notice(t("toast.quoteUnavailable"));
 			return null;
 		}
@@ -302,6 +353,96 @@ export class NeOfficeFileView extends FileView {
 		}
 		new Notice(t("toast.quoteCopied"));
 		return callout;
+	}
+
+	async appendCurrentQuoteToCompanion(openMode: CompanionOpenMode = "none"): Promise<boolean> {
+		if (!this.file || !this.session) {
+			new Notice(t("toast.quoteUnavailable"));
+			return false;
+		}
+		const quote = this.resolveCurrentQuoteExcerpt();
+		if (!quote) {
+			new Notice(t("toast.quoteUnavailable"));
+			return false;
+		}
+		const res = await appendQuoteToCompanionNote(
+			this.plugin,
+			this.file,
+			{
+				filePath: this.file.path,
+				fileName: this.file.name,
+				target: quote.target,
+				label: quote.label,
+				text: quote.text,
+			},
+			{ activeSession: this.session, openMode }
+		);
+		return Boolean(res);
+	}
+
+	printDocument(): boolean {
+		const win = this.contentEl.ownerDocument.defaultView ?? window;
+		if (typeof (win as Partial<Window>).print !== "function") {
+			new Notice(t("toast.printUnavailable"));
+			return false;
+		}
+		const cleanup = this.session?.prepareForPrint?.();
+		let cleanedUp = false;
+		const runCleanup = (): void => {
+			if (cleanedUp) return;
+			cleanedUp = true;
+			try {
+				cleanup?.();
+			} catch {
+				// Ignore cleanup errors after printing.
+			}
+		};
+		try {
+			win.print();
+		} finally {
+			runCleanup();
+		}
+		return true;
+	}
+
+	private resolveCurrentQuoteExcerpt(): SessionQuoteExcerpt | null {
+		let excerpt = this.session?.getQuoteExcerpt?.() ?? null;
+		if (!excerpt || !excerpt.text.trim()) {
+			const selectedText = this.getSelectedStageText();
+			if (selectedText) {
+				const location = this.session?.getCurrentLocation?.() ?? null;
+				excerpt = {
+					text: selectedText,
+					target: location?.target ?? { kind: "none" },
+					label: location?.label ?? "",
+				};
+			}
+		}
+		return excerpt && excerpt.text.trim() ? excerpt : null;
+	}
+
+	private persistCurrentDocumentState(): Promise<void> {
+		if (!this.plugin.settings.rememberDocumentState || !this.loadedFilePath || !this.session) {
+			return Promise.resolve();
+		}
+		const path = this.loadedFilePath;
+		const loc = this.session.getCurrentLocation?.();
+		const subpath = loc ? formatEmbedSubpath(loc.target) : "";
+		const sessionZoom = this.session.getZoom?.();
+		const zoom =
+			typeof sessionZoom === "number" && Number.isFinite(sessionZoom)
+				? clamp(Number(sessionZoom.toFixed(2)), 0.25, 4.0)
+				: this.zoom;
+		this.zoom = zoom;
+		const themeMode = this.themeOverriddenForFile ? this.themeMode : undefined;
+		return (
+			this.plugin.cache?.setDocState({
+				path,
+				...(subpath ? { subpath } : {}),
+				zoom,
+				...(themeMode ? { themeMode } : {}),
+			}) ?? Promise.resolve()
+		).catch(() => undefined);
 	}
 
 	private getSelectedStageText(): string {
@@ -334,11 +475,12 @@ export class NeOfficeFileView extends FileView {
 		this.syncToolbar();
 	}
 
-	private setZoom(nextZoom: number): void {
-		this.zoom = clamp(Number(nextZoom.toFixed(2)), 0.5, 3.0);
+	private applyZoom(nextZoom: number, persist = true): void {
+		this.zoom = clamp(Number(nextZoom.toFixed(2)), 0.25, 4.0);
 		this.viewportEl?.setCssProps({ "--ne-office-zoom": String(this.zoom) });
 		this.session?.setZoom?.(this.zoom);
 		this.syncToolbar();
+		if (persist) void this.persistCurrentDocumentState();
 	}
 
 	private applyViewportClasses(): void {
@@ -417,12 +559,17 @@ export class NeOfficeFileView extends FileView {
 					return;
 				}
 				this.session = session;
+				this.loadedFilePath = file.path;
 				if (session.sanitizationReport) this.sanitizationReport = session.sanitizationReport;
 				this.updateOutline(session.getOutline());
 				if (this.pendingTarget) {
 					const target = this.pendingTarget;
 					this.pendingTarget = this.pendingSubpath = null;
 					await session.navigateTo(target);
+				}
+				if (token !== this.renderToken) return;
+				if (this.zoom !== 1) {
+					this.applyZoom(this.zoom, false);
 				}
 				this.syncToolbar();
 				return;
@@ -566,10 +713,6 @@ export class NeOfficeFileView extends FileView {
 		await exportDocumentToMarkdownClipboard(this.plugin, this.file, this.session);
 	}
 
-	private async createCompanionNote(): Promise<void> {
-		if (this.file) await createOrOpenCompanionNote(this.plugin, this.file, { activeSession: this.session });
-	}
-
 	private async openCurrentFileInDefaultApp(): Promise<void> {
 		if (this.file && !(await openFileWithDefaultApp(this.app, this.file.path))) {
 			new Notice(t("toast.openDefaultAppFailed"));
@@ -599,6 +742,7 @@ export class NeOfficeFileView extends FileView {
 
 	private resetDocumentState(clearPending: boolean): void {
 		this.destroySession();
+		this.loadedFilePath = null;
 		if (clearPending) {
 			this.currentAdapter = this.pendingTarget = this.pendingSubpath = null;
 		}
@@ -655,6 +799,9 @@ export default class NeOfficeViewerPlugin extends Plugin implements NeOfficeSett
 
 		this.addCommand({ id: "search-office-documents", name: t("command.searchVault"), callback: () => this.openVaultSearchModal() });
 		this.addFileCommand("create-companion-note", t("command.createCompanionNote"), (f, s) => this.createCompanionNoteForFile(f, s));
+		this.addFileCommand("open-companion-note-split", t("command.openCompanionSplit"), (f, s) =>
+			this.createCompanionNoteForFile(f, s, "split")
+		);
 		this.addFileCommand("export-to-markdown", t("command.exportToMarkdown"), (f, s) => this.exportFileToMarkdown(f, s));
 		this.addCommand({
 			id: "toggle-smart-dark-mode",
@@ -693,6 +840,26 @@ export default class NeOfficeViewerPlugin extends Plugin implements NeOfficeSett
 				const activeView = this.app.workspace.getActiveViewOfType(NeOfficeFileView);
 				if (!activeView?.getActiveFile()) return false;
 				if (!checking) void activeView.copyCurrentCitedQuote();
+				return true;
+			},
+		});
+		this.addCommand({
+			id: "append-quote-to-companion",
+			name: t("command.appendQuoteToCompanion"),
+			checkCallback: (checking) => {
+				const activeView = this.app.workspace.getActiveViewOfType(NeOfficeFileView);
+				if (!activeView?.getActiveFile()) return false;
+				if (!checking) void activeView.appendCurrentQuoteToCompanion("none");
+				return true;
+			},
+		});
+		this.addCommand({
+			id: "print-office-document",
+			name: t("command.printDocument"),
+			checkCallback: (checking) => {
+				const activeView = this.app.workspace.getActiveViewOfType(NeOfficeFileView);
+				if (!activeView?.getActiveFile()) return false;
+				if (!checking) activeView.printDocument();
 				return true;
 			},
 		});
@@ -840,8 +1007,12 @@ export default class NeOfficeViewerPlugin extends Plugin implements NeOfficeSett
 		return activeFile && this.isSupportedOfficeFile(activeFile) ? { file: activeFile, session: null } : null;
 	}
 
-	async createCompanionNoteForFile(file: TFile, activeSession?: FormatRenderSession | null): Promise<void> {
-		await createOrOpenCompanionNote(this, file, { activeSession });
+	async createCompanionNoteForFile(
+		file: TFile,
+		activeSession?: FormatRenderSession | null,
+		openMode: CompanionOpenMode = "tab"
+	): Promise<void> {
+		await createOrOpenCompanionNote(this, file, { activeSession, openMode });
 	}
 
 	async exportFileToMarkdown(file: TFile, activeSession?: FormatRenderSession | null): Promise<void> {

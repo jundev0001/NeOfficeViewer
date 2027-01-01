@@ -3,15 +3,26 @@ import {
 	type IndexedDocumentRecord,
 	type OfficeFormatFamily,
 	type SearchIndexHit,
+	type ViewerThemeMode,
 } from "../contracts/types";
 
 const DB_NAME_PREFIX = "ne-office-viewer";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_PARSED = "parsed_cache";
 const STORE_SEARCH = "search_index";
+const STORE_DOC_STATE = "doc_state";
 
 export const DEFAULT_MAX_CACHE_ENTRIES = 100;
 export const DEFAULT_MAX_CACHE_BYTES = 50 * 1024 * 1024;
+export const DEFAULT_MAX_DOC_STATE_ENTRIES = 500;
+
+export interface StoredDocumentState {
+	path: string;
+	subpath?: string;
+	zoom?: number;
+	themeMode?: ViewerThemeMode;
+	updatedAt: number;
+}
 
 export interface ParsedCacheEntry<T = unknown> {
 	key: string;
@@ -24,7 +35,13 @@ export interface ParsedCacheEntry<T = unknown> {
 	payload: T;
 }
 export interface CacheStats { count: number; totalBytes: number }
-export interface NeOfficeCacheStoreOptions { vaultId?: string; maxEntries?: number; maxTotalBytes?: number; forceMemory?: boolean }
+export interface NeOfficeCacheStoreOptions {
+	vaultId?: string;
+	maxEntries?: number;
+	maxTotalBytes?: number;
+	maxDocStateEntries?: number;
+	forceMemory?: boolean;
+}
 export interface SearchQueryOptions {
 	family?: OfficeFormatFamily | null;
 }
@@ -243,11 +260,13 @@ export class NeOfficeCacheStore {
 	readonly dbName: string;
 	private readonly maxEntries: number;
 	private readonly maxTotalBytes: number;
+	private readonly maxDocStateEntries: number;
 	private readonly forceMemory: boolean;
 	private dbPromise: Promise<IDBDatabase | null> | null = null;
 	private dbInstance: IDBDatabase | null = null;
 	private readonly memoryParsed = new Map<string, ParsedCacheEntry>();
 	private readonly memorySearch = new Map<string, IndexedDocumentRecord>();
+	private readonly memoryDocState = new Map<string, StoredDocumentState>();
 	private searchRecordsCache: IndexedDocumentRecord[] | null = null;
 	private searchCacheVersion = 0;
 	private clockSeq = 0;
@@ -261,6 +280,7 @@ export class NeOfficeCacheStore {
 		this.dbName = `${DB_NAME_PREFIX}:${((options.vaultId ?? "default").trim() || "default").replace(/[^a-zA-Z0-9._-]/g, "_")}`;
 		this.maxEntries = Math.max(1, options.maxEntries ?? DEFAULT_MAX_CACHE_ENTRIES);
 		this.maxTotalBytes = Math.max(1024, options.maxTotalBytes ?? DEFAULT_MAX_CACHE_BYTES);
+		this.maxDocStateEntries = Math.max(1, options.maxDocStateEntries ?? DEFAULT_MAX_DOC_STATE_ENTRIES);
 		this.forceMemory = options.forceMemory ?? false;
 	}
 
@@ -288,6 +308,7 @@ export class NeOfficeCacheStore {
 						store.createIndex("by_path", "path", { unique: false });
 					}
 					if (!db.objectStoreNames.contains(STORE_SEARCH)) db.createObjectStore(STORE_SEARCH, { keyPath: "path" });
+					if (!db.objectStoreNames.contains(STORE_DOC_STATE)) db.createObjectStore(STORE_DOC_STATE, { keyPath: "path" });
 				};
 				req.onsuccess = () => {
 					this.dbInstance = req.result;
@@ -435,10 +456,74 @@ export class NeOfficeCacheStore {
 			this.invalidateSearchRecordsCache();
 		}
 	}
+	private computeDocStateEvictionPaths(entries: StoredDocumentState[]): string[] {
+		if (entries.length <= this.maxDocStateEntries) return [];
+		const excess = entries.length - this.maxDocStateEntries;
+		return [...entries]
+			.sort((a, b) => a.updatedAt - b.updatedAt)
+			.slice(0, excess)
+			.map((item) => item.path);
+	}
+
+	async getDocState(path: string): Promise<StoredDocumentState | null> {
+		const db = await this.openDatabase();
+		if (!db) {
+			const entry = this.memoryDocState.get(path);
+			return entry ? { ...entry } : null;
+		}
+		return (
+			(await this.runTx(
+				db,
+				STORE_DOC_STATE,
+				"readonly",
+				(s) => idbReq(s.get(path)) as Promise<StoredDocumentState | undefined>
+			)) ?? null
+		);
+	}
+
+	async setDocState(state: Omit<StoredDocumentState, "updatedAt"> & { updatedAt?: number }): Promise<void> {
+		const entry: StoredDocumentState = {
+			path: state.path,
+			...(state.subpath !== undefined ? { subpath: state.subpath } : {}),
+			...(state.zoom !== undefined ? { zoom: state.zoom } : {}),
+			...(state.themeMode !== undefined ? { themeMode: state.themeMode } : {}),
+			updatedAt: state.updatedAt ?? this.nextTimestamp(),
+		};
+		const db = await this.openDatabase();
+		if (!db) {
+			this.memoryDocState.set(entry.path, entry);
+			for (const victim of this.computeDocStateEvictionPaths(Array.from(this.memoryDocState.values()))) {
+				this.memoryDocState.delete(victim);
+			}
+			return;
+		}
+		await this.runTx(db, STORE_DOC_STATE, "readwrite", async (store) => {
+			store.put(entry);
+			const all = (await idbReq(store.getAll())) as StoredDocumentState[];
+			for (const victim of this.computeDocStateEvictionPaths(all)) {
+				store.delete(victim);
+			}
+		});
+	}
+
+	async deleteDocState(path: string): Promise<void> {
+		this.memoryDocState.delete(path);
+		const db = await this.openDatabase();
+		if (!db) return;
+		await this.runTx(db, STORE_DOC_STATE, "readwrite", (s) => { s.delete(path); });
+	}
+
+	async clearDocStates(): Promise<void> {
+		this.memoryDocState.clear();
+		const db = await this.openDatabase();
+		if (db) await this.runTx(db, STORE_DOC_STATE, "readwrite", (s) => { s.clear(); });
+	}
+
 	async clearAll(): Promise<void> {
 		this.invalidateSearchRecordsCache();
 		await this.clearParsed();
 		await this.clearSearchIndex();
+		await this.clearDocStates();
 	}
 
 	async querySearchIndex(query: string, limit = 50, options?: SearchQueryOptions): Promise<SearchIndexHit[]> {
