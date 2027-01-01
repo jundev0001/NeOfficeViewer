@@ -1,7 +1,10 @@
 import { AdapterRegistry } from "../src/registry/adapter-registry";
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 import { EditorState } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 import * as XLSX from "@e965/xlsx";
@@ -1214,7 +1217,7 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 		plugin.onunload();
 	});
 
-	it("5. passes Obsidian manifest, versions.json, and production main.js bundle hygiene audit", () => {
+	it("5. passes Obsidian manifest, versions.json, and production main.js bundle hygiene audit", async () => {
 		const manifest = JSON.parse(readFileSync(resolve("manifest.json"), "utf8")) as {
 			id: string;
 			name: string;
@@ -1236,10 +1239,9 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 		expect(manifest.version).toBe(pkg.version);
 		expect(versions[manifest.version]).toBe(manifest.minAppVersion);
 
-		// Build fresh production bundle so this audit always verifies current sources (including in CI).
-		execFileSync(process.execPath, [resolve("esbuild.config.mjs"), "production"], {
+		// Build fresh production bundle asynchronously so Vitest worker RPC heartbeats stay responsive.
+		await execFileAsync(process.execPath, [resolve("esbuild.config.mjs"), "production"], {
 			cwd: resolve("."),
-			stdio: "pipe",
 		});
 
 		const mainJsPath = resolve("main.js");
@@ -1249,6 +1251,8 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 
 		const bundle = readFileSync(mainJsPath, "utf8");
 		expect(bundle.length).toBeGreaterThan(1000);
+		// Brotli q11 + Base91 WASM diet keeps main.js well below the previous ~16.8 MB gzip bundle.
+		expect(bundle.length).toBeLessThan(13_500_000);
 
 		// Inspect every CommonJS require(...) specifier in main.js.
 		const allowedExternals = new Set(["obsidian", "@codemirror/state", "@codemirror/view"]);
@@ -1290,7 +1294,7 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 
 		// Repository health hygiene: contributor guide exists.
 		expect(existsSync(resolve("CONTRIBUTING.md"))).toBe(true);
-	});
+	}, 180_000);
 
 	it("6. removes stale search records on failed re-extraction, disambiguates colliding companion notes by frontmatter source, and ignores multiline inline code spans", async () => {
 		// --- A. Stale search_index record deletion when a changed file fails re-extraction ---

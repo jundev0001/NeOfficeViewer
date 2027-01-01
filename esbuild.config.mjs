@@ -1,10 +1,10 @@
 import esbuild from "esbuild";
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import process from "node:process";
-import { gzipSync } from "node:zlib";
+import { brotliCompressSync, constants as zlibConstants } from "node:zlib";
 
 // 91 printable ASCII chars (0x21..0x7E minus '"', "'", and '\') so JSON.stringify emits zero escapes.
 const BASE91_ALPHABET =
@@ -74,15 +74,40 @@ function loadRhwpWasmDefines() {
 	const wasmPath = resolve("node_modules/@rhwp/core/rhwp_bg.wasm");
 	const wasmBytes = readFileSync(wasmPath);
 	const sha256 = createHash("sha256").update(wasmBytes).digest("hex");
-	const wasmGzip = gzipSync(wasmBytes, { level: 9 });
-	// Pin MTIME (bytes 4..7) and OS (byte 9 = 3, Unix) for reproducible cross-platform output.
-	wasmGzip[4] = 0;
-	wasmGzip[5] = 0;
-	wasmGzip[6] = 0;
-	wasmGzip[7] = 0;
-	wasmGzip[9] = 3;
+	const quality = isProduction ? 11 : 5;
+	const cacheDir = resolve("node_modules/.cache/ne-office-viewer");
+	const cacheFile = resolve(cacheDir, `rhwp-br-${sha256.slice(0, 16)}-q${quality}.b91`);
+
+	let encoded = "";
+	try {
+		if (existsSync(cacheFile)) {
+			encoded = readFileSync(cacheFile, "ascii");
+		}
+	} catch {
+		encoded = "";
+	}
+
+	if (!encoded) {
+		// Deterministic Brotli parameters ensure identical cross-platform release builds.
+		const wasmBrotli = brotliCompressSync(wasmBytes, {
+			params: {
+				[zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_GENERIC,
+				[zlibConstants.BROTLI_PARAM_QUALITY]: quality,
+				[zlibConstants.BROTLI_PARAM_LGWIN]: 22,
+				[zlibConstants.BROTLI_PARAM_SIZE_HINT]: wasmBytes.byteLength,
+			},
+		});
+		encoded = encodeBase91(wasmBrotli);
+		try {
+			mkdirSync(cacheDir, { recursive: true });
+			writeFileSync(cacheFile, encoded, "ascii");
+		} catch {
+			// Ignore cache write errors in read-only environments.
+		}
+	}
+
 	return {
-		__RHWP_WASM_GZIP__: JSON.stringify(`b91:${encodeBase91(wasmGzip)}`),
+		__RHWP_WASM_GZIP__: JSON.stringify(`br91:${encoded}`),
 		__RHWP_WASM_SHA256__: JSON.stringify(sha256),
 	};
 }
@@ -94,7 +119,7 @@ const PRODUCTION_BANNER = `/*
  * Includes third-party open-source software:
  * - @rhwp/core (MIT)
  * - @aiden0z/pptx-renderer, docx-preview, @file-viewer/ppt, @e965/xlsx, cfb (Apache-2.0)
- * - rtf.js, utif2, fflate, jszip (MIT)
+ * - brotli, rtf.js, utif2, fflate, jszip (MIT)
  * - dompurify (Apache-2.0 / MPL-2.0)
  * See THIRD_PARTY_NOTICES.md for full license details.
  */`;

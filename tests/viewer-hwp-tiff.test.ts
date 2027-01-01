@@ -2,6 +2,7 @@ import type { HwpDocument } from "@rhwp/core";
 import type { App } from "obsidian";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { brotliCompressSync, constants as zlibConstants } from "node:zlib";
 import { gzipSync, unzipSync, zipSync } from "fflate";
 import UTIF from "utif2";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -25,7 +26,7 @@ import {
 	setRhwpWasmGzipForTest,
 } from "../src/formats/hwp";
 import { hwpTableRowsToMarkdown } from "../src/formats/hwp/hwp-content";
-import { decodeBase91ToBytes, decodeEmbeddedPayload } from "../src/formats/hwp/rhwp-loader";
+import { decodeBase91ToBytes, decodeEmbeddedPayload, decompressBrotliBytes } from "../src/formats/hwp/rhwp-loader";
 import { TiffFormatAdapter } from "../src/formats/tiff";
 import NeOfficeViewerPlugin from "../src/main";
 import { NeOfficeCacheStore } from "../src/storage/indexeddb-cache";
@@ -372,6 +373,42 @@ describe("rhwp-loader WASM initialization & gzip decompression", () => {
 		expect(isRhwpInitialized()).toBe(false);
 		const realGzipped = gzipSync(rawWasmBytes, { level: 1 });
 		setRhwpWasmGzipForTest(`b91:${encodeBase91ForTest(realGzipped)}`);
+
+		const mod = await ensureRhwpInitialized();
+		expect(isRhwpInitialized()).toBe(true);
+		expect(typeof mod.HwpDocument).toBe("function");
+
+		// Restore raw WASM override for subsequent test suites
+		resetRhwpLoaderForTests(true);
+		setRhwpWasmBytesForTest(rawWasmBytes);
+	});
+
+	it("initializes @rhwp/core from br91:-prefixed Brotli WASM payload and decompresses exact and sliced Uint8Array inputs", async () => {
+		const sample = new TextEncoder().encode("NeOfficeViewer Base91 Brotli stream payload");
+		const sampleBrotli = new Uint8Array(
+			brotliCompressSync(sample, {
+				params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 5 },
+			})
+		);
+		const br91Payload = `br91:${encodeBase91ForTest(sampleBrotli)}`;
+		const decodedExact = decodeEmbeddedPayload(br91Payload);
+		expect(Array.from(decompressBrotliBytes(decodedExact))).toEqual(Array.from(sample));
+
+		// Also verify non-zero-offset subarray slice handling inside decompressBrotliBytes
+		const padded = new Uint8Array(sampleBrotli.byteLength + 8);
+		padded.set(sampleBrotli, 4);
+		const sliced = padded.subarray(4, 4 + sampleBrotli.byteLength);
+		expect(Array.from(decompressBrotliBytes(sliced))).toEqual(Array.from(sample));
+
+		// End-to-end @rhwp/core initialization from real br91:-prefixed Brotli rhwp_bg.wasm
+		resetRhwpLoaderForTests(true);
+		expect(isRhwpInitialized()).toBe(false);
+		const realBrotli = new Uint8Array(
+			brotliCompressSync(rawWasmBytes, {
+				params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 },
+			})
+		);
+		setRhwpWasmGzipForTest(`br91:${encodeBase91ForTest(realBrotli)}`);
 
 		const mod = await ensureRhwpInitialized();
 		expect(isRhwpInitialized()).toBe(true);

@@ -1,4 +1,5 @@
 import * as rhwpModule from "@rhwp/core";
+import { decompress as decompressBrotli } from "brotli/decompress";
 import { gunzipSync } from "fflate";
 
 export type RhwpCoreModule = typeof import("@rhwp/core");
@@ -173,10 +174,25 @@ export function decodeBase64ToBytes(base64: string): Uint8Array {
 }
 
 export function decodeEmbeddedPayload(payload: string): Uint8Array {
+	if (payload.startsWith("br91:")) {
+		return decodeBase91ToBytes(payload.slice(5));
+	}
+	if (payload.startsWith("br64:")) {
+		return decodeBase64ToBytes(payload.slice(5));
+	}
 	if (payload.startsWith("b91:")) {
 		return decodeBase91ToBytes(payload.slice(4));
 	}
 	return decodeBase64ToBytes(payload);
+}
+
+export function decompressBrotliBytes(compressed: Uint8Array): Uint8Array {
+	const input =
+		compressed.byteOffset === 0 && compressed.byteLength === compressed.buffer.byteLength
+			? compressed
+			: toExactUint8Array(compressed);
+	const decoded = decompressBrotli(input);
+	return decoded instanceof Uint8Array ? decoded : new Uint8Array(decoded);
 }
 
 export async function decompressGzipBytes(compressed: Uint8Array): Promise<Uint8Array> {
@@ -254,7 +270,13 @@ async function resolveRhwpWasmBytes(): Promise<Uint8Array> {
 		(testWasmGzipOverride && testWasmGzipOverride.length > 0 ? testWasmGzipOverride : "") ||
 		(typeof __RHWP_WASM_GZIP__ === "string" && __RHWP_WASM_GZIP__.length > 0 ? __RHWP_WASM_GZIP__ : "") ||
 		(typeof win?.__RHWP_WASM_GZIP__ === "string" && win.__RHWP_WASM_GZIP__.length > 0 ? win.__RHWP_WASM_GZIP__ : "");
-	if (gzipPayload) return decompressGzipBytes(decodeEmbeddedPayload(gzipPayload));
+	if (gzipPayload) {
+		const decoded = decodeEmbeddedPayload(gzipPayload);
+		if (gzipPayload.startsWith("br91:") || gzipPayload.startsWith("br64:")) {
+			return decompressBrotliBytes(decoded);
+		}
+		return decompressGzipBytes(decoded);
+	}
 
 	if (testWasmBytesOverride && testWasmBytesOverride.byteLength > 0) return testWasmBytesOverride;
 	const direct = win?.__RHWP_WASM_BYTES__;
