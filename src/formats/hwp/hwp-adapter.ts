@@ -881,8 +881,7 @@ class HwpViewerSession implements FormatRenderSession {
 	}
 	prepareForPrint(): () => void {
 		if (!this.disposed && !this.isEmbed) {
-			const limit = Math.min(this.pageCount, 24);
-			for (let p = 0; p < limit; p += 1) {
+			for (let p = 0; p < this.pageCount; p += 1) {
 				this.ensurePageRendered(p);
 			}
 		}

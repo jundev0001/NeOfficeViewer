@@ -12,7 +12,7 @@ import {
 } from "../../contracts/types";
 import { renderOoxmlChartToSvg } from "../../core/ooxml-charts";
 import { t } from "../../i18n";
-import { clamp, clearElement, copyTextToClipboard, createSafeMediaUrl, makeBtn, makeEl, revokeBlobUrls } from "../../utils/dom";
+import { clamp, clearElement, copyTextToClipboard, createSafeMediaUrl, makeBtn, makeEl, revokeBlobUrls, showNotice } from "../../utils/dom";
 import {
 	computeSelectionStats,
 	formatCellAddress,
@@ -465,21 +465,46 @@ export class ExcelRenderSession implements FormatRenderSession {
 
 		const doc = this.rootEl.ownerDocument;
 		const printHost = makeEl(doc, "section", "ne-excel-print-sheet ne-office-paper");
-		printHost.appendChild(makeEl(doc, "h2", "ne-excel-print-title", sheet.name));
 
 		const rowMap = this.grid?.getVisibleRows() ?? null;
 		const totalVisibleRows = rowMap ? rowMap.length : sheet.rowCount;
-		const rowLimit = Math.min(totalVisibleRows, MAX_PRINT_ROWS);
-		const colLimit = Math.min(sheet.colCount, MAX_PRINT_COLS);
+		const norm = normalizeRange(this.currentSelection);
+		const hasMultiCellSelection = norm.s.r !== norm.e.r || norm.s.c !== norm.e.c;
+
+		const startVr = hasMultiCellSelection ? clamp(norm.s.r, 0, Math.max(0, totalVisibleRows - 1)) : 0;
+		const rawEndVr = hasMultiCellSelection ? clamp(norm.e.r, startVr, Math.max(0, totalVisibleRows - 1)) : Math.max(0, totalVisibleRows - 1);
+		const startC = hasMultiCellSelection ? clamp(norm.s.c, 0, Math.max(0, sheet.colCount - 1)) : 0;
+		const rawEndC = hasMultiCellSelection ? clamp(norm.e.c, startC, Math.max(0, sheet.colCount - 1)) : Math.max(0, sheet.colCount - 1);
+
+		const targetRowCount = totalVisibleRows > 0 ? rawEndVr - startVr + 1 : 0;
+		const targetColCount = sheet.colCount > 0 ? rawEndC - startC + 1 : 0;
+		const rowLimit = Math.min(targetRowCount, MAX_PRINT_ROWS);
+		const colLimit = Math.min(targetColCount, MAX_PRINT_COLS);
+		const rowsTruncated = targetRowCount > rowLimit;
+		const colsTruncated = targetColCount > colLimit;
+
+		const projected = hasMultiCellSelection ? this.getProjectedSelectionRange(norm) : null;
+		const titleText = hasMultiCellSelection
+			? `${sheet.name} (${formatRangeAddress(projected ?? norm)})`
+			: sheet.name;
+		printHost.appendChild(makeEl(doc, "h2", "ne-excel-print-title", titleText));
+
+		if (rowsTruncated || colsTruncated) {
+			const noticeText = `Showing first ${rowLimit} of ${targetRowCount} rows and ${colLimit} of ${targetColCount} columns. Select a smaller cell range to print a specific area.`;
+			printHost.appendChild(makeEl(doc, "p", "ne-excel-print-notice", noticeText));
+			showNotice(noticeText);
+		}
 
 		const table = makeEl(doc, "table", "ne-excel-print-table");
 		const tbody = createEl("tbody");
-		for (let vr = 0; vr < rowLimit; vr += 1) {
+		for (let offsetR = 0; offsetR < rowLimit; offsetR += 1) {
+			const vr = startVr + offsetR;
 			const actualR = rowMap ? (rowMap[vr] ?? vr) : vr;
 			const tr = createEl("tr");
-			for (let c = 0; c < colLimit; c += 1) {
+			for (let offsetC = 0; offsetC < colLimit; offsetC += 1) {
+				const c = startC + offsetC;
 				const cell = sheet.getCell(actualR, c);
-				tr.appendChild(makeEl(doc, vr === 0 ? "th" : "td", undefined, cell?.text ?? ""));
+				tr.appendChild(makeEl(doc, !hasMultiCellSelection && vr === 0 ? "th" : "td", undefined, cell?.text ?? ""));
 			}
 			tbody.appendChild(tr);
 		}

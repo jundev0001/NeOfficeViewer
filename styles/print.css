@@ -52,6 +52,12 @@
 		font-weight: 600;
 	}
 
+	.ne-office-view .ne-excel-print-notice {
+		margin: 0 0 8px;
+		font-size: 9pt;
+		color: #4b5563;
+	}
+
 	.ne-office-view .ne-excel-print-table {
 		width: 100%;
 		border-collapse: collapse;
