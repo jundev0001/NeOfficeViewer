@@ -115,18 +115,18 @@ it("shows the normal document error and default-app action when password retry f
 	}
 });
 
-describe("Format classification across all 22 extensions", () => {
+describe("Format classification across all 26 extensions", () => {
 	const expectedByFamily: Record<OfficeFormatFamily, readonly OfficeExtension[]> = {
-		word: ["docx", "docm", "dotx", "dotm", "doc"],
-		ppt: ["pptx", "pptm", "ppsx", "potx", "potm", "ppt"],
-		excel: ["xlsx", "xlsm", "xltx", "xltm", "xls", "csv", "tsv"],
+		word: ["docx", "docm", "dotx", "dotm", "doc", "rtf", "odt"],
+		ppt: ["pptx", "pptm", "ppsx", "potx", "potm", "ppt", "odp"],
+		excel: ["xlsx", "xlsm", "xltx", "xltm", "xls", "ods", "csv", "tsv"],
 		hwp: ["hwp", "hwpx"],
 		tiff: ["tif", "tiff"],
 	};
 
-	it("registers exactly 22 unique supported extensions across 5 families", () => {
-		expect(ALL_SUPPORTED_EXTENSIONS).toHaveLength(22);
-		expect(new Set(ALL_SUPPORTED_EXTENSIONS).size).toBe(22);
+	it("registers exactly 26 unique supported extensions across 5 families", () => {
+		expect(ALL_SUPPORTED_EXTENSIONS).toHaveLength(26);
+		expect(new Set(ALL_SUPPORTED_EXTENSIONS).size).toBe(26);
 		expect(FAMILY_EXTENSIONS).toEqual(expectedByFamily);
 	});
 
@@ -168,12 +168,16 @@ describe("Format classification across all 22 extensions", () => {
 	});
 
 	it("filters enabled extensions according to settings", () => {
-		expect(getEnabledExtensions({ ...DEFAULT_SETTINGS })).toHaveLength(22);
+		expect(getEnabledExtensions({ ...DEFAULT_SETTINGS })).toHaveLength(26);
 		const withoutCsv = getEnabledExtensions({ ...DEFAULT_SETTINGS, enableCsvTsv: false });
 		expect(withoutCsv).not.toContain("csv");
 		expect(withoutCsv).not.toContain("tsv");
 		expect(withoutCsv).toContain("xlsx");
-		expect(withoutCsv).toHaveLength(20);
+		expect(withoutCsv).toContain("ods");
+		expect(withoutCsv).toContain("rtf");
+		expect(withoutCsv).toContain("odt");
+		expect(withoutCsv).toContain("odp");
+		expect(withoutCsv).toHaveLength(24);
 	});
 });
 
@@ -610,8 +614,12 @@ describe("NeOfficeCacheStore caching, LRU eviction & search ranking", () => {
 		});
 
 		expect(parseSearchQuery("type:doc").familyFilter).toBe("word");
+		expect(parseSearchQuery("type:rtf").familyFilter).toBe("word");
+		expect(parseSearchQuery("type:odt").familyFilter).toBe("word");
 		expect(parseSearchQuery("type:ppsx").familyFilter).toBe("ppt");
+		expect(parseSearchQuery("type:odp").familyFilter).toBe("ppt");
 		expect(parseSearchQuery("type:csv").familyFilter).toBe("excel");
+		expect(parseSearchQuery("type:ods").familyFilter).toBe("excel");
 		expect(parseSearchQuery("type:hangul").familyFilter).toBe("hwp");
 		expect(parseSearchQuery("type:tif").familyFilter).toBe("tiff");
 

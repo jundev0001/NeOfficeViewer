@@ -37,6 +37,7 @@ import {
 	type SheetChartAsset,
 	type SheetImageAsset,
 } from "./excel-utils";
+import { loadOdsWorkbook } from "./ods-loader";
 
 export interface ParsedWorkbookModel {
 	sheets: ParsedSheetModel[];
@@ -400,6 +401,9 @@ export async function loadExcelWorkbook(input: ArrayBuffer | Uint8Array, options
 	if (ext === "csv" || ext === "tsv") {
 		const { sheet, encoding } = parseDelimitedSheet(rawBytes, ext === "tsv" ? "\t" : ",", options.fileName.replace(/\.[^.]+$/, "") || "Sheet1");
 		return { sheets: [sheet], theme: DEFAULT_OFFICE_THEME_COLORS, sanitizationReport: createEmptySanitizationReport(), detectedEncoding: encoding };
+	}
+	if (ext === "ods") {
+		return loadOdsWorkbook(rawBytes);
 	}
 
 	const workingBytes = await decryptExcelBytesIfNeeded(rawBytes, options);

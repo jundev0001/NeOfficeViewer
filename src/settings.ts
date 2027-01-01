@@ -74,7 +74,7 @@ type SettingKey = keyof NeOfficeViewerSettings;
 const FORMAT_GROUPS: ReadonlyArray<readonly [BooleanSettingKey, readonly OfficeExtension[], TranslationKey, TranslationKey]> = [
 	["enableWord", FAMILY_EXTENSIONS.word, "settings.enableWord.name", "settings.enableWord.desc"],
 	["enablePpt", FAMILY_EXTENSIONS.ppt, "settings.enablePpt.name", "settings.enablePpt.desc"],
-	["enableExcel", ["xlsx", "xlsm", "xltx", "xltm", "xls"], "settings.enableExcel.name", "settings.enableExcel.desc"],
+	["enableExcel", ["xlsx", "xlsm", "xltx", "xltm", "xls", "ods"], "settings.enableExcel.name", "settings.enableExcel.desc"],
 	["enableCsvTsv", ["csv", "tsv"], "settings.enableCsvTsv.name", "settings.enableCsvTsv.desc"],
 	["enableHwp", FAMILY_EXTENSIONS.hwp, "settings.enableHwp.name", "settings.enableHwp.desc"],
 	["enableTiff", FAMILY_EXTENSIONS.tiff, "settings.enableTiff.name", "settings.enableTiff.desc"],

@@ -97,3 +97,29 @@
 	.ne-ppt-root { flex-direction: column; }
 	.ne-ppt-rail { width: 100%; max-height: 120px; }
 }
+
+/* OpenDocument Presentation (.odp) slide canvas */
+.ne-odp-slide { position: relative; width: var(--ne-odp-w, 960px); height: var(--ne-odp-h, 540px); background-color: var(--ne-odp-bg, #ffffff); color: #111827; font-family: var(--font-text, system-ui, -apple-system, sans-serif); font-size: 18px; line-height: 1.35; overflow: hidden; box-sizing: border-box; text-align: left; }
+.ne-odp-frame { position: absolute; left: var(--ne-odp-x, 0px); top: var(--ne-odp-y, 0px); width: var(--ne-odp-fw, auto); height: var(--ne-odp-fh, auto); background-color: var(--ne-odp-fill, transparent); box-sizing: border-box; overflow: hidden; }
+.ne-odp-frame--stroked { border: 1px solid var(--ne-odp-stroke, transparent); }
+.ne-odp-frame--flow { position: relative; left: auto; top: auto; width: auto; height: auto; margin: 16px 32px; overflow: visible; }
+.ne-odp-frame--title { font-size: 32px; font-weight: 700; line-height: 1.2; }
+.ne-odp-frame--subtitle { font-size: 22px; color: #4b5563; }
+.ne-odp-text-box { width: 100%; height: 100%; padding: 4px 6px; box-sizing: border-box; word-break: break-word; overflow-wrap: anywhere; }
+.ne-odp-p { margin: 0 0 0.35em; min-height: 0.9em; }
+.ne-odp-p:last-child { margin-bottom: 0; }
+.ne-odp-run { color: var(--ne-odp-color, inherit); font-size: var(--ne-odp-font-size, inherit); white-space: pre-wrap; }
+.ne-odp-list { margin: 0.2em 0 0.4em; padding-left: 1.35em; }
+.ne-odp-list-item { margin: 0.15em 0; }
+.ne-odp-image { display: block; width: 100%; height: 100%; object-fit: contain; }
+.ne-odp-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 14px; }
+.ne-odp-table th, .ne-odp-table td { border: 1px solid #cbd5e1; padding: 6px 8px; vertical-align: top; text-align: left; background-color: var(--ne-odp-cell-bg, transparent); word-break: break-word; overflow-wrap: anywhere; }
+.ne-odp-table thead th { background-color: var(--ne-odp-cell-bg, #f1f5f9); font-weight: 600; }
+.ne-odp-bold { font-weight: 700; }
+.ne-odp-italic { font-style: italic; }
+.ne-odp-underline { text-decoration: underline; }
+.ne-odp-strike { text-decoration: line-through; }
+.ne-odp-underline.ne-odp-strike { text-decoration: line-through; border-bottom: 1px solid currentColor; }
+.ne-odp-align-center { text-align: center; }
+.ne-odp-align-right { text-align: right; }
+.ne-odp-align-justify { text-align: justify; }

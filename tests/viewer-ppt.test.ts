@@ -9,11 +9,14 @@ import { unzipSync, zipSync } from "fflate";
 import UTIF from "utif2";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	CorruptedDocumentError,
 	parseEmbedSubpath,
+	PasswordRequiredError,
 	type FormatRenderContext,
 	type SanitizationReport,
 } from "../src/contracts/types";
 import {
+	loadOdpDeck,
 	patchUnsupportedPptxMathInSlideXml,
 	pptFormatAdapter,
 	PptRenderSession,
@@ -2739,5 +2742,567 @@ describe("PowerPoint Viewer Suite (.pptx / .pptm)", () => {
 		} finally {
 			embedHost.remove();
 		}
+	});
+});
+
+const ONE_BY_ONE_PNG_BYTES = new Uint8Array([
+	0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+	0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+	0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+	0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+	0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+	0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+	0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+	0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+	0x42, 0x60, 0x82,
+]);
+
+interface SyntheticOdpOptions {
+	encrypted?: boolean;
+	emptyPresentation?: boolean;
+	withMacros?: boolean;
+	omitContentXml?: boolean;
+}
+
+function buildSyntheticOdp(options?: SyntheticOdpOptions): Uint8Array {
+	const manifestXml = options?.encrypted
+		? `<?xml version="1.0" encoding="UTF-8"?>
+<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2">
+  <manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.presentation"/>
+  <manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml">
+    <manifest:encryption-data manifest:checksum-type="SHA1/1K" manifest:checksum="AAAA">
+      <manifest:algorithm manifest:algorithm-name="http://www.w3.org/2001/04/xmlenc#aes256-cbc" manifest:initialisation-vector="BBBB"/>
+      <manifest:key-derivation manifest:key-derivation-name="PBKDF2" manifest:iteration-count="100000" manifest:salt="CCCC"/>
+    </manifest:encryption-data>
+  </manifest:file-entry>
+</manifest:manifest>`
+		: `<?xml version="1.0" encoding="UTF-8"?>
+<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2">
+  <manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.presentation"/>
+  <manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>
+  <manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/>
+  <manifest:file-entry manifest:full-path="Pictures/chart.png" manifest:media-type="image/png"/>
+</manifest:manifest>`;
+
+	const stylesXml = `<?xml version="1.0" encoding="UTF-8"?>
+<office:document-styles
+  xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+  xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
+  xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+  office:version="1.2">
+  <office:styles>
+    <style:style style:name="BasePage" style:family="drawing-page">
+      <style:drawing-page-properties draw:fill="solid" draw:fill-color="#F8FAFC"/>
+    </style:style>
+    <style:style style:name="BaseGraphic" style:family="graphic">
+      <style:graphic-properties draw:fill="solid" draw:fill-color="#EFF6FF" draw:stroke="solid" draw:stroke-color="#2563EB"/>
+      <style:text-properties fo:color="#1E293B" fo:font-size="18pt"/>
+    </style:style>
+    <style:style style:name="BaseEmphasis" style:family="text">
+      <style:text-properties fo:font-weight="bold" fo:color="#0F172A"/>
+    </style:style>
+  </office:styles>
+  <office:automatic-styles>
+    <style:page-layout style:name="PM1">
+      <style:page-layout-properties fo:page-width="25.4cm" fo:page-height="14.2875cm" style:print-orientation="landscape"/>
+    </style:page-layout>
+  </office:automatic-styles>
+  <office:master-styles>
+    <style:master-page style:name="Default" style:page-layout-name="PM1" draw:style-name="BasePage"/>
+  </office:master-styles>
+</office:document-styles>`;
+
+	const slidesXml = options?.emptyPresentation
+		? ""
+		: `
+      <draw:page draw:name="page1" draw:style-name="dp1" draw:master-page-name="Default">
+        <draw:frame presentation:class="title" svg:x="1.27cm" svg:y="0.8cm" svg:width="22.86cm" svg:height="2.5cm">
+          <draw:text-box>
+            <text:p text:style-name="P_Center">ODP Photonics Launch</text:p>
+          </draw:text-box>
+        </draw:frame>
+        <draw:frame draw:style-name="grCard" svg:x="1.27cm" svg:y="3.8cm" svg:width="13cm" svg:height="8.5cm">
+          <draw:text-box>
+            <text:p>Key highlight: <text:span text:style-name="T_BoldItalicRed">optical interconnect</text:span> readiness.</text:p>
+            <text:list>
+              <text:list-item><text:p>Sub-millisecond switching</text:p></text:list-item>
+              <text:list-item><text:p>Thermal headroom verified</text:p></text:list-item>
+            </text:list>
+          </draw:text-box>
+        </draw:frame>
+        <draw:frame draw:name="Chart Frame" svg:x="15cm" svg:y="3.8cm" svg:width="8.5cm" svg:height="6cm">
+          <draw:image xlink:href="Pictures/chart.png" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/>
+          <svg:title>Throughput chart</svg:title>
+        </draw:frame>
+        <draw:frame draw:name="External Tracker" svg:x="0cm" svg:y="0cm" svg:width="0.5cm" svg:height="0.5cm">
+          <draw:image xlink:href="https://evil.example/pixel.png" xlink:type="simple"/>
+        </draw:frame>
+        <presentation:notes>
+          <draw:frame presentation:class="page" svg:x="2cm" svg:y="1cm" svg:width="15cm" svg:height="9cm">
+            <draw:page-thumbnail draw:page-number="1"/>
+          </draw:frame>
+          <draw:frame presentation:class="notes" svg:x="2cm" svg:y="12cm" svg:width="17cm" svg:height="11cm">
+            <draw:text-box>
+              <text:p>Walk through optical budget<text:page-number>1</text:page-number>.</text:p>
+              <text:p>Highlight photonics benchmark numbers.</text:p>
+            </draw:text-box>
+          </draw:frame>
+          <draw:frame presentation:class="page-number" svg:x="16cm" svg:y="25cm" svg:width="3cm" svg:height="1cm">
+            <draw:text-box>
+              <text:p><text:page-number>1</text:page-number></text:p>
+            </draw:text-box>
+          </draw:frame>
+        </presentation:notes>
+      </draw:page>
+      <draw:page draw:name="page2" draw:master-page-name="Default">
+        <draw:frame presentation:class="title" svg:x="1.27cm" svg:y="0.8cm" svg:width="22.86cm" svg:height="2.5cm">
+          <draw:text-box>
+            <text:p>Quarterly Metrics</text:p>
+          </draw:text-box>
+        </draw:frame>
+        <draw:frame svg:x="1.27cm" svg:y="3.8cm" svg:width="22.86cm" svg:height="8cm">
+          <table:table table:name="Metrics">
+            <table:table-column table:number-columns-repeated="3"/>
+            <table:table-header-rows>
+              <table:table-row>
+                <table:table-cell table:style-name="CellHeader"><text:p>Metric</text:p></table:table-cell>
+                <table:table-cell table:style-name="CellHeader"><text:p>Q1</text:p></table:table-cell>
+                <table:table-cell table:style-name="CellHeader"><text:p>Q2</text:p></table:table-cell>
+              </table:table-row>
+            </table:table-header-rows>
+            <table:table-row>
+              <table:table-cell><text:p>Latency</text:p></table:table-cell>
+              <table:table-cell><text:p>42ms</text:p></table:table-cell>
+              <table:table-cell table:style-name="CellAccent"><text:p>28ms</text:p></table:table-cell>
+            </table:table-row>
+            <table:table-row>
+              <table:table-cell><text:p>Throughput</text:p></table:table-cell>
+              <table:table-cell><text:p>1200</text:p></table:table-cell>
+              <table:table-cell><text:p>1850</text:p></table:table-cell>
+            </table:table-row>
+            <table:table-row table:number-rows-repeated="10">
+              <table:table-cell table:number-columns-repeated="3"><text:p/></table:table-cell>
+            </table:table-row>
+          </table:table>
+        </draw:frame>
+        <presentation:notes>
+          <draw:frame presentation:class="notes" svg:x="2cm" svg:y="12cm" svg:width="17cm" svg:height="11cm">
+            <draw:text-box>
+              <text:p>Compare Q1 and Q2 latency drops carefully.</text:p>
+              <text:p><text:page-number>2</text:page-number></text:p>
+            </draw:text-box>
+          </draw:frame>
+        </presentation:notes>
+      </draw:page>`;
+
+	const contentXml = `<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content
+  xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+  xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+  xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
+  xmlns:xlink="http://www.w3.org/1999/xlink"
+  xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+  xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0"
+  office:version="1.2">
+  <office:automatic-styles>
+    <style:style style:name="dp1" style:family="drawing-page" style:parent-style-name="BasePage"/>
+    <style:style style:name="grCard" style:family="graphic" style:parent-style-name="BaseGraphic">
+      <style:graphic-properties draw:fill-color="#DBEAFE"/>
+    </style:style>
+    <style:style style:name="T_BoldItalicRed" style:family="text" style:parent-style-name="BaseEmphasis">
+      <style:text-properties fo:font-style="italic" fo:color="#DC2626"/>
+    </style:style>
+    <style:style style:name="P_Center" style:family="paragraph">
+      <style:paragraph-properties fo:text-align="center"/>
+    </style:style>
+    <style:style style:name="CellHeader" style:family="table-cell">
+      <style:table-cell-properties fo:background-color="#E2E8F0"/>
+      <style:text-properties fo:font-weight="bold"/>
+    </style:style>
+    <style:style style:name="CellAccent" style:family="table-cell">
+      <style:graphic-properties draw:fill="solid" draw:fill-color="#FEF3C7"/>
+    </style:style>
+  </office:automatic-styles>
+  <office:body>
+    <office:presentation>
+      ${slidesXml}
+    </office:presentation>
+  </office:body>
+</office:document-content>`;
+
+	const entries: Record<string, Uint8Array> = {
+		mimetype: utf8Encoder.encode("application/vnd.oasis.opendocument.presentation"),
+		"META-INF/manifest.xml": utf8Encoder.encode(manifestXml),
+		"styles.xml": utf8Encoder.encode(stylesXml),
+		"Pictures/chart.png": ONE_BY_ONE_PNG_BYTES,
+	};
+	if (!options?.omitContentXml) {
+		entries["content.xml"] = utf8Encoder.encode(contentXml);
+	}
+	if (options?.withMacros) {
+		entries["Basic/Standard/Module1.xba"] = utf8Encoder.encode("<script:module/>");
+	}
+	return zipSync(entries, { level: 6 });
+}
+
+describe("OpenDocument Presentation (.odp) Viewer Suite", () => {
+	let hostEl: HTMLElement;
+
+	beforeEach(() => {
+		hostEl = document.createElement("div");
+		document.body.appendChild(hostEl);
+	});
+
+	afterEach(() => {
+		clearAllSharedDocumentCaches();
+		hostEl.remove();
+		vi.restoreAllMocks();
+	});
+
+	it("loadOdpDeck parses page dimensions, inherited styles, lists, embedded images, external tracking blocks, tables, and speaker notes", async () => {
+		const odpBytes = buildSyntheticOdp({ withMacros: true });
+		const deck = await loadOdpDeck(odpBytes);
+		try {
+			expect(deck.kind).toBe("odp");
+			expect(deck.width).toBe(960);
+			expect(deck.height).toBe(540);
+			expect(deck.slides).toHaveLength(2);
+
+			// Sanitization report catches external tracking pixel and Basic macros
+			expect(deck.sanitizationReport.externalTrackingBlocked).toBeGreaterThanOrEqual(1);
+			expect(deck.sanitizationReport.macrosStripped).toBe(true);
+
+			// Slide 1 model
+			const slide1 = deck.slides[0]!;
+			expect(slide1.slideNumber).toBe(1);
+			expect(slide1.title).toBe("ODP Photonics Launch");
+			expect(slide1.bodyText).toContain("ODP Photonics Launch");
+			expect(slide1.bodyText).toContain("Key highlight: optical interconnect readiness.");
+			expect(slide1.bodyText).toContain("- Sub-millisecond switching");
+			expect(slide1.bodyText).toContain("- Thermal headroom verified");
+			expect(slide1.speakerNotes).toBe(
+				"Walk through optical budget.\nHighlight photonics benchmark numbers."
+			);
+			expect(slide1.speakerNotes).not.toContain("1");
+
+			// Slide 2 model
+			const slide2 = deck.slides[1]!;
+			expect(slide2.slideNumber).toBe(2);
+			expect(slide2.title).toBe("Quarterly Metrics");
+			expect(slide2.bodyText).toContain("Metric | Q1 | Q2");
+			expect(slide2.bodyText).toContain("Latency | 42ms | 28ms");
+			expect(slide2.bodyText).toContain("Throughput | 1200 | 1850");
+			expect(slide2.speakerNotes).toBe("Compare Q1 and Q2 latency drops carefully.");
+			expect(slide2.speakerNotes.split("\n")).toHaveLength(1);
+
+			// Direct DOM rendering checks for Slide 1
+			const r1 = deck.renderSlideElement(0, document);
+			try {
+				expect(r1.element.classList.contains("ne-odp-slide")).toBe(true);
+				expect(r1.element.style.getPropertyValue("--ne-odp-w")).toBe("960px");
+				expect(r1.element.style.getPropertyValue("--ne-odp-h")).toBe("540px");
+				expect(r1.element.style.getPropertyValue("--ne-odp-bg")).toBe("#F8FAFC");
+
+				const titleFrame = r1.element.querySelector<HTMLElement>(".ne-odp-frame--title");
+				expect(titleFrame).not.toBeNull();
+				expect(titleFrame?.querySelector(".ne-odp-p.ne-odp-align-center")?.textContent).toBe(
+					"ODP Photonics Launch"
+				);
+
+				// Positioned body frame inherits stroke & font-size from BaseGraphic and overrides fill-color
+				const strokedFrame = r1.element.querySelector<HTMLElement>(".ne-odp-frame.ne-odp-frame--stroked");
+				expect(strokedFrame).not.toBeNull();
+				expect(strokedFrame?.style.getPropertyValue("--ne-odp-fill")).toBe("#DBEAFE");
+				expect(strokedFrame?.style.getPropertyValue("--ne-odp-stroke")).toBe("#2563EB");
+				expect(strokedFrame?.style.getPropertyValue("--ne-odp-x")).toBe("48px");
+
+				// Bold + italic + colored span inherits font-weight from BaseEmphasis and font-size (18pt -> 24px) from BaseGraphic
+				const styledSpan = strokedFrame?.querySelector<HTMLElement>(
+					".ne-odp-run.ne-odp-bold.ne-odp-italic"
+				);
+				expect(styledSpan?.textContent).toBe("optical interconnect");
+				expect(styledSpan?.style.getPropertyValue("--ne-odp-color")).toBe("#DC2626");
+				expect(styledSpan?.style.getPropertyValue("--ne-odp-font-size")).toBe("24px");
+
+				const listItems = Array.from(
+					strokedFrame?.querySelectorAll<HTMLElement>(".ne-odp-list > .ne-odp-list-item") ?? []
+				);
+				expect(listItems.map((el) => el.textContent?.trim())).toEqual([
+					"Sub-millisecond switching",
+					"Thermal headroom verified",
+				]);
+
+				// Embedded PNG image renders with safe blob/data URL; external tracking pixel is absent
+				const imgs = Array.from(r1.element.querySelectorAll<HTMLImageElement>("img.ne-odp-image"));
+				expect(imgs).toHaveLength(1);
+				const imgSrc = imgs[0]?.getAttribute("src") ?? "";
+				expect(imgSrc.startsWith("blob:") || imgSrc.startsWith("data:image/png")).toBe(true);
+				expect(imgSrc).not.toContain("https://");
+				expect(imgs[0]?.getAttribute("alt")).toBe("Throughput chart");
+				expect(r1.element.querySelector('img[src^="http"]')).toBeNull();
+			} finally {
+				r1.dispose();
+			}
+
+			// Direct DOM rendering checks for Slide 2 table (including table-cell-properties and graphic-properties fills, plus no repeated empty row explosion)
+			const r2 = deck.renderSlideElement(1, document);
+			try {
+				const table = r2.element.querySelector<HTMLTableElement>(".ne-odp-table");
+				expect(table).not.toBeNull();
+				const headerCells = Array.from(table?.querySelectorAll<HTMLTableCellElement>("thead th") ?? []);
+				expect(headerCells.map((el) => el.textContent?.trim())).toEqual(["Metric", "Q1", "Q2"]);
+				expect(headerCells[0]?.style.getPropertyValue("--ne-odp-cell-bg")).toBe("#E2E8F0");
+
+				const bodyRows = Array.from(table?.querySelectorAll<HTMLTableRowElement>("tbody tr") ?? []);
+				// 2 data rows + 1 collapsed empty row (not 10 repeated empty rows)
+				expect(bodyRows).toHaveLength(3);
+				const row1Cells = Array.from(bodyRows[0]?.querySelectorAll<HTMLTableCellElement>("td") ?? []);
+				expect(row1Cells.map((el) => el.textContent?.trim())).toEqual(["Latency", "42ms", "28ms"]);
+				expect(row1Cells[2]?.style.getPropertyValue("--ne-odp-cell-bg")).toBe("#FEF3C7");
+			} finally {
+				r2.dispose();
+			}
+		} finally {
+			deck.disposeDeck();
+		}
+	});
+
+	it("pptFormatAdapter.render integrates .odp with navigation, speaker notes, overview grid, search, markdown export, and blob URL cleanup on destroy", async () => {
+		expect(pptFormatAdapter.extensions).toContain("odp");
+		const odpBytes = buildSyntheticOdp();
+
+		const createdUrls: string[] = [];
+		const revokedUrls: string[] = [];
+		const origCreateObjectURLDesc = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+		const origRevokeObjectURLDesc = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
+		let blobSeq = 0;
+		Object.defineProperty(URL, "createObjectURL", {
+			value: vi.fn(() => {
+				const url = `blob:odp-test-${++blobSeq}`;
+				createdUrls.push(url);
+				return url;
+			}),
+			configurable: true,
+			writable: true,
+		});
+		Object.defineProperty(URL, "revokeObjectURL", {
+			value: vi.fn((url: string) => {
+				revokedUrls.push(url);
+			}),
+			configurable: true,
+			writable: true,
+		});
+
+		try {
+			let reported: SanitizationReport | undefined;
+			const session = (await pptFormatAdapter.render(
+				makePptContext(hostEl, odpBytes, {
+					filePath: "slides/odp-launch.odp",
+					fileName: "odp-launch.odp",
+					extension: "odp",
+					onSanitizationReport: (report) => {
+						reported = report;
+					},
+				})
+			)) as PptRenderSession;
+
+			expect(session).toBeInstanceOf(PptRenderSession);
+			expect(reported?.externalTrackingBlocked).toBeGreaterThanOrEqual(1);
+			expect(session.sanitizationReport.externalTrackingBlocked).toBeGreaterThanOrEqual(1);
+
+			// Slide 1 DOM checks
+			const slideCanvas = hostEl.querySelector<HTMLElement>(".ne-ppt-slide-canvas")!;
+			expect(slideCanvas.getAttribute("data-active-slide")).toBe("1");
+			expect(slideCanvas.querySelector(".ne-odp-slide")).not.toBeNull();
+			expect(slideCanvas.querySelectorAll(".ne-odp-frame").length).toBeGreaterThanOrEqual(3);
+			const slide1Img = slideCanvas.querySelector<HTMLImageElement>(".ne-odp-image");
+			expect(slide1Img).not.toBeNull();
+			expect(slide1Img?.getAttribute("src")).toMatch(/^(?:blob:|data:image\/png)/);
+			expect(hostEl.querySelector('img[src^="https://"], img[src^="http://"]')).toBeNull();
+			expect(createdUrls.length).toBeGreaterThanOrEqual(1);
+
+			// Navigate to Slide 2 -> renders .ne-odp-table
+			session.navigateTo({ kind: "slide", slide: 2 });
+			expect(session.getCurrentSlideIndex()).toBe(1);
+			expect(slideCanvas.getAttribute("data-active-slide")).toBe("2");
+			const tableEl = slideCanvas.querySelector<HTMLTableElement>(".ne-odp-table");
+			expect(tableEl).not.toBeNull();
+			expect(tableEl?.textContent).toContain("Latency");
+			expect(tableEl?.textContent).toContain("1850");
+
+			// Toggle speaker notes drawer
+			const notesDrawer = hostEl.querySelector<HTMLElement>(".ne-ppt-notes-drawer")!;
+			expect(notesDrawer.classList.contains("ne-ppt-hidden")).toBe(true);
+			session.toggleSpeakerNotes(true);
+			expect(notesDrawer.classList.contains("ne-ppt-hidden")).toBe(false);
+			expect(notesDrawer.querySelector(".ne-ppt-notes-body")?.textContent?.trim()).toBe(
+				"Compare Q1 and Q2 latency drops carefully."
+			);
+
+			// Toggle overview grid -> shows both slides, clicking Slide 1 card navigates back and closes grid
+			session.toggleOverviewGrid(true);
+			expect(session.isOverviewGridOpen()).toBe(true);
+			session.flushOverviewGrid();
+			const overviewCards = Array.from(
+				hostEl.querySelectorAll<HTMLButtonElement>(".ne-ppt-overview-card")
+			);
+			expect(overviewCards).toHaveLength(2);
+			expect(overviewCards[0]?.textContent).toContain("ODP Photonics Launch");
+			expect(overviewCards[1]?.textContent).toContain("Quarterly Metrics");
+			overviewCards[0]?.click();
+			expect(session.isOverviewGridOpen()).toBe(false);
+			expect(session.getCurrentSlideIndex()).toBe(0);
+			expect(notesDrawer.querySelector(".ne-ppt-notes-body")?.textContent).toContain(
+				"Highlight photonics benchmark numbers."
+			);
+
+			// Search across slide body and speaker notes + highlightMatch
+			const photonicsHits = session.search("photonics");
+			expect(photonicsHits.length).toBeGreaterThanOrEqual(2);
+			expect(photonicsHits.some((h) => h.locationLabel === "Slide 1")).toBe(true);
+			expect(photonicsHits.some((h) => h.locationLabel === "Slide 1 (notes)")).toBe(true);
+
+			const latencyHits = session.search("latency");
+			expect(latencyHits.length).toBe(2);
+			expect(latencyHits.some((h) => h.locationLabel === "Slide 2")).toBe(true);
+			expect(latencyHits.some((h) => h.locationLabel === "Slide 2 (notes)")).toBe(true);
+
+			const notesHitIdx = latencyHits.findIndex((h) => h.locationLabel === "Slide 2 (notes)");
+			session.toggleSpeakerNotes(false);
+			session.highlightMatch(notesHitIdx);
+			expect(session.getCurrentSlideIndex()).toBe(1);
+			expect(notesDrawer.classList.contains("ne-ppt-hidden")).toBe(false);
+			expect(
+				hostEl.querySelector(".ne-ppt-notes-body mark.ne-ppt-search-hit")?.textContent?.toLowerCase()
+			).toBe("latency");
+
+			// Markdown export covers both slides, list items, table rows, and speaker notes
+			const markdown = session.toMarkdown();
+			expect(markdown).toContain("## Slide 1: ODP Photonics Launch");
+			expect(markdown).toContain("- Sub-millisecond switching");
+			expect(markdown).toContain("> Highlight photonics benchmark numbers.");
+			expect(markdown).toContain("## Slide 2: Quarterly Metrics");
+			expect(markdown).toContain("Latency | 42ms | 28ms");
+			expect(markdown).toContain("> Compare Q1 and Q2 latency drops carefully.");
+
+			// destroy() cleans DOM and revokes every blob URL allocated during the session
+			session.destroy();
+			expect(hostEl.querySelector(".ne-ppt-root")).toBeNull();
+			expect(new Set(revokedUrls)).toEqual(new Set(createdUrls));
+		} finally {
+			if (origCreateObjectURLDesc) {
+				Object.defineProperty(URL, "createObjectURL", origCreateObjectURLDesc);
+			} else {
+				Reflect.deleteProperty(URL, "createObjectURL");
+			}
+			if (origRevokeObjectURLDesc) {
+				Object.defineProperty(URL, "revokeObjectURL", origRevokeObjectURLDesc);
+			} else {
+				Reflect.deleteProperty(URL, "revokeObjectURL");
+			}
+		}
+	});
+
+	it("pptFormatAdapter.renderEmbed and extractIndexData support .odp slides and speaker notes", async () => {
+		const odpBytes = buildSyntheticOdp();
+
+		// renderEmbed with { kind: "slide", slide: 2 } renders Slide 2 cleanly in single-slide mode
+		const embedSession = await pptFormatAdapter.renderEmbed({
+			...makePptContext(hostEl, odpBytes, {
+				filePath: "slides/odp-embed.odp",
+				fileName: "odp-embed.odp",
+				extension: "odp",
+			}),
+			target: { kind: "slide", slide: 2, raw: "#slide=2" },
+		});
+		expect(hostEl.querySelector(".ne-ppt-root")?.classList.contains("ne-ppt-embed-single")).toBe(true);
+		expect(hostEl.querySelector(".ne-ppt-rail")).toBeNull();
+		expect(hostEl.querySelector(".ne-ppt-nav-bar")).toBeNull();
+		expect(hostEl.querySelector(".ne-ppt-slide-canvas")?.getAttribute("data-active-slide")).toBe("2");
+		expect(hostEl.querySelector(".ne-odp-table")).not.toBeNull();
+		expect(hostEl.textContent).toContain("Quarterly Metrics");
+		expect(hostEl.textContent).toContain("1850");
+		embedSession.destroy();
+
+		// extractIndexData extracts both slides including speaker notes with family "ppt"
+		const indexed = await pptFormatAdapter.extractIndexData(
+			toArrayBuffer(odpBytes),
+			"slides/odp-embed.odp",
+			"odp",
+			987654,
+			odpBytes.byteLength
+		);
+		expect(indexed).not.toBeNull();
+		expect(indexed?.family).toBe("ppt");
+		expect(indexed?.title).toBe("ODP Photonics Launch");
+		expect(indexed?.path).toBe("slides/odp-embed.odp");
+		expect(indexed?.mtime).toBe(987654);
+		expect(indexed?.size).toBe(odpBytes.byteLength);
+		expect(indexed?.sections).toHaveLength(2);
+		expect(indexed?.sections[0]?.locationLabel).toBe("Slide 1");
+		expect(indexed?.sections[0]?.subpath).toBe("#slide=1");
+		expect(indexed?.sections[0]?.text).toContain("optical interconnect");
+		expect(indexed?.sections[0]?.text).toContain("Highlight photonics benchmark numbers.");
+		expect(indexed?.sections[1]?.locationLabel).toBe("Slide 2");
+		expect(indexed?.sections[1]?.subpath).toBe("#slide=2");
+		expect(indexed?.sections[1]?.text).toContain("Latency | 42ms | 28ms");
+		expect(indexed?.sections[1]?.text).toContain("Compare Q1 and Q2 latency drops carefully.");
+	});
+
+	it("rejects encrypted, corrupted/non-ZIP, and slide-less .odp files with typed errors", async () => {
+		// 1. Encrypted .odp -> PasswordRequiredError
+		const encryptedOdp = buildSyntheticOdp({ encrypted: true });
+		await expect(loadOdpDeck(encryptedOdp)).rejects.toThrow(PasswordRequiredError);
+		await expect(
+			pptFormatAdapter.render(
+				makePptContext(hostEl, encryptedOdp, {
+					filePath: "slides/secret.odp",
+					fileName: "secret.odp",
+					extension: "odp",
+				})
+			)
+		).rejects.toThrow(PasswordRequiredError);
+		const encryptedIndex = await pptFormatAdapter.extractIndexData(
+			toArrayBuffer(encryptedOdp),
+			"slides/secret.odp",
+			"odp",
+			1,
+			encryptedOdp.byteLength
+		);
+		expect(encryptedIndex).toBeNull();
+
+		// 2. Non-ZIP / invalid bytes -> CorruptedDocumentError
+		const garbageBytes = utf8Encoder.encode("not-a-valid-odp-zip-archive");
+		await expect(loadOdpDeck(garbageBytes)).rejects.toThrow(CorruptedDocumentError);
+		await expect(
+			pptFormatAdapter.render(
+				makePptContext(hostEl, garbageBytes, {
+					filePath: "slides/broken.odp",
+					fileName: "broken.odp",
+					extension: "odp",
+				})
+			)
+		).rejects.toThrow(CorruptedDocumentError);
+
+		// 3. Valid ZIP with zero <draw:page> slides -> CorruptedDocumentError
+		const emptySlidesOdp = buildSyntheticOdp({ emptyPresentation: true });
+		await expect(loadOdpDeck(emptySlidesOdp)).rejects.toThrow(CorruptedDocumentError);
+		await expect(
+			pptFormatAdapter.render(
+				makePptContext(hostEl, emptySlidesOdp, {
+					filePath: "slides/empty.odp",
+					fileName: "empty.odp",
+					extension: "odp",
+				})
+			)
+		).rejects.toThrow(CorruptedDocumentError);
+
+		// 4. Valid ZIP missing content.xml -> CorruptedDocumentError
+		const missingContentOdp = buildSyntheticOdp({ omitContentXml: true });
+		await expect(loadOdpDeck(missingContentOdp)).rejects.toThrow(CorruptedDocumentError);
 	});
 });

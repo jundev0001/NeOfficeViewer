@@ -17,10 +17,11 @@ import {
 } from "../../utils/document-cache";
 import { clamp, getFileTitle } from "../../utils/dom";
 import { loadLegacyPptDeck } from "./legacy-ppt-loader";
+import { loadOdpDeck } from "./odp-loader";
 import { PptRenderSession } from "./ppt-session";
 import { loadPptxDeck, type LoadedPptDeck } from "./pptx-loader";
 
-const PPT_EXTENSIONS: readonly PptExtension[] = ["pptx", "pptm", "ppsx", "potx", "potm", "ppt"];
+const PPT_EXTENSIONS: readonly PptExtension[] = ["pptx", "pptm", "ppsx", "potx", "potm", "ppt", "odp"];
 
 const pptDeckCache = new SharedDocumentCache<LoadedPptDeck>({
 	maxIdleEntries: 3,
@@ -34,9 +35,11 @@ const loadDeckForExtension = (
 	password?: string,
 	requestPassword?: (reason?: string) => Promise<string | null>
 ): Promise<LoadedPptDeck> =>
-	extension === "ppt"
-		? loadLegacyPptDeck(data, { extension, password, requestPassword })
-		: loadPptxDeck(data, { extension, password, requestPassword });
+	extension === "odp"
+		? loadOdpDeck(data)
+		: extension === "ppt"
+			? loadLegacyPptDeck(data, { extension, password, requestPassword })
+			: loadPptxDeck(data, { extension, password, requestPassword });
 
 const acquireDeckLease = (context: FormatRenderContext): Promise<CachedDocumentLease<LoadedPptDeck>> => {
 	const cacheable =
@@ -170,6 +173,7 @@ export class PptFormatAdapter implements FormatRendererAdapter {
 export const pptFormatAdapter = new PptFormatAdapter();
 
 export { loadLegacyPptDeck } from "./legacy-ppt-loader";
+export { loadOdpDeck } from "./odp-loader";
 export { PptRenderSession, type PptSessionInit } from "./ppt-session";
 export {
 	decryptPptBytesIfNeeded,

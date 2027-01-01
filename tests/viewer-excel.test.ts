@@ -2,7 +2,9 @@ import * as XLSX from "@e965/xlsx";
 import { unzipSync, zipSync, type Zippable } from "fflate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	CorruptedDocumentError,
 	parseEmbedSubpath,
+	PasswordRequiredError,
 	type FormatRenderContext,
 	type SanitizationReport,
 } from "../src/contracts/types";
@@ -11,6 +13,7 @@ import {
 	excelFormatAdapter,
 	ExcelRenderSession,
 	loadExcelWorkbook,
+	loadOdsWorkbook,
 	rangeToMarkdownTable,
 } from "../src/formats/excel";
 import {
@@ -1390,5 +1393,564 @@ describe("Excel & CSV Virtualized Viewer Suite (.xlsx / .xlsm / .csv)", () => {
 			document.body.click();
 			document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 		}).not.toThrow();
+	});
+});
+
+interface SyntheticOdsOptions {
+	includeMacro?: boolean;
+	encrypted?: boolean;
+	emptyTables?: boolean;
+	trailingStyledEmptyRows?: boolean;
+}
+
+const ODS_XML_NS = [
+	'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"',
+	'xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"',
+	'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"',
+	'xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"',
+	'xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"',
+	'xmlns:xlink="http://www.w3.org/1999/xlink"',
+	'xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2"',
+].join(" ");
+
+function buildSyntheticOdsBytes(options: SyntheticOdsOptions = {}): Uint8Array {
+	const manifestXml = options.encrypted
+		? `<?xml version="1.0" encoding="UTF-8"?>
+<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2">
+  <manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/>
+  <manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml">
+    <manifest:encryption-data manifest:checksum-type="SHA256/1K" manifest:checksum="abc123">
+      <manifest:algorithm manifest:algorithm-name="http://www.w3.org/2009/xmlenc11#aes256-gcm" manifest:initialisation-vector="iv123"/>
+      <manifest:key-derivation manifest:key-derivation-name="PBKDF2" manifest:iteration-count="100000" manifest:salt="salt123"/>
+    </manifest:encryption-data>
+  </manifest:file-entry>
+</manifest:manifest>`
+		: `<?xml version="1.0" encoding="UTF-8"?>
+<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2">
+  <manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/>
+  <manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>
+  <manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/>
+</manifest:manifest>`;
+
+	const stylesXml = `<?xml version="1.0" encoding="UTF-8"?>
+<office:document-styles ${ODS_XML_NS} office:version="1.2">
+  <office:styles>
+    <style:style style:name="Default" style:family="table-cell"/>
+    <style:style style:name="HeaderBase" style:family="table-cell" style:parent-style-name="Default">
+      <style:table-cell-properties fo:background-color="#d9e1f2" fo:border="0.75pt solid #1f4e79" style:vertical-align="middle"/>
+      <style:text-properties fo:font-weight="bold" fo:color="#1f4e79"/>
+      <style:paragraph-properties fo:text-align="center"/>
+    </style:style>
+    <style:style style:name="BoldColDefault" style:family="table-cell">
+      <style:text-properties fo:font-weight="bold"/>
+    </style:style>
+    <style:style style:name="ColBase" style:family="table-column">
+      <style:table-column-properties style:column-width="4cm"/>
+    </style:style>
+    <style:style style:name="RowHeaderBase" style:family="table-row">
+      <style:table-row-properties style:row-height="1cm"/>
+    </style:style>
+  </office:styles>
+</office:document-styles>`;
+
+	const trailingStyledRowXml = options.trailingStyledEmptyRows
+		? `<table:table-row table:number-rows-repeated="1048576">
+          <table:table-cell table:style-name="ceHeader"/>
+          <table:table-cell table:number-columns-repeated="16383"/>
+        </table:table-row>`
+		: `<table:table-row table:number-rows-repeated="1048576">
+          <table:table-cell table:number-columns-repeated="16384"/>
+        </table:table-row>`;
+
+	const tablesXml = options.emptyTables
+		? ""
+		: `
+      <table:table table:name="Summary">
+        <table:table-column table:style-name="coWide" table:default-cell-style-name="BoldColDefault"/>
+        <table:table-column table:style-name="coMedium" table:number-columns-repeated="2"/>
+        <table:table-column table:number-columns-repeated="16381"/>
+
+        <table:table-row table:style-name="roHeader">
+          <table:table-cell table:style-name="ceHeader" office:value-type="string"><text:p>Metric</text:p></table:table-cell>
+          <table:table-cell table:style-name="ceHeader" table:number-columns-spanned="2" table:number-rows-spanned="1" office:value-type="string"><text:p>Financials</text:p></table:table-cell>
+          <table:covered-table-cell/>
+          <table:table-cell table:style-name="ceHeader" office:value-type="string"><text:p>Tag</text:p></table:table-cell>
+          <table:table-cell table:style-name="ceHeader" office:value-type="string"><text:p>Notes</text:p></table:table-cell>
+          <table:table-cell table:number-columns-repeated="16379"/>
+        </table:table-row>
+
+        <table:table-row table:style-name="roData">
+          <table:table-cell table:style-name="Default" office:value-type="string"><text:p>Revenue</text:p></table:table-cell>
+          <table:table-cell office:value-type="currency" office:currency="USD" office:value="1200"><text:p>$1,200.00</text:p></table:table-cell>
+          <table:table-cell office:value-type="percentage" office:value="0.625"><text:p>62.5%</text:p></table:table-cell>
+          <table:table-cell office:value-type="string"><text:p>Core</text:p></table:table-cell>
+          <table:table-cell office:value-type="string"><text:p>Q1, main</text:p></table:table-cell>
+          <table:table-cell table:number-columns-repeated="16384"/>
+        </table:table-row>
+
+        <table:table-row table:style-name="roData">
+          <table:table-cell office:value-type="string"><text:p>Services</text:p></table:table-cell>
+          <table:table-cell office:value-type="float" office:value="800"><text:p>800</text:p></table:table-cell>
+          <table:table-cell office:value-type="percentage" office:value="0.375"><text:p>37.5%</text:p></table:table-cell>
+          <table:table-cell office:value-type="string"><text:p>Growth</text:p></table:table-cell>
+          <table:table-cell office:value-type="string"><text:p>Q2</text:p></table:table-cell>
+          <table:table-cell table:number-columns-repeated="16384"/>
+        </table:table-row>
+
+        <table:table-row table:style-name="roData">
+          <table:table-cell table:style-name="ceDecor" office:value-type="string"><text:p>Total</text:p></table:table-cell>
+          <table:table-cell table:formula="of:=SUM([.B2:.B3])" office:value-type="currency" office:currency="USD" office:value="2000"><text:p>$2,000.00</text:p></table:table-cell>
+          <table:table-cell table:number-columns-repeated="3" office:value-type="string"><text:p>Verified</text:p></table:table-cell>
+          <table:table-cell table:number-columns-repeated="16384"/>
+        </table:table-row>
+
+        ${trailingStyledRowXml}
+      </table:table>
+
+      <table:table table:name="Details">
+        <table:table-column table:number-columns-repeated="5"/>
+        <table:table-row>
+          <table:table-cell office:value-type="string"><text:p>Item</text:p></table:table-cell>
+          <table:table-cell office:value-type="string"><text:p>Active</text:p></table:table-cell>
+          <table:table-cell office:value-type="string"><text:p>Updated</text:p></table:table-cell>
+          <table:table-cell office:value-type="string"><text:p>Reference</text:p></table:table-cell>
+          <table:table-cell office:value-type="string"><text:p>Unsafe</text:p></table:table-cell>
+          <table:table-cell table:number-columns-repeated="16384"/>
+        </table:table-row>
+        <table:table-row>
+          <table:table-cell office:value-type="string"><text:p>Alpha</text:p></table:table-cell>
+          <table:table-cell office:value-type="boolean" office:boolean-value="true"><text:p>TRUE</text:p></table:table-cell>
+          <table:table-cell office:value-type="date" office:date-value="2026-04-01"><text:p>2026-04-01</text:p></table:table-cell>
+          <table:table-cell office:value-type="string"><text:p><text:a xlink:href="https://example.com/ods-guide" xlink:title="ODS Guide">External Docs</text:a></text:p></table:table-cell>
+          <table:table-cell office:value-type="string"><text:p><text:a xlink:href="javascript:alert(1)">Blocked Script</text:a></text:p></table:table-cell>
+        </table:table-row>
+        <table:table-row>
+          <table:table-cell office:value-type="string"><text:p>Beta</text:p></table:table-cell>
+          <table:table-cell office:value-type="boolean" office:boolean-value="false"/>
+          <table:table-cell office:value-type="date" office:date-value="2026-05-15"/>
+          <table:table-cell office:value-type="string"><text:p><text:a xlink:href="#Summary.B4" xlink:title="Jump Total">Go Summary</text:a></text:p></table:table-cell>
+          <table:table-cell office:value-type="string"><text:p><text:a xlink:href="data:text/html,&lt;script&gt;alert(1)&lt;/script&gt;">Blocked Data</text:a></text:p></table:table-cell>
+        </table:table-row>
+        <table:table-row table:number-rows-repeated="1048573">
+          <table:table-cell table:number-columns-repeated="16384"/>
+        </table:table-row>
+      </table:table>`;
+
+	const contentXml = `<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content ${ODS_XML_NS} office:version="1.2">
+  <office:automatic-styles>
+    <style:style style:name="coWide" style:family="table-column" style:parent-style-name="ColBase"/>
+    <style:style style:name="coMedium" style:family="table-column">
+      <style:table-column-properties style:column-width="140px"/>
+    </style:style>
+    <style:style style:name="roHeader" style:family="table-row" style:parent-style-name="RowHeaderBase"/>
+    <style:style style:name="roData" style:family="table-row">
+      <style:table-row-properties style:row-height="30px"/>
+    </style:style>
+    <style:style style:name="ceHeader" style:family="table-cell" style:parent-style-name="HeaderBase">
+      <style:table-cell-properties fo:border-bottom="2pt solid #c55a11"/>
+      <style:text-properties fo:font-style="italic"/>
+    </style:style>
+    <style:style style:name="ceDecor" style:family="table-cell">
+      <style:text-properties style:text-underline-type="single" style:text-line-through-type="single"/>
+    </style:style>
+  </office:automatic-styles>
+  <office:body>
+    <office:spreadsheet>${tablesXml}
+    </office:spreadsheet>
+  </office:body>
+</office:document-content>`;
+
+	const entries: Zippable = {
+		mimetype: utf8Encoder.encode("application/vnd.oasis.opendocument.spreadsheet"),
+		"META-INF/manifest.xml": utf8Encoder.encode(manifestXml),
+		"styles.xml": utf8Encoder.encode(stylesXml),
+		"content.xml": utf8Encoder.encode(contentXml),
+	};
+	if (options.includeMacro) {
+		entries["Basic/Standard/Macro.xba"] = utf8Encoder.encode("<script:module>Sub Main\nEnd Sub</script:module>");
+	}
+	return zipSync(entries, { level: 1 });
+}
+
+describe("OpenDocument Spreadsheet (.ods) Viewer Suite", () => {
+	let hostEl: HTMLElement;
+	let clipboardWriteText: ReturnType<typeof vi.fn>;
+
+	beforeEach(() => {
+		hostEl = document.createElement("div");
+		document.body.appendChild(hostEl);
+		clipboardWriteText = vi.fn().mockResolvedValue(undefined);
+		Object.defineProperty(navigator, "clipboard", {
+			value: { writeText: clipboardWriteText },
+			configurable: true,
+		});
+	});
+
+	afterEach(() => {
+		hostEl.remove();
+		vi.restoreAllMocks();
+	});
+
+	it("parses multi-sheet .ods with inherited styles, formulas, repeated cells, merges, hyperlinks, macro stripping, and LibreOffice repeat-trimming", async () => {
+		const odsBytes = buildSyntheticOdsBytes({ includeMacro: true });
+
+		const parseStart = performance.now();
+		const workbook = await loadExcelWorkbook(odsBytes, {
+			extension: "ods",
+			fileName: "budget.ods",
+		});
+		const parseElapsedMs = performance.now() - parseStart;
+
+		expect(parseElapsedMs).toBeLessThan(250);
+		expect(workbook.sanitizationReport.macrosStripped).toBe(true);
+		expect(workbook.sheets.length).toBe(2);
+
+		// Sheet 1 ("Summary"): exact trimmed dimensions despite 16384 cols & 1048576 rows repeated
+		const summary = workbook.sheets[0]!;
+		expect(summary.name).toBe("Summary");
+		expect(summary.rowCount).toBe(4);
+		expect(summary.colCount).toBe(5);
+		expect(summary.merges).toEqual([{ s: { r: 0, c: 1 }, e: { r: 0, c: 2 } }]);
+
+		// Column widths (inherited 4cm -> 151px, explicit 140px, default 104px) & row heights (inherited 1cm -> 38px, 30px)
+		expect(summary.colWidths[0]).toBe(151);
+		expect(summary.colWidths[1]).toBe(140);
+		expect(summary.colWidths[2]).toBe(140);
+		expect(summary.colWidths[3]).toBe(104);
+		expect(summary.rowHeights[0]).toBe(38);
+		expect(summary.rowHeights[1]).toBe(30);
+
+		// Inherited header style (HeaderBase from styles.xml + ceHeader overrides in content.xml)
+		const headerCell = summary.getCell(0, 0);
+		expect(headerCell?.text).toBe("Metric");
+		expect(headerCell?.style).toEqual({
+			bold: true,
+			italic: true,
+			textColor: "#1F4E79",
+			bgColor: "#D9E1F2",
+			align: "center",
+			valign: "middle",
+			borders: {
+				top: { style: "thin", color: "#1F4E79" },
+				right: { style: "thin", color: "#1F4E79" },
+				bottom: { style: "medium", color: "#C55A11" },
+				left: { style: "thin", color: "#1F4E79" },
+			},
+		});
+
+		// Merged origin cell & covered cell slot
+		expect(summary.getCell(0, 1)?.text).toBe("Financials");
+		expect(summary.getCell(0, 2)).toBeUndefined();
+		expect(summary.getCell(0, 3)?.text).toBe("Tag");
+		expect(summary.getCell(0, 4)?.text).toBe("Notes");
+
+		// ODF 1.2 style precedence: explicit table:style-name="Default" overrides BoldColDefault on col 0,
+		// while cell without table:style-name inherits BoldColDefault
+		expect(summary.getCell(1, 0)?.style?.bold).toBeUndefined();
+		expect(summary.getCell(2, 0)?.style?.bold).toBe(true);
+		expect(summary.getCell(3, 0)?.style?.underline).toBe(true);
+		expect(summary.getCell(3, 0)?.style?.strike).toBe(true);
+
+		// Currency, numeric, percentage, and OpenFormula normalization (of:=SUM([.B2:.B3]) -> =SUM(...))
+		const currencyCell = summary.getCell(1, 1);
+		expect(currencyCell?.type).toBe("n");
+		expect(currencyCell?.raw).toBe(1200);
+		expect(currencyCell?.text).toBe("$1,200.00");
+		expect(currencyCell?.style?.align).toBe("right");
+
+		const percentCell = summary.getCell(1, 2);
+		expect(percentCell?.type).toBe("n");
+		expect(percentCell?.raw).toBe(0.625);
+		expect(percentCell?.text).toBe("62.5%");
+
+		const floatCell = summary.getCell(2, 1);
+		expect(floatCell?.type).toBe("n");
+		expect(floatCell?.raw).toBe(800);
+		expect(floatCell?.text).toBe("800");
+
+		const formulaCell = summary.getCell(3, 1);
+		expect(formulaCell?.type).toBe("n");
+		expect(formulaCell?.raw).toBe(2000);
+		expect(formulaCell?.text).toBe("$2,000.00");
+		expect(formulaCell?.formula).toBe("=SUM([.B2:.B3])");
+
+		// Repeated non-empty cells (table:number-columns-repeated="3") populate C4, D4, E4
+		expect(summary.getCell(3, 2)?.text).toBe("Verified");
+		expect(summary.getCell(3, 3)?.text).toBe("Verified");
+		expect(summary.getCell(3, 4)?.text).toBe("Verified");
+
+		// Sheet 2 ("Details"): string, boolean, date, safe external + internal hyperlinks, unsafe schemes blocked
+		const details = workbook.sheets[1]!;
+		expect(details.name).toBe("Details");
+		expect(details.rowCount).toBe(3);
+		expect(details.colCount).toBe(5);
+
+		expect(details.getCell(1, 0)?.text).toBe("Alpha");
+		expect(details.getCell(1, 1)).toMatchObject({ raw: true, text: "TRUE", type: "b" });
+		expect(details.getCell(1, 1)?.style?.align).toBe("center");
+		expect(details.getCell(2, 1)).toMatchObject({ raw: false, text: "FALSE", type: "b" });
+
+		const date1 = details.getCell(1, 2);
+		expect(date1?.type).toBe("d");
+		expect(date1?.text).toBe("2026-04-01");
+		expect(date1?.raw).toBeInstanceOf(Date);
+		const date2 = details.getCell(2, 2);
+		expect(date2?.type).toBe("d");
+		expect(date2?.text).toBe("2026-05-15");
+		expect(date2?.raw).toBeInstanceOf(Date);
+
+		expect(details.getCell(1, 3)?.hyperlink).toEqual({
+			target: "https://example.com/ods-guide",
+			tooltip: "ODS Guide",
+			internal: false,
+		});
+		expect(details.getCell(2, 3)?.hyperlink).toEqual({
+			target: "#Summary!B4",
+			tooltip: "Jump Total",
+			internal: true,
+		});
+		// Unsafe javascript: and data: links strictly stripped while keeping plain text
+		expect(details.getCell(1, 4)?.text).toBe("Blocked Script");
+		expect(details.getCell(1, 4)?.hyperlink).toBeUndefined();
+		expect(details.getCell(2, 4)?.text).toBe("Blocked Data");
+		expect(details.getCell(2, 4)?.hyperlink).toBeUndefined();
+
+		// Trailing LibreOffice column-styled empty rows (number-rows-repeated="1048576" with bg/border style) must also trim cleanly
+		const styledBlankBytes = buildSyntheticOdsBytes({ trailingStyledEmptyRows: true });
+		const styledBlankWb = loadOdsWorkbook(styledBlankBytes);
+		expect(styledBlankWb.sheets[0]?.rowCount).toBe(4);
+		expect(styledBlankWb.sheets[0]?.colCount).toBe(5);
+	});
+
+	it("integrates .ods end-to-end via excelFormatAdapter.render (grid, sheet switch, search, sort, column filter, CSV/Markdown export, destroy), renderEmbed, and extractIndexData", async () => {
+		const odsBytes = buildSyntheticOdsBytes({ includeMacro: true });
+		let reportedSanitization: SanitizationReport | undefined;
+
+		const session = await excelFormatAdapter.render(
+			makeExcelContext(hostEl, odsBytes, {
+				filePath: "sheets/budget.ods",
+				fileName: "budget.ods",
+				extension: "ods",
+				onSanitizationReport: (r) => {
+					reportedSanitization = r;
+				},
+			})
+		);
+
+		expect(session.family).toBe("excel");
+		expect(session.sanitizationReport?.macrosStripped).toBe(true);
+		expect(reportedSanitization?.macrosStripped).toBe(true);
+		expect(session.getOutline().map((item) => item.title)).toEqual(["Summary", "Details"]);
+
+		// Rendered virtualized grid styles & merged banner
+		const elA1 = hostEl.querySelector<HTMLElement>('.ne-excel-cell[data-r="0"][data-c="0"]')!;
+		expect(elA1.classList.contains("ne-excel-cell--bold")).toBe(true);
+		expect(elA1.classList.contains("ne-excel-cell--italic")).toBe(true);
+		expect(elA1.classList.contains("ne-excel-cell--center")).toBe(true);
+		expect(elA1.style.getPropertyValue("--ne-cell-bg")).toBe("#D9E1F2");
+		expect(elA1.style.getPropertyValue("--ne-border-bottom")).toBe("2px solid #C55A11");
+
+		const mergedBanner = hostEl.querySelector<HTMLElement>(".ne-excel-cell--merged");
+		expect(mergedBanner?.textContent).toBe("Financials");
+
+		// Formula bar inspection for B4
+		hostEl.querySelector<HTMLElement>('.ne-excel-cell[data-r="3"][data-c="1"]')?.dispatchEvent(
+			new MouseEvent("mousedown", { button: 0, bubbles: true })
+		);
+		expect(hostEl.querySelector(".ne-excel-address-badge")?.textContent).toBe("B4");
+		expect(hostEl.querySelector(".ne-excel-formula-value")?.getAttribute("data-formula")).toBe("=SUM([.B2:.B3])");
+		expect(hostEl.querySelector(".ne-excel-formula-value")?.textContent).toContain("$2,000.00");
+
+		// Sorting on Summary column B (numeric asc -> desc -> none)
+		const readCol = (col: number): string[] =>
+			Array.from(hostEl.querySelectorAll<HTMLElement>(`.ne-excel-cell[data-c="${col}"]`))
+				.sort((a, b) => Number(a.getAttribute("data-r")) - Number(b.getAttribute("data-r")))
+				.map((el) => el.textContent ?? "");
+
+		hostEl.querySelector<HTMLElement>('.ne-excel-col-header[data-col="1"]')?.click();
+		expect(readCol(0)).toEqual(["Metric", "Services", "Revenue", "Total"]);
+		hostEl.querySelector<HTMLElement>('.ne-excel-col-header[data-col="1"]')?.click();
+		expect(readCol(0)).toEqual(["Metric", "Total", "Revenue", "Services"]);
+		hostEl.querySelector<HTMLElement>('.ne-excel-col-header[data-col="1"]')?.click();
+		expect(readCol(0)).toEqual(["Metric", "Revenue", "Services", "Total"]);
+
+		// Column filtering on Tag (col 3) + filtered RFC 4180 CSV export
+		hostEl.querySelector<HTMLButtonElement>('.ne-excel-col-filter-btn[data-col="3"]')?.click();
+		const popover = hostEl.querySelector<HTMLElement>(".ne-excel-col-filter-popover");
+		expect(popover).not.toBeNull();
+		popover?.querySelector<HTMLButtonElement>(".ne-excel-col-filter-clear")?.click();
+		const coreCb = hostEl.querySelector<HTMLInputElement>(
+			'.ne-excel-col-filter-item[data-value="Core"] input[type="checkbox"]'
+		);
+		expect(coreCb).not.toBeNull();
+		if (coreCb) {
+			coreCb.checked = true;
+			coreCb.dispatchEvent(new Event("change", { bubbles: true }));
+		}
+		expect(hostEl.querySelector(".ne-excel-filter-count")?.textContent).toBe("1 / 3");
+		expect(readCol(0)).toEqual(["Metric", "Revenue"]);
+
+		hostEl.querySelector<HTMLButtonElement>(".ne-excel-copy-csv-btn")?.click();
+		expect(clipboardWriteText).toHaveBeenLastCalledWith(
+			['Metric,Financials,,Tag,Notes', 'Revenue,"$1,200.00",62.5%,Core,"Q1, main"'].join("\n")
+		);
+
+		// Sheet switching -> Details, verify safe/unsafe links and internal hyperlink navigation back to Summary!B4
+		const tabs = hostEl.querySelectorAll<HTMLButtonElement>(".ne-excel-sheet-tab");
+		expect(tabs.length).toBe(2);
+		tabs[1]?.click();
+		expect(readCol(0)).toEqual(["Item", "Alpha", "Beta"]);
+
+		const extAnchor = hostEl.querySelector<HTMLAnchorElement>('.ne-excel-cell[data-r="1"][data-c="3"] a.ne-excel-link');
+		expect(extAnchor?.getAttribute("href")).toBe("https://example.com/ods-guide");
+		expect(extAnchor?.getAttribute("target")).toBe("_blank");
+		expect(extAnchor?.getAttribute("rel")).toBe("noopener noreferrer");
+		expect(hostEl.querySelector('.ne-excel-cell[data-r="1"][data-c="4"] a')).toBeNull();
+		expect(hostEl.querySelector('.ne-excel-cell[data-r="2"][data-c="4"] a')).toBeNull();
+
+		const internalAnchor = hostEl.querySelector<HTMLAnchorElement>('.ne-excel-cell[data-r="2"][data-c="3"] a.ne-excel-link');
+		expect(internalAnchor?.getAttribute("href")).toBe("#Summary!B4");
+		internalAnchor?.click();
+		expect(hostEl.querySelector(".ne-excel-sheet-tab.is-active")?.textContent).toBe("Summary");
+		expect(hostEl.querySelector(".ne-excel-address-badge")?.textContent).toBe("B4");
+
+		// Search across both sheets + highlightMatch switches to Details
+		const hits = session.search("Alpha");
+		expect(hits.length).toBe(1);
+		expect(hits[0]?.locationLabel).toBe("Details!A2");
+		session.highlightMatch(0);
+		expect(hostEl.querySelector(".ne-excel-sheet-tab.is-active")?.textContent).toBe("Details");
+		expect(hostEl.querySelector(".ne-excel-cell.is-search-hit")?.textContent).toBe("Alpha");
+
+		// Workbook Markdown export includes both sheets
+		const fullMd = await session.toMarkdown();
+		expect(fullMd).toContain("## Summary");
+		expect(fullMd).toContain("| Revenue | $1,200.00 | 62.5% | Core | Q1, main |");
+		expect(fullMd).toContain("## Details");
+		expect(fullMd).toContain("| Alpha | TRUE | 2026-04-01 | External Docs | Blocked Script |");
+
+		session.destroy();
+		expect(hostEl.querySelector(".ne-excel-root")).toBeNull();
+
+		// renderEmbed with { kind: "sheet-range", sheet: "Summary", range: "A1:C3" }
+		const embedSession = await excelFormatAdapter.renderEmbed({
+			...makeExcelContext(hostEl, odsBytes, {
+				filePath: "sheets/budget.ods",
+				fileName: "budget.ods",
+				extension: "ods",
+			}),
+			target: { kind: "sheet-range", sheet: "Summary", range: "A1:C3" },
+		});
+
+		expect(hostEl.querySelector(".ne-excel-embed-caption")?.textContent).toBe("Summary!A1:C3");
+		const embedRows = hostEl.querySelectorAll<HTMLTableRowElement>(".ne-excel-embed-table tr");
+		expect(embedRows.length).toBe(3);
+		const headerCells = embedRows[0]?.querySelectorAll<HTMLTableCellElement>("th") ?? [];
+		expect(headerCells.length).toBe(2);
+		expect(headerCells[0]?.textContent).toBe("Metric");
+		expect(headerCells[1]?.textContent).toBe("Financials");
+		expect(headerCells[1]?.colSpan).toBe(2);
+		expect(hostEl.textContent).toContain("$1,200.00");
+		expect(hostEl.textContent).toContain("37.5%");
+		expect(hostEl.textContent).not.toContain("Verified");
+
+		const embedMd = await embedSession.toMarkdown();
+		expect(embedMd).toContain("| Metric | Financials |  |");
+		expect(embedMd).toContain("| --- | --- | --- |");
+		expect(embedMd).toContain("| Revenue | $1,200.00 | 62.5% |");
+		expect(embedMd).toContain("| Services | 800 | 37.5% |");
+		embedSession.destroy();
+		expect(hostEl.querySelector(".ne-excel-embed-root")).toBeNull();
+
+		// extractIndexData extracts both sheets with family: "excel"
+		const indexed = await excelFormatAdapter.extractIndexData(
+			toArrayBuffer(odsBytes),
+			"sheets/budget.ods",
+			"ods",
+			1_700_000_000_000,
+			odsBytes.byteLength
+		);
+		expect(indexed).not.toBeNull();
+		expect(indexed?.family).toBe("excel");
+		expect(indexed?.title).toBe("budget");
+		expect(indexed?.sections.length).toBe(2);
+		expect(indexed?.sections[0]?.locationLabel).toBe("Summary");
+		expect(indexed?.sections[0]?.subpath).toBe("#Summary");
+		expect(indexed?.sections[0]?.text).toContain("Revenue");
+		expect(indexed?.sections[0]?.text).toContain("$2,000.00");
+		expect(indexed?.sections[1]?.locationLabel).toBe("Details");
+		expect(indexed?.sections[1]?.subpath).toBe("#Details");
+		expect(indexed?.sections[1]?.text).toContain("Alpha");
+		expect(indexed?.sections[1]?.text).toContain("2026-04-01");
+	});
+
+	it("throws PasswordRequiredError on encrypted .ods and CorruptedDocumentError on non-ZIP or table-less .ods packages", async () => {
+		// Encrypted .ods (META-INF/manifest.xml with <manifest:encryption-data>)
+		const encryptedOds = buildSyntheticOdsBytes({ encrypted: true });
+		expect(() => loadOdsWorkbook(encryptedOds)).toThrow(PasswordRequiredError);
+		await expect(
+			loadExcelWorkbook(encryptedOds, { extension: "ods", fileName: "secret.ods" })
+		).rejects.toMatchObject({
+			name: "PasswordRequiredError",
+			format: "ods",
+			reason: "unsupported-encryption",
+		});
+		await expect(
+			excelFormatAdapter.render(
+				makeExcelContext(hostEl, encryptedOds, {
+					filePath: "sheets/secret.ods",
+					fileName: "secret.ods",
+					extension: "ods",
+				})
+			)
+		).rejects.toBeInstanceOf(PasswordRequiredError);
+
+		// Invalid / non-ZIP bytes
+		const garbageBytes = utf8Encoder.encode("not a zip archive at all");
+		expect(() => loadOdsWorkbook(garbageBytes)).toThrow(CorruptedDocumentError);
+		await expect(
+			loadExcelWorkbook(garbageBytes, { extension: "ods", fileName: "broken.ods" })
+		).rejects.toMatchObject({
+			name: "CorruptedDocumentError",
+			format: "ods",
+		});
+
+		// Valid ZIP with zero <table:table> elements
+		const emptyTablesOds = buildSyntheticOdsBytes({ emptyTables: true });
+		expect(() => loadOdsWorkbook(emptyTablesOds)).toThrow(CorruptedDocumentError);
+		await expect(
+			loadExcelWorkbook(emptyTablesOds, { extension: "ods", fileName: "empty.ods" })
+		).rejects.toMatchObject({
+			name: "CorruptedDocumentError",
+			format: "ods",
+		});
+
+		// Valid ZIP missing content.xml
+		const missingContentZip = zipSync(
+			{ mimetype: utf8Encoder.encode("application/vnd.oasis.opendocument.spreadsheet") },
+			{ level: 1 }
+		);
+		expect(() => loadOdsWorkbook(missingContentZip)).toThrow(CorruptedDocumentError);
+
+		// extractIndexData degrades gracefully to null on corrupted/encrypted .ods
+		expect(
+			await excelFormatAdapter.extractIndexData(
+				toArrayBuffer(encryptedOds),
+				"sheets/secret.ods",
+				"ods",
+				1_700_000_000_000,
+				encryptedOds.byteLength
+			)
+		).toBeNull();
+		expect(
+			await excelFormatAdapter.extractIndexData(
+				toArrayBuffer(garbageBytes),
+				"sheets/broken.ods",
+				"ods",
+				1_700_000_000_000,
+				garbageBytes.byteLength
+			)
+		).toBeNull();
 	});
 });
