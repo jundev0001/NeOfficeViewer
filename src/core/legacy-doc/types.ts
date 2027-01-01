@@ -1,6 +1,6 @@
 import type { DocumentOutlineItem } from "../../contracts/types";
 
-export type LegacyDocSourceKind = "ms-doc" | "rtf" | "fallback";
+export type LegacyDocSourceKind = "ms-doc" | "rtf" | "odt" | "fallback";
 export type LegacyDocAlignment = "left" | "center" | "right" | "justify";
 
 export interface LegacyDocImage {

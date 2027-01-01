@@ -128,7 +128,7 @@ export interface PptSlideModel {
 	mathPlaceholders: Map<number, PptMathPlaceholder>;
 }
 export interface LoadedPptDeck {
-	kind: "pptx" | "ppt";
+	kind: "pptx" | "ppt" | "odp";
 	width: number;
 	height: number;
 	slides: PptSlideModel[];

@@ -728,7 +728,7 @@ describe("End-to-End Integration, Obsidian Knowledge Workflow & Bundle Complianc
 		// Conflicting csv & tif were cleanly skipped while all remaining 20 extensions registered!
 		expect(plugin.skippedExtensions.has("csv")).toBe(true);
 		expect(plugin.skippedExtensions.has("tif")).toBe(true);
-		expect(plugin.registeredExtensions.size).toBe(20);
+		expect(plugin.registeredExtensions.size).toBe(24);
 		expect(registeredCalls).toContain("tsv");
 		expect(registeredCalls).toContain("tiff");
 		expect(registeredCalls).toContain("docx");

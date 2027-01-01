@@ -14,7 +14,12 @@ import {
 	type SanitizationReport,
 	type WordExtension,
 } from "../../contracts/types";
-import { parseLegacyDoc, renderLegacyDocToDom } from "../../core/legacy-doc";
+import {
+	isRtfDocument,
+	parseLegacyDoc,
+	renderLegacyDocToDom,
+	type LegacyDocDocument,
+} from "../../core/legacy-doc";
 import {
 	detectOfficeEncryption,
 	type EmbeddedOoxmlFontFace,
@@ -34,9 +39,10 @@ import {
 	type WordSmartArtPlaceholder,
 } from "./docx-preprocessor";
 import { hydrateWordMarkers } from "./marker-hydrator";
+import { parseOdtDocument } from "./odt-parser";
 import { WordRenderSession } from "./word-session";
 
-const WORD_EXTENSIONS: readonly WordExtension[] = ["docx", "docm", "dotx", "dotm", "doc"];
+const WORD_EXTENSIONS: readonly WordExtension[] = ["docx", "docm", "dotx", "dotm", "doc", "rtf", "odt"];
 const WORD_PARSED_CACHE_KIND = "word-prepared-v1" as const;
 const WORD_PARSED_CACHE_VERSION = 1 as const;
 const WORD_PARSED_CACHE_MAX_BYTES = 15 * 1024 * 1024;
@@ -235,7 +241,35 @@ function slicePageSectionInPlace(contentEl: HTMLElement, pageNumber: number): bo
 	return true;
 }
 
-function buildLegacyDocSections(docModel: ReturnType<typeof parseLegacyDoc>): IndexedDocumentSection[] {
+function stripRtfLeadingPreamble(bytes: Uint8Array): Uint8Array {
+	let i = bytes.byteLength >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
+	while (
+		i < bytes.byteLength &&
+		(bytes[i] === 0x20 || bytes[i] === 0x09 || bytes[i] === 0x0d || bytes[i] === 0x0a)
+	) {
+		i += 1;
+	}
+	return i > 0 ? bytes.subarray(i) : bytes;
+}
+
+function parseWordLegacyOrRtf(data: ArrayBuffer, extension: OfficeExtension): LegacyDocDocument {
+	const rawBytes = new Uint8Array(data);
+	if (extension === "rtf") {
+		if (rawBytes.byteLength === 0) {
+			throw new CorruptedDocumentError("Empty RTF document.", "rtf");
+		}
+		if (!isRtfDocument(rawBytes)) {
+			throw new CorruptedDocumentError("Input is not a valid RTF document.", "rtf");
+		}
+		return parseLegacyDoc(stripRtfLeadingPreamble(rawBytes));
+	}
+	if (isRtfDocument(rawBytes)) {
+		return parseLegacyDoc(stripRtfLeadingPreamble(rawBytes));
+	}
+	return parseLegacyDoc(rawBytes);
+}
+
+function buildLegacyDocSections(docModel: LegacyDocDocument): IndexedDocumentSection[] {
 	const sections: IndexedDocumentSection[] = [];
 	let curLabel = "Document";
 	let curSubpath = "#page=1";
@@ -277,7 +311,15 @@ export class WordFormatAdapter implements FormatRendererAdapter {
 	};
 
 	async render(context: FormatRenderContext): Promise<FormatRenderSession> {
-		return context.extension === "doc" ? this.renderLegacyDoc(context) : this.renderModernDocx(context);
+		if (context.extension === "doc" || context.extension === "rtf") {
+			const docModel = parseWordLegacyOrRtf(context.data, context.extension);
+			return this.renderParsedWordDocument(context, docModel, createEmptySanitizationReport());
+		}
+		if (context.extension === "odt") {
+			const { document: docModel, sanitizationReport } = parseOdtDocument(context.data);
+			return this.renderParsedWordDocument(context, docModel, sanitizationReport);
+		}
+		return this.renderModernDocx(context);
 	}
 
 	async renderEmbed(context: FormatRenderContext & { target: EmbedSubpathTarget }): Promise<FormatRenderSession> {
@@ -299,8 +341,12 @@ export class WordFormatAdapter implements FormatRendererAdapter {
 	async extractIndexData(data: ArrayBuffer, filePath: string, extension: OfficeExtension, mtime: number, size: number): Promise<IndexedDocumentRecord | null> {
 		const fallbackTitle = getFileTitle(filePath);
 		try {
-			if (extension === "doc") {
-				const docModel = parseLegacyDoc(new Uint8Array(data));
+			if (extension === "doc" || extension === "rtf") {
+				const docModel = parseWordLegacyOrRtf(data, extension);
+				return { path: filePath, mtime, size, family: "word", title: docModel.outline[0]?.title ?? fallbackTitle, sections: buildLegacyDocSections(docModel) };
+			}
+			if (extension === "odt") {
+				const { document: docModel } = parseOdtDocument(data);
 				return { path: filePath, mtime, size, family: "word", title: docModel.outline[0]?.title ?? fallbackTitle, sections: buildLegacyDocSections(docModel) };
 			}
 			const prepared = await prepareDocxPackage(data, { extension, fileName: filePath.split("/").pop() ?? filePath });
@@ -310,9 +356,11 @@ export class WordFormatAdapter implements FormatRendererAdapter {
 		}
 	}
 
-	private renderLegacyDoc(context: FormatRenderContext): FormatRenderSession {
-		const docModel = parseLegacyDoc(new Uint8Array(context.data));
-		const report = createEmptySanitizationReport();
+	private renderParsedWordDocument(
+		context: FormatRenderContext,
+		docModel: LegacyDocDocument,
+		report: SanitizationReport
+	): FormatRenderSession {
 		context.onSanitizationReport?.(report);
 		const doc = context.containerEl.ownerDocument;
 		clearElement(context.containerEl);
@@ -323,6 +371,9 @@ export class WordFormatAdapter implements FormatRendererAdapter {
 		renderLegacyDocToDom(docModel, contentEl, {
 			doc,
 			createObjectUrl: (image) => {
+				if (docModel.sourceKind === "odt") {
+					return createSafeMediaUrl(image.data, image.mimeType, blobUrls);
+				}
 				const { bytes, mimeType } = transcodeOfficeImage(image.data, image.ext, image.mimeType);
 				return createSafeMediaUrl(bytes, mimeType, blobUrls);
 			},
@@ -467,4 +518,5 @@ export {
 	type WordSmartArtPlaceholder,
 } from "./docx-preprocessor";
 export { hydrateWordMarkers, type WordHydrationOptions, type WordHydrationStats } from "./marker-hydrator";
+export { parseOdtDocument, type ParsedOdtResult } from "./odt-parser";
 export { WordRenderSession, type WordSessionInit } from "./word-session";

@@ -1,8 +1,8 @@
 export type OfficeFormatFamily = "word" | "ppt" | "excel" | "hwp" | "tiff";
 
-export type WordExtension = "docx" | "docm" | "dotx" | "dotm" | "doc";
-export type PptExtension = "pptx" | "pptm" | "ppsx" | "potx" | "potm" | "ppt";
-export type ExcelExtension = "xlsx" | "xlsm" | "xltx" | "xltm" | "xls" | "csv" | "tsv";
+export type WordExtension = "docx" | "docm" | "dotx" | "dotm" | "doc" | "rtf" | "odt";
+export type PptExtension = "pptx" | "pptm" | "ppsx" | "potx" | "potm" | "ppt" | "odp";
+export type ExcelExtension = "xlsx" | "xlsm" | "xltx" | "xltm" | "xls" | "ods" | "csv" | "tsv";
 export type HwpExtension = "hwp" | "hwpx";
 export type TiffExtension = "tif" | "tiff";
 
@@ -17,9 +17,9 @@ export type ViewerThemeMode = "original" | "smart-dark";
 export type WordLayoutMode = "page" | "continuous";
 
 export const FAMILY_EXTENSIONS: Readonly<Record<OfficeFormatFamily, readonly OfficeExtension[]>> = {
-	word: ["docx", "docm", "dotx", "dotm", "doc"],
-	ppt: ["pptx", "pptm", "ppsx", "potx", "potm", "ppt"],
-	excel: ["xlsx", "xlsm", "xltx", "xltm", "xls", "csv", "tsv"],
+	word: ["docx", "docm", "dotx", "dotm", "doc", "rtf", "odt"],
+	ppt: ["pptx", "pptm", "ppsx", "potx", "potm", "ppt", "odp"],
+	excel: ["xlsx", "xlsm", "xltx", "xltm", "xls", "ods", "csv", "tsv"],
 	hwp: ["hwp", "hwpx"],
 	tiff: ["tif", "tiff"],
 };

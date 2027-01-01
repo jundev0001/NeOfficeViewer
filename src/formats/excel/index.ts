@@ -29,7 +29,7 @@ import {
 } from "./excel-utils";
 import { loadExcelWorkbook, type ParsedWorkbookModel } from "./workbook-loader";
 
-const EXCEL_EXTENSIONS: readonly ExcelExtension[] = ["xlsx", "xlsm", "xltx", "xltm", "xls", "csv", "tsv"];
+const EXCEL_EXTENSIONS: readonly ExcelExtension[] = ["xlsx", "xlsm", "xltx", "xltm", "xls", "ods", "csv", "tsv"];
 const EMBED_MAX_ROWS = 50;
 const EMBED_MAX_COLS = 20;
 const INDEX_MAX_ROWS = 5000;
@@ -294,6 +294,7 @@ export {
 	type SheetChartAsset,
 	type SheetImageAsset,
 } from "./excel-utils";
+export { loadOdsWorkbook } from "./ods-loader";
 export { VirtualExcelGrid, type VirtualGridCallbacks } from "./virtual-grid";
 export {
 	decryptExcelBytesIfNeeded,

@@ -4,8 +4,10 @@ import { unzipSync, zipSync } from "fflate";
 import UTIF from "utif2";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	CorruptedDocumentError,
 	createEmptySanitizationReport,
 	parseEmbedSubpath,
+	PasswordRequiredError,
 	type FormatRenderContext,
 	type SanitizationReport,
 } from "../src/contracts/types";
@@ -15,6 +17,7 @@ import {
 } from "../src/core/ooxml";
 import {
 	extractDocxCommentsFromXml,
+	parseOdtDocument,
 	prepareDocxPackage,
 	wordFormatAdapter,
 	WordRenderSession,
@@ -1813,5 +1816,773 @@ describe("Word Viewer Suite (.docx / .docm)", () => {
 		expect(withoutChanges.rootEl.querySelector(".ne-word-changes-toggle")).toBeNull();
 		expect(withoutChanges.rootEl.querySelector(".ne-word-meta-bar")).toBeNull();
 		withoutChanges.session.destroy();
+	});
+});
+
+const VALID_1X1_PNG_BASE64 =
+	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+function decodeBase64Bytes(base64: string): Uint8Array {
+	const binary = atob(base64);
+	const out = new Uint8Array(binary.length);
+	for (let i = 0; i < binary.length; i += 1) {
+		out[i] = binary.charCodeAt(i);
+	}
+	return out;
+}
+
+function buildSyntheticRtf(options?: { withBomAndWhitespace?: boolean }): Uint8Array {
+	const rtfBody = [
+		"{\\rtf1\\ansi\\ansicpg949\\deff0",
+		"{\\fonttbl{\\f0 Malgun Gothic;}}",
+		"\\pard\\s1\\fs36\\b Quarterly Summary\\par",
+		"\\pard\\plain Normal \\b bold phrase\\b0  and \\i italic phrase\\i0  with Korean \\u54620?\\u44544? token.\\par",
+		"\\pard\\s2\\fs28\\b Action Items\\par",
+		"\\pard\\plain \\u8226? First bullet token item\\par",
+		"\\pard\\plain \\u8226? Second bullet item\\par",
+		"\\trowd\\intbl Metric\\cell Score\\cell\\row",
+		"\\trowd\\intbl Recall\\cell 98.4%\\cell\\row",
+		"\\pard\\plain Final note with token.\\par",
+		"}",
+	].join("\r\n");
+	const bodyBytes = utf8Encoder.encode(rtfBody);
+	if (options?.withBomAndWhitespace === false) {
+		return bodyBytes;
+	}
+	const preamble = new Uint8Array([0xef, 0xbb, 0xbf, 0x20, 0x09, 0x0d, 0x0a]);
+	return concatBytes(preamble, bodyBytes);
+}
+
+function buildSyntheticOdt(options?: {
+	withMacros?: "python" | "basic";
+	encrypted?: boolean;
+	omitContentXml?: boolean;
+	invalidBody?: boolean;
+}): Uint8Array {
+	const encryptionXml = options?.encrypted
+		? `
+    <manifest:encryption-data manifest:checksum-type="SHA1/1K" manifest:checksum="abc=">
+      <manifest:algorithm manifest:algorithm-name="http://www.w3.org/2001/04/xmlenc#aes256-cbc" manifest:initialisation-vector="def="/>
+    </manifest:encryption-data>`
+		: "";
+
+	const manifestXml = `<?xml version="1.0" encoding="UTF-8"?>
+<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0">
+  <manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.text"/>
+  <manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml">${encryptionXml}
+  </manifest:file-entry>
+  <manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/>
+  <manifest:file-entry manifest:full-path="Pictures/diagram.png" manifest:media-type="image/png"/>
+</manifest:manifest>`;
+
+	const stylesXml = `<?xml version="1.0" encoding="UTF-8"?>
+<office:document-styles
+  xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+  xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
+  xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+  <office:font-face-decls>
+    <style:font-face style:name="BodySerif" svg:font-family="'Liberation Serif'"/>
+    <style:font-face style:name="AccentSans" svg:font-family="'Noto Sans KR'"/>
+  </office:font-face-decls>
+  <office:styles>
+    <style:style style:name="BaseBody" style:family="paragraph">
+      <style:paragraph-properties fo:text-align="justify" fo:margin-left="0.5in" fo:margin-top="6pt" fo:margin-bottom="8pt"/>
+      <style:text-properties style:font-name="BodySerif" fo:font-size="11pt" fo:color="#1a2b3c" fo:font-weight="bold"/>
+    </style:style>
+    <style:style style:name="LeadParagraph" style:family="paragraph" style:parent-style-name="BaseBody">
+      <style:paragraph-properties fo:text-align="center"/>
+      <style:text-properties fo:font-weight="normal" fo:font-style="italic"/>
+    </style:style>
+    <style:style style:name="PlainBody" style:family="paragraph">
+      <style:paragraph-properties fo:text-align="justify"/>
+      <style:text-properties style:font-name="BodySerif" fo:font-size="11pt" fo:color="#1a2b3c"/>
+    </style:style>
+    <style:style style:name="BaseHighlight" style:family="text">
+      <style:text-properties fo:font-weight="bold" fo:color="#cc2244" style:font-name="AccentSans"/>
+    </style:style>
+    <style:style style:name="ChildHighlight" style:family="text" style:parent-style-name="BaseHighlight">
+      <style:text-properties fo:font-style="italic" style:text-underline-style="solid" style:text-line-through-style="solid"/>
+    </style:style>
+    <style:style style:name="SuperText" style:family="text">
+      <style:text-properties style:text-position="super 58%"/>
+    </style:style>
+    <style:style style:name="SubText" style:family="text">
+      <style:text-properties style:text-position="sub 58%"/>
+    </style:style>
+    <style:style style:name="LinkStyle" style:family="text">
+      <style:text-properties style:text-underline-style="solid" fo:color="#0055cc"/>
+    </style:style>
+    <text:list-style style:name="NumberedList">
+      <text:list-level-style-number text:level="1" style:num-format="1"/>
+      <text:list-level-style-bullet text:level="2" text:bullet-char="•"/>
+    </text:list-style>
+    <text:list-style style:name="BulletList">
+      <text:list-level-style-bullet text:level="1" text:bullet-char="◦"/>
+    </text:list-style>
+  </office:styles>
+</office:document-styles>`;
+
+	const contentBodyXml = options?.invalidBody
+		? `<office:spreadsheet/>`
+		: `<office:text>
+      <text:h text:outline-level="1">Architecture Overview</text:h>
+      <text:p text:style-name="LeadParagraph">Centered inherited lead paragraph with keyword alpha.</text:p>
+      <text:p text:style-name="PlainBody">Rich inline: <text:span text:style-name="ChildHighlight">styled combo</text:span>, E=mc<text:span text:style-name="SuperText">2</text:span> and H<text:span text:style-name="SubText">2</text:span>O.<text:s text:c="3"/>Spaced<text:tab/>Tabbed<text:line-break/>Next line with <text:a xlink:type="simple" xlink:href="https://docs.example.org/spec" text:style-name="LinkStyle">spec link</text:a>.</text:p>
+      <text:h text:outline-level="2">Implementation Details</text:h>
+      <text:list text:style-name="NumberedList">
+        <text:list-item>
+          <text:p>First ordered step with keyword alpha</text:p>
+          <text:list>
+            <text:list-item><text:p>Nested bullet one</text:p></text:list-item>
+            <text:list-item><text:p>Nested bullet two</text:p></text:list-item>
+          </text:list>
+        </text:list-item>
+        <text:list-item>
+          <text:p>Second ordered step</text:p>
+          <text:list text:style-name="BulletList">
+            <text:list-item><text:p>Custom bullet child</text:p></text:list-item>
+          </text:list>
+        </text:list-item>
+      </text:list>
+      <table:table table:name="MetricsTable">
+        <table:table-header-rows>
+          <table:table-row>
+            <table:table-cell><text:p>Component</text:p></table:table-cell>
+            <table:table-cell table:number-columns-repeated="2"><text:p>Score</text:p></table:table-cell>
+            <table:table-cell table:number-columns-repeated="32"/>
+          </table:table-row>
+        </table:table-header-rows>
+        <table:table-row>
+          <table:table-cell><text:p>Parser</text:p></table:table-cell>
+          <table:table-cell><text:p>99%</text:p></table:table-cell>
+          <table:table-cell><text:p>Pass</text:p></table:table-cell>
+        </table:table-row>
+        <table:table-row>
+          <table:table-cell><text:p>Sparse</text:p></table:table-cell>
+          <table:table-cell table:number-columns-repeated="2"/>
+          <table:table-cell><text:p>Tail</text:p></table:table-cell>
+        </table:table-row>
+      </table:table>
+      <text:p>
+        <draw:frame draw:name="DiagramFrame" svg:width="3in" svg:height="1.5in">
+          <draw:image xlink:href="Pictures/diagram.png" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/>
+          <svg:title>System Diagram</svg:title>
+        </draw:frame>
+      </text:p>
+      <text:p>
+        <draw:frame draw:name="TrackerFrame" svg:width="1pt" svg:height="1pt">
+          <draw:image xlink:href="https://evil.example/tracker.png" xlink:type="simple"/>
+        </draw:frame>
+      </text:p>
+      <text:h text:outline-level="1">Conclusion</text:h>
+      <text:p>Final concluding paragraph excluded from earlier heading embeds.</text:p>
+    </office:text>`;
+
+	const contentXml = `<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content
+  xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+  xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+  xmlns:xlink="http://www.w3.org/1999/xlink"
+  xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0">
+  <office:body>
+    ${contentBodyXml}
+  </office:body>
+</office:document-content>`;
+
+	const entries: Record<string, Uint8Array> = {
+		mimetype: utf8Encoder.encode("application/vnd.oasis.opendocument.text"),
+		"META-INF/manifest.xml": utf8Encoder.encode(manifestXml),
+		"styles.xml": utf8Encoder.encode(stylesXml),
+		"Pictures/diagram.png": decodeBase64Bytes(VALID_1X1_PNG_BASE64),
+	};
+	if (!options?.omitContentXml) {
+		entries["content.xml"] = utf8Encoder.encode(contentXml);
+	}
+	if (options?.withMacros === "python") {
+		entries["Scripts/python/evil.py"] = utf8Encoder.encode("print('macro')\n");
+	} else if (options?.withMacros === "basic") {
+		entries["Basic/Standard/Module1.xba"] = utf8Encoder.encode("<script:module/>");
+	}
+	return zipSync(entries, { level: 6 });
+}
+
+describe("Word Viewer Suite (.rtf)", () => {
+	let hostEl: HTMLElement;
+
+	beforeEach(() => {
+		hostEl = document.createElement("div");
+		document.body.appendChild(hostEl);
+	});
+
+	afterEach(() => {
+		hostEl.remove();
+		clearAllSharedDocumentCaches();
+		vi.restoreAllMocks();
+	});
+
+	it("renders RTF with UTF-8 BOM, leading whitespace, title styling, bold/italic, Korean Unicode escapes, bullets, table, search, Markdown, and index data", async () => {
+		expect(wordFormatAdapter.extensions).toContain("rtf");
+		const rtfBytes = buildSyntheticRtf({ withBomAndWhitespace: true });
+
+		const session = await wordFormatAdapter.render(
+			makeWordContext(hostEl, rtfBytes, {
+				filePath: "notes/summary.rtf",
+				fileName: "summary.rtf",
+				extension: "rtf",
+			})
+		);
+		expect(session).toBeInstanceOf(WordRenderSession);
+
+		const article = hostEl.querySelector<HTMLElement>("article.ne-legacy-doc");
+		expect(article).not.toBeNull();
+		expect(article?.getAttribute("data-source-kind")).toBe("rtf");
+
+		// No stray BOM mojibake rendered into DOM
+		const renderedText = article?.textContent ?? "";
+		expect(renderedText).not.toContain("ï»¿");
+		expect(renderedText).toContain("Quarterly Summary");
+		expect(renderedText).toContain("한글");
+		expect(renderedText).not.toContain("한?글?");
+
+		// Heading/title styling (\s1\fs36\b -> h1 with 18pt sized strong run)
+		const h1 = hostEl.querySelector<HTMLElement>("h1[data-heading-id='quarterly-summary']");
+		expect(h1).not.toBeNull();
+		expect(h1?.querySelector("strong")?.textContent).toBe("Quarterly Summary");
+		const sizedHeadingRun = h1?.querySelector<HTMLElement>(".ne-legacy-run--sized");
+		expect(sizedHeadingRun?.style.getPropertyValue("--ne-run-size")).toBe("18pt");
+
+		// Bold and italic runs rendered cleanly
+		const strongTexts = Array.from(hostEl.querySelectorAll("strong")).map((el) => el.textContent);
+		const emTexts = Array.from(hostEl.querySelectorAll("em")).map((el) => el.textContent);
+		expect(strongTexts).toContain("bold phrase");
+		expect(emTexts).toContain("italic phrase");
+
+		// Bullet items and table rendered
+		expect(renderedText).toContain("• First bullet token item");
+		expect(renderedText).toContain("• Second bullet item");
+		const table = hostEl.querySelector("table.ne-legacy-table");
+		expect(table).not.toBeNull();
+		expect(Array.from(table?.querySelectorAll("th") ?? []).map((el) => el.textContent)).toEqual([
+			"Metric",
+			"Score",
+		]);
+		expect(Array.from(table?.querySelectorAll("td") ?? []).map((el) => el.textContent)).toEqual([
+			"Recall",
+			"98.4%",
+		]);
+
+		// Outline & TOC navigation
+		const outline = session.getOutline();
+		expect(outline.map((o) => ({ title: o.title, level: o.level }))).toEqual([
+			{ title: "Quarterly Summary", level: 1 },
+			{ title: "Action Items", level: 2 },
+		]);
+		expect(session.navigateTo({ kind: "heading", heading: "action-items" })).toBe(true);
+		expect((session as WordRenderSession).getActiveHeadingId()).toBe("action-items");
+
+		// Search hit highlighting and match navigation
+		const matches = session.search("token");
+		expect(matches).toHaveLength(3);
+		session.highlightMatch(0);
+		let hits = Array.from(hostEl.querySelectorAll<HTMLElement>(".ne-word-search-hit"));
+		expect(hits).toHaveLength(3);
+		expect(hits[0]?.classList.contains("is-active")).toBe(true);
+		expect(hits[1]?.classList.contains("is-active")).toBe(false);
+
+		session.highlightMatch(2);
+		hits = Array.from(hostEl.querySelectorAll<HTMLElement>(".ne-word-search-hit"));
+		expect(hits[0]?.classList.contains("is-active")).toBe(false);
+		expect(hits[2]?.classList.contains("is-active")).toBe(true);
+
+		session.clearSearch();
+		expect(hostEl.querySelectorAll(".ne-word-search-hit")).toHaveLength(0);
+
+		// Markdown export
+		const markdown = await session.toMarkdown();
+		expect(markdown).toContain("# Quarterly Summary");
+		expect(markdown).toContain("**bold phrase**");
+		expect(markdown).toContain("*italic phrase*");
+		expect(markdown).toContain("한글");
+		expect(markdown).toContain("## Action Items");
+		expect(markdown).toContain("• First bullet token item");
+		expect(markdown).toContain("| Metric | Score |");
+		expect(markdown).toContain("| Recall | 98.4% |");
+
+		// Index data extraction
+		const indexed = await wordFormatAdapter.extractIndexData(
+			toArrayBuffer(rtfBytes),
+			"notes/summary.rtf",
+			"rtf",
+			5000,
+			rtfBytes.byteLength
+		);
+		expect(indexed).not.toBeNull();
+		expect(indexed?.family).toBe("word");
+		expect(indexed?.title).toBe("Quarterly Summary");
+		expect(indexed?.sections).toHaveLength(2);
+		expect(indexed?.sections[0]?.locationLabel).toBe("Quarterly Summary");
+		expect(indexed?.sections[0]?.subpath).toBe("#quarterly-summary");
+		expect(indexed?.sections[0]?.text).toContain("한글");
+		expect(indexed?.sections[1]?.locationLabel).toBe("Action Items");
+		expect(indexed?.sections[1]?.subpath).toBe("#action-items");
+		expect(indexed?.sections[1]?.text).toContain("Recall\t98.4%");
+
+		session.destroy();
+		expect(hostEl.querySelector(".ne-word-root")).toBeNull();
+	});
+
+	it("throws CorruptedDocumentError for empty or non-RTF inputs when extension is 'rtf'", async () => {
+		const invalidSamples: Uint8Array[] = [
+			new Uint8Array(0),
+			new Uint8Array([0xef, 0xbb, 0xbf, 0x20, 0x0d, 0x0a]),
+			utf8Encoder.encode("Plain text that is definitely not an RTF file."),
+			new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x00, 0x01, 0x02, 0x03]),
+		];
+
+		for (const sample of invalidSamples) {
+			let caught: unknown;
+			try {
+				await wordFormatAdapter.render(
+					makeWordContext(hostEl, sample, {
+						filePath: "notes/broken.rtf",
+						fileName: "broken.rtf",
+						extension: "rtf",
+					})
+				);
+			} catch (err) {
+				caught = err;
+			}
+			expect(caught).toBeInstanceOf(CorruptedDocumentError);
+			expect((caught as CorruptedDocumentError).format).toBe("rtf");
+
+			const indexed = await wordFormatAdapter.extractIndexData(
+				toArrayBuffer(sample),
+				"notes/broken.rtf",
+				"rtf",
+				1000,
+				sample.byteLength
+			);
+			expect(indexed).toBeNull();
+		}
+	});
+});
+
+describe("Word Viewer Suite (.odt)", () => {
+	let hostEl: HTMLElement;
+
+	beforeEach(() => {
+		hostEl = document.createElement("div");
+		document.body.appendChild(hostEl);
+	});
+
+	afterEach(() => {
+		hostEl.remove();
+		clearAllSharedDocumentCaches();
+		vi.restoreAllMocks();
+	});
+
+	it("parses ODT style inheritance, inline controls, nested lists, repeated table columns, embedded PNG, external tracker blocking, and macro flagging", () => {
+		expect(wordFormatAdapter.extensions).toContain("odt");
+
+		const cleanOdt = buildSyntheticOdt();
+		const parsed = parseOdtDocument(cleanOdt);
+		expect(parsed.document.sourceKind).toBe("odt");
+		expect(parsed.sanitizationReport.macrosStripped).toBe(false);
+		expect(parsed.sanitizationReport.externalTrackingBlocked).toBeGreaterThanOrEqual(1);
+
+		// Outline extracted from <text:h text:outline-level="...">
+		expect(parsed.document.outline.map((o) => ({ title: o.title, level: o.level, id: o.id }))).toEqual([
+			{ title: "Architecture Overview", level: 1, id: "architecture-overview" },
+			{ title: "Implementation Details", level: 2, id: "implementation-details" },
+			{ title: "Conclusion", level: 1, id: "conclusion" },
+		]);
+
+		// Font declarations resolved and collected
+		expect(parsed.document.fonts).toContain("Liberation Serif");
+		expect(parsed.document.fonts).toContain("Noto Sans KR");
+
+		// Parent/child paragraph style inheritance: LeadParagraph overrides alignment & bold, inherits font/color/size/indent
+		const leadPara = parsed.document.blocks.find(
+			(b) => b.kind === "paragraph" && b.runs.some((r) => r.text.includes("Centered inherited lead"))
+		);
+		expect(leadPara?.kind).toBe("paragraph");
+		if (leadPara?.kind === "paragraph") {
+			expect(leadPara.alignment).toBe("center");
+			expect(leadPara.indentLeftPt).toBe(36);
+			expect(leadPara.spaceBeforePt).toBe(6);
+			expect(leadPara.spaceAfterPt).toBe(8);
+			expect(leadPara.runs[0]?.style).toMatchObject({
+				italic: true,
+				color: "#1A2B3C",
+				fontSizePt: 11,
+				fontName: "Liberation Serif",
+			});
+			expect(leadPara.runs[0]?.style.bold).toBeUndefined();
+		}
+
+		// Inline spans (bold+italic+underline+strike+color+font, sup, sub), <text:s text:c="3"/>, <text:tab/>, <text:line-break/>, <text:a>
+		const richPara = parsed.document.blocks.find(
+			(b) => b.kind === "paragraph" && b.runs.some((r) => r.text.includes("styled combo"))
+		);
+		expect(richPara?.kind).toBe("paragraph");
+		if (richPara?.kind === "paragraph") {
+			expect(richPara.alignment).toBe("justify");
+			const prefixRun = richPara.runs.find((r) => r.text.includes("Rich inline:"));
+			expect(prefixRun?.style.bold).toBeUndefined();
+			const comboRun = richPara.runs.find((r) => r.text === "styled combo");
+			expect(comboRun?.style).toMatchObject({
+				bold: true,
+				italic: true,
+				underline: true,
+				strike: true,
+				color: "#CC2244",
+				fontName: "Noto Sans KR",
+				fontSizePt: 11,
+			});
+			const supRun = richPara.runs.find((r) => r.style.script === "sup");
+			const subRun = richPara.runs.find((r) => r.style.script === "sub");
+			expect(supRun?.text).toBe("2");
+			expect(subRun?.text).toBe("2");
+
+			const linkRun = richPara.runs.find((r) => r.text === "spec link");
+			expect(linkRun?.style).toMatchObject({
+				underline: true,
+				color: "#0055CC",
+			});
+
+			const fullText = richPara.runs.map((r) => r.text).join("");
+			expect(fullText).toContain("O.   Spaced\tTabbed\nNext line with spec link.");
+		}
+
+		// Nested ordered + unordered lists
+		const listBlock = parsed.document.blocks.find((b) => b.kind === "list");
+		expect(listBlock?.kind).toBe("list");
+		if (listBlock?.kind === "list") {
+			expect(listBlock.ordered).toBe(true);
+			expect(
+				listBlock.items.map((item) => ({
+					level: item.level,
+					ordered: item.ordered,
+					marker: item.marker,
+					text: item.runs.map((r) => r.text).join(""),
+				}))
+			).toEqual([
+				{ level: 0, ordered: true, marker: undefined, text: "First ordered step with keyword alpha" },
+				{ level: 1, ordered: false, marker: "•", text: "Nested bullet one" },
+				{ level: 1, ordered: false, marker: "•", text: "Nested bullet two" },
+				{ level: 0, ordered: true, marker: undefined, text: "Second ordered step" },
+				{ level: 1, ordered: false, marker: "◦", text: "Custom bullet child" },
+			]);
+		}
+
+		// Table header rows and table:number-columns-repeated expansion + trailing empty trim
+		const tableBlock = parsed.document.blocks.find((b) => b.kind === "table");
+		expect(tableBlock?.kind).toBe("table");
+		if (tableBlock?.kind === "table") {
+			expect(tableBlock.rows).toHaveLength(3);
+			expect(tableBlock.rows[0]?.isHeader).toBe(true);
+			expect(
+				tableBlock.rows[0]?.cells.map((c) => c.paragraphs.map((p) => p.runs.map((r) => r.text).join("")).join(" "))
+			).toEqual(["Component", "Score", "Score"]);
+			expect(tableBlock.rows[1]?.isHeader).toBeUndefined();
+			expect(
+				tableBlock.rows[1]?.cells.map((c) => c.paragraphs.map((p) => p.runs.map((r) => r.text).join("")).join(" "))
+			).toEqual(["Parser", "99%", "Pass"]);
+			expect(
+				tableBlock.rows[2]?.cells.map((c) => c.paragraphs.map((p) => p.runs.map((r) => r.text).join("")).join(" "))
+			).toEqual(["Sparse", "", "", "Tail"]);
+		}
+
+		// Embedded 1x1 PNG extracted; external tracker blocked (not added to images)
+		expect(parsed.document.images).toHaveLength(1);
+		expect(parsed.document.images[0]?.mimeType).toBe("image/png");
+		expect(parsed.document.images[0]?.ext).toBe("png");
+		expect(Array.from(parsed.document.images[0]?.data.subarray(0, 4) ?? [])).toEqual([0x89, 0x50, 0x4e, 0x47]);
+
+		// Macro entries flag macrosStripped === true
+		const pythonMacroOdt = buildSyntheticOdt({ withMacros: "python" });
+		expect(parseOdtDocument(pythonMacroOdt).sanitizationReport.macrosStripped).toBe(true);
+		const basicMacroOdt = buildSyntheticOdt({ withMacros: "basic" });
+		expect(parseOdtDocument(basicMacroOdt).sanitizationReport.macrosStripped).toBe(true);
+	});
+
+	it("renders ODT with outline, layout toggle, search, Markdown, blob URL lifecycle, #Heading embed, sanitization, and index data", async () => {
+		const origCreateDesc = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+		const origRevokeDesc = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
+		let seq = 0;
+		const createdUrls: string[] = [];
+		const revokedUrls: string[] = [];
+
+		Object.defineProperty(URL, "createObjectURL", {
+			configurable: true,
+			writable: true,
+			value: vi.fn(() => {
+				seq += 1;
+				const url = `blob:ne-office-odt-${seq}`;
+				createdUrls.push(url);
+				return url;
+			}),
+		});
+		Object.defineProperty(URL, "revokeObjectURL", {
+			configurable: true,
+			writable: true,
+			value: vi.fn((url: string) => {
+				revokedUrls.push(url);
+			}),
+		});
+
+		try {
+			const odtBytes = buildSyntheticOdt({ withMacros: "python" });
+			let reportedSanitization: SanitizationReport | undefined;
+
+			const session = await wordFormatAdapter.render(
+				makeWordContext(hostEl, odtBytes, {
+					filePath: "docs/architecture.odt",
+					fileName: "architecture.odt",
+					extension: "odt",
+					onSanitizationReport: (report) => {
+						reportedSanitization = report;
+					},
+				})
+			);
+			expect(session).toBeInstanceOf(WordRenderSession);
+			expect(reportedSanitization?.externalTrackingBlocked).toBeGreaterThanOrEqual(1);
+			expect(reportedSanitization?.macrosStripped).toBe(true);
+			expect(session.sanitizationReport?.externalTrackingBlocked).toBeGreaterThanOrEqual(1);
+			expect(session.sanitizationReport?.macrosStripped).toBe(true);
+
+			// DOM structure & inline styles
+			const article = hostEl.querySelector<HTMLElement>("article.ne-legacy-doc");
+			expect(article?.getAttribute("data-source-kind")).toBe("odt");
+			expect(hostEl.querySelector("p.ne-legacy-align-center")).not.toBeNull();
+			expect(hostEl.querySelector("strong em u s")?.textContent).toBe("styled combo");
+			expect(hostEl.querySelector("sup")?.textContent).toBe("2");
+			expect(hostEl.querySelector("sub")?.textContent).toBe("2");
+			expect(hostEl.querySelector("br")).not.toBeNull();
+
+			// Nested list rendered with data-list-level
+			expect(hostEl.querySelector("ol.ne-legacy-list")).not.toBeNull();
+			expect(hostEl.querySelectorAll("li.ne-legacy-list-item[data-list-level='1']")).toHaveLength(3);
+
+			// Table rendered with header cells and expanded columns
+			const headerCells = Array.from(hostEl.querySelectorAll("table.ne-legacy-table th")).map((el) => el.textContent);
+			expect(headerCells).toEqual(["Component", "Score", "Score"]);
+
+			// Embedded PNG uses blob URL and zero external https:// images exist in DOM
+			const imgs = Array.from(hostEl.querySelectorAll<HTMLImageElement>("img"));
+			expect(imgs).toHaveLength(1);
+			expect(imgs[0]?.getAttribute("src")).toBe("blob:ne-office-odt-1");
+			expect(imgs[0]?.getAttribute("alt")).toBe("System Diagram");
+			expect(imgs[0]?.classList.contains("ne-preserve-color")).toBe(true);
+			expect(hostEl.querySelectorAll("img[src^='https://'], img[src^='http://']")).toHaveLength(0);
+			expect(createdUrls).toEqual(["blob:ne-office-odt-1"]);
+
+			// Outline & TOC interaction
+			const outline = session.getOutline();
+			expect(outline.map((o) => o.title)).toEqual([
+				"Architecture Overview",
+				"Implementation Details",
+				"Conclusion",
+			]);
+			const tocButtons = hostEl.querySelectorAll<HTMLButtonElement>(".ne-word-toc-item");
+			expect(tocButtons).toHaveLength(3);
+			tocButtons[1]?.click();
+			expect((session as WordRenderSession).getActiveHeadingId()).toBe("implementation-details");
+
+			// Layout toggle (page <-> continuous)
+			const rootEl = hostEl.querySelector<HTMLElement>(".ne-word-root");
+			expect(rootEl?.classList.contains("ne-word-layout-page")).toBe(true);
+			session.setLayoutMode?.("continuous");
+			expect(rootEl?.classList.contains("ne-word-layout-continuous")).toBe(true);
+			expect(rootEl?.classList.contains("ne-word-layout-page")).toBe(false);
+			expect(rootEl?.getAttribute("data-word-layout")).toBe("continuous");
+			session.setLayoutMode?.("page");
+			expect(rootEl?.classList.contains("ne-word-layout-page")).toBe(true);
+
+			// Search highlighting & match navigation
+			const matches = session.search("keyword alpha");
+			expect(matches).toHaveLength(2);
+			session.highlightMatch(0);
+			let hits = Array.from(hostEl.querySelectorAll<HTMLElement>(".ne-word-search-hit"));
+			expect(hits[0]?.classList.contains("is-active")).toBe(true);
+			expect(hits[1]?.classList.contains("is-active")).toBe(false);
+			session.highlightMatch(1);
+			hits = Array.from(hostEl.querySelectorAll<HTMLElement>(".ne-word-search-hit"));
+			expect(hits[0]?.classList.contains("is-active")).toBe(false);
+			expect(hits[1]?.classList.contains("is-active")).toBe(true);
+			session.clearSearch();
+			expect(hostEl.querySelectorAll(".ne-word-search-hit")).toHaveLength(0);
+
+			// Markdown export
+			const markdown = await session.toMarkdown();
+			expect(markdown).toContain("# Architecture Overview");
+			expect(markdown).toContain("## Implementation Details");
+			expect(markdown).toContain("***styled combo***");
+			expect(markdown).toContain("<sup>2</sup>");
+			expect(markdown).toContain("<sub>2</sub>");
+			expect(markdown).toContain("1. First ordered step with keyword alpha");
+			expect(markdown).toContain("  - Nested bullet one");
+			expect(markdown).toContain("| Component | Score | Score |");
+			expect(markdown).toContain("![System Diagram](odt-img-1.png)");
+			expect(markdown).not.toContain("evil.example");
+
+			// Destroy revokes all created Blob URLs and detaches DOM
+			session.destroy();
+			expect(revokedUrls).toEqual(["blob:ne-office-odt-1"]);
+			expect(hostEl.querySelector(".ne-word-root")).toBeNull();
+
+			// Heading embed slices requested heading section and excludes later peer headings
+			const embedHost = document.createElement("div");
+			document.body.appendChild(embedHost);
+			try {
+				const embedSession = await wordFormatAdapter.renderEmbed({
+					...makeWordContext(embedHost, odtBytes, {
+						filePath: "docs/architecture.odt",
+						fileName: "architecture.odt",
+						extension: "odt",
+					}),
+					target: { kind: "heading", heading: "Implementation Details" },
+				});
+				expect(embedHost.querySelector(".ne-word-root")?.classList.contains("ne-word-embed")).toBe(true);
+				expect(embedHost.querySelector(".ne-word-meta-bar")).toBeNull();
+				const embedText = embedHost.textContent ?? "";
+				expect(embedText).toContain("Implementation Details");
+				expect(embedText).toContain("First ordered step with keyword alpha");
+				expect(embedText).toContain("Parser");
+				expect(embedText).not.toContain("Architecture Overview");
+				expect(embedText).not.toContain("Conclusion");
+				expect(embedText).not.toContain("Final concluding paragraph");
+				expect(embedHost.querySelectorAll("img[src^='https://']")).toHaveLength(0);
+				embedSession.destroy();
+				expect(revokedUrls).toContain("blob:ne-office-odt-2");
+
+				// Top-level heading embed includes nested H2 subsections and stops at the next H1
+				const topEmbedSession = await wordFormatAdapter.renderEmbed({
+					...makeWordContext(embedHost, odtBytes, {
+						filePath: "docs/architecture.odt",
+						fileName: "architecture.odt",
+						extension: "odt",
+					}),
+					target: { kind: "heading", heading: "Architecture Overview" },
+				});
+				const topEmbedText = embedHost.textContent ?? "";
+				expect(topEmbedText).toContain("Architecture Overview");
+				expect(topEmbedText).toContain("Implementation Details");
+				expect(topEmbedText).not.toContain("Conclusion");
+				topEmbedSession.destroy();
+				expect(revokedUrls).toContain("blob:ne-office-odt-3");
+			} finally {
+				embedHost.remove();
+			}
+
+			// Index data extraction
+			const indexed = await wordFormatAdapter.extractIndexData(
+				toArrayBuffer(odtBytes),
+				"docs/architecture.odt",
+				"odt",
+				9000,
+				odtBytes.byteLength
+			);
+			expect(indexed).not.toBeNull();
+			expect(indexed?.family).toBe("word");
+			expect(indexed?.title).toBe("Architecture Overview");
+			expect(indexed?.sections).toHaveLength(3);
+			expect(indexed?.sections[0]?.locationLabel).toBe("Architecture Overview");
+			expect(indexed?.sections[0]?.subpath).toBe("#architecture-overview");
+			expect(indexed?.sections[0]?.text).toContain("styled combo");
+			expect(indexed?.sections[1]?.locationLabel).toBe("Implementation Details");
+			expect(indexed?.sections[1]?.subpath).toBe("#implementation-details");
+			expect(indexed?.sections[1]?.text).toContain("Nested bullet one");
+			expect(indexed?.sections[1]?.text).toContain("Parser\t99%\tPass");
+			expect(indexed?.sections[2]?.locationLabel).toBe("Conclusion");
+			expect(indexed?.sections[2]?.subpath).toBe("#conclusion");
+		} finally {
+			if (origCreateDesc) {
+				Object.defineProperty(URL, "createObjectURL", origCreateDesc);
+			} else {
+				delete (URL as unknown as Record<string, unknown>)["createObjectURL"];
+			}
+			if (origRevokeDesc) {
+				Object.defineProperty(URL, "revokeObjectURL", origRevokeDesc);
+			} else {
+				delete (URL as unknown as Record<string, unknown>)["revokeObjectURL"];
+			}
+		}
+	});
+
+	it("throws PasswordRequiredError for encrypted .odt packages", async () => {
+		const encryptedOdt = buildSyntheticOdt({ encrypted: true });
+
+		let parseErr: unknown;
+		try {
+			parseOdtDocument(encryptedOdt);
+		} catch (err) {
+			parseErr = err;
+		}
+		expect(parseErr).toBeInstanceOf(PasswordRequiredError);
+		expect((parseErr as PasswordRequiredError).format).toBe("odt");
+		expect((parseErr as PasswordRequiredError).reason).toBe("unsupported-encryption");
+
+		await expect(
+			wordFormatAdapter.render(
+				makeWordContext(hostEl, encryptedOdt, {
+					filePath: "docs/locked.odt",
+					fileName: "locked.odt",
+					extension: "odt",
+				})
+			)
+		).rejects.toThrow(PasswordRequiredError);
+
+		const indexed = await wordFormatAdapter.extractIndexData(
+			toArrayBuffer(encryptedOdt),
+			"docs/locked.odt",
+			"odt",
+			1000,
+			encryptedOdt.byteLength
+		);
+		expect(indexed).toBeNull();
+	});
+
+	it("throws CorruptedDocumentError for non-ZIP bytes, ZIP missing content.xml, or missing office:text", async () => {
+		const corruptedCases: Uint8Array[] = [
+			utf8Encoder.encode("Not a ZIP archive at all"),
+			new Uint8Array(0),
+			buildSyntheticOdt({ omitContentXml: true }),
+			buildSyntheticOdt({ invalidBody: true }),
+		];
+
+		for (const sample of corruptedCases) {
+			let parseErr: unknown;
+			try {
+				parseOdtDocument(sample);
+			} catch (err) {
+				parseErr = err;
+			}
+			expect(parseErr).toBeInstanceOf(CorruptedDocumentError);
+			expect((parseErr as CorruptedDocumentError).format).toBe("odt");
+
+			await expect(
+				wordFormatAdapter.render(
+					makeWordContext(hostEl, sample, {
+						filePath: "docs/corrupt.odt",
+						fileName: "corrupt.odt",
+						extension: "odt",
+					})
+				)
+			).rejects.toThrow(CorruptedDocumentError);
+
+			const indexed = await wordFormatAdapter.extractIndexData(
+				toArrayBuffer(sample),
+				"docs/corrupt.odt",
+				"odt",
+				1000,
+				sample.byteLength
+			);
+			expect(indexed).toBeNull();
+		}
 	});
 });
