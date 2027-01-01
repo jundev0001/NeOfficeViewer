@@ -4,6 +4,7 @@ import { unzipSync, zipSync } from "fflate";
 import UTIF from "utif2";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	createEmptySanitizationReport,
 	parseEmbedSubpath,
 	type FormatRenderContext,
 	type SanitizationReport,
@@ -18,6 +19,7 @@ import {
 	wordFormatAdapter,
 	WordRenderSession,
 } from "../src/formats/word";
+import { extractDocxCommentAnchorsFromXml } from "../src/formats/word/docx-preprocessor";
 import { NeOfficeCacheStore } from "../src/storage/indexeddb-cache";
 import {
 	clearAllSharedDocumentCaches,
@@ -1391,7 +1393,13 @@ describe("Word Viewer Suite (.docx / .docm)", () => {
 		);
 
 		const prepared = await prepareDocxPackage(commentedDocx, { extension: "docx", fileName: "reviewed.docx" });
-		expect(prepared.comments).toEqual(parsedComments);
+		expect(prepared.comments).toEqual([
+			{
+				...parsedComments[0],
+				anchorText: "Benchmark results table ready for sign-off.",
+			},
+			parsedComments[1],
+		]);
 
 		const session = await wordFormatAdapter.render(
 			makeWordContext(hostEl, commentedDocx, { filePath: "docs/reviewed.docx", fileName: "reviewed.docx" })
@@ -1421,10 +1429,18 @@ describe("Word Viewer Suite (.docx / .docm)", () => {
 		expect(items[0]?.querySelector(".ne-word-comment-text")?.textContent).toBe("Please verify final benchmark numbers.");
 		expect(items[0]?.textContent).not.toContain("OBSOLETE METRIC");
 		expect(items[0]?.textContent).not.toContain("MOVED DRAFT");
+		const jumpBtn0 = items[0]?.querySelector<HTMLButtonElement>(".ne-word-comment-jump");
+		expect(jumpBtn0).not.toBeNull();
+		expect(jumpBtn0?.getAttribute("aria-label")).toBe("Jump to commented text");
+		jumpBtn0?.click();
+		const highlighted = hostEl.querySelector<HTMLElement>(".ne-word-comment-anchor-highlight");
+		expect(highlighted).not.toBeNull();
+		expect(highlighted?.textContent).toContain("Benchmark results table ready for sign-off.");
 
 		expect(items[1]?.querySelector(".ne-word-comment-author")?.textContent).toBe("Bob");
 		expect(items[1]?.querySelector(".ne-word-comment-date")?.textContent).toBe("2026-04-16");
 		expect(items[1]?.querySelector(".ne-word-comment-text")?.textContent).toBe("Looks good overall.\nAdd unit labels to table 1.");
+		expect(items[1]?.querySelector(".ne-word-comment-jump")).toBeNull();
 		expect(panelEl?.textContent).not.toContain("ENTIRELY REMOVED COMMENT");
 
 		toggleBtn?.click();
@@ -1578,5 +1594,224 @@ describe("Word Viewer Suite (.docx / .docm)", () => {
 		} finally {
 			promptHost.remove();
 		}
+	});
+
+	it("extracts comment anchors from word/document.xml for range starts and point references while skipping deleted text", () => {
+		expect(extractDocxCommentAnchorsFromXml("").size).toBe(0);
+		expect(extractDocxCommentAnchorsFromXml("<not-xml").size).toBe(0);
+
+		const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p>
+      <w:commentRangeStart w:id="0"/>
+      <w:r><w:t xml:space="preserve">Quarterly revenue </w:t></w:r>
+      <w:del w:id="10" w:author="Editor"><w:r><w:delText>OLD DRAFT </w:delText></w:r></w:del>
+      <w:moveFrom w:id="11" w:author="Editor"><w:r><w:t>MOVED AWAY </w:t></w:r></w:moveFrom>
+      <w:ins w:id="12" w:author="Editor"><w:r><w:t>exceeded forecast</w:t></w:r></w:ins>
+      <w:commentRangeEnd w:id="0"/>
+      <w:r><w:commentReference w:id="0"/></w:r>
+    </w:p>
+    <w:p>
+      <w:r><w:t>Point comment paragraph without range tags.</w:t></w:r>
+      <w:r><w:commentReference w:id="1"/></w:r>
+    </w:p>
+    <w:p>
+      <w:commentRangeStart w:id="2"/>
+      <w:del w:id="13" w:author="Editor"><w:r><w:delText>DELETED FIRST PARAGRAPH</w:delText></w:r></w:del>
+    </w:p>
+    <w:p>
+      <w:r><w:t>First non-empty paragraph in multi-paragraph range.</w:t></w:r>
+      <w:commentRangeEnd w:id="2"/>
+    </w:p>
+    <w:tbl>
+      <w:tr>
+        <w:tc>
+          <w:p>
+            <w:commentRangeStart w:id="3"/>
+            <w:r><w:t>Table cell anchored note.</w:t></w:r>
+            <w:commentRangeEnd w:id="3"/>
+          </w:p>
+        </w:tc>
+      </w:tr>
+    </w:tbl>
+  </w:body>
+</w:document>`;
+
+		const anchors = extractDocxCommentAnchorsFromXml(documentXml);
+		expect(anchors.get("0")).toBe("Quarterly revenue exceeded forecast");
+		expect(anchors.get("1")).toBe("Point comment paragraph without range tags.");
+		expect(anchors.get("2")).toBe("First non-empty paragraph in multi-paragraph range.");
+		expect(anchors.get("3")).toBe("Table cell anchored note.");
+		expect(anchors.size).toBe(4);
+	});
+
+	it("scrolls to and highlights anchored paragraphs when clicking comment jump buttons in WordRenderSession", () => {
+		const rootEl = document.createElement("div");
+		rootEl.className = "ne-word-root";
+		const stageEl = document.createElement("div");
+		stageEl.className = "ne-word-stage";
+		const contentEl = document.createElement("div");
+		contentEl.className = "ne-word-content";
+
+		const p1 = document.createElement("p");
+		p1.append("Quarterly revenue ");
+		const delEl = document.createElement("del");
+		delEl.append("OLD DRAFT ");
+		const insEl = document.createElement("ins");
+		insEl.append("exceeded forecast");
+		p1.append(delEl, insEl);
+
+		const p2 = document.createElement("p");
+		p2.textContent = "Point comment paragraph without range tags.";
+
+		const scrollSpy1 = vi.fn();
+		const scrollSpy2 = vi.fn();
+		p1.scrollIntoView = scrollSpy1;
+		p2.scrollIntoView = scrollSpy2;
+
+		contentEl.append(p1, p2);
+		stageEl.appendChild(contentEl);
+		rootEl.appendChild(stageEl);
+		hostEl.appendChild(rootEl);
+
+		const session = new WordRenderSession({
+			rootEl,
+			stageEl,
+			contentEl,
+			fileName: "anchors.docx",
+			outline: [],
+			comments: [
+				{
+					id: "0",
+					author: "Alice",
+					date: "2026-05-01T10:00:00Z",
+					text: "Confirm final number.",
+					anchorText: "Quarterly revenue exceeded forecast",
+				},
+				{
+					id: "1",
+					author: "Bob",
+					date: "2026-05-02T10:00:00Z",
+					text: "Clarify wording.",
+					anchorText: "Point comment paragraph without range tags.",
+				},
+				{
+					id: "2",
+					author: "Carol",
+					date: "2026-05-03T10:00:00Z",
+					text: "General note without anchor.",
+				},
+			],
+			markdown: "",
+			sanitizationReport: createEmptySanitizationReport(),
+			layoutMode: "page",
+			themeMode: "original",
+			blobUrls: [],
+		});
+
+		const jumpButtons = Array.from(rootEl.querySelectorAll<HTMLButtonElement>(".ne-word-comment-jump"));
+		expect(jumpButtons).toHaveLength(2);
+		expect(jumpButtons[0]?.getAttribute("aria-label")).toBe("Jump to commented text");
+		expect(jumpButtons[1]?.getAttribute("aria-label")).toBe("Jump to commented text");
+
+		// Clicking first comment jump button scrolls & highlights p1 (skipping <del> text when matching)
+		jumpButtons[0]?.click();
+		expect(scrollSpy1).toHaveBeenCalledTimes(1);
+		expect(p1.classList.contains("ne-word-comment-anchor-highlight")).toBe(true);
+		expect(p2.classList.contains("ne-word-comment-anchor-highlight")).toBe(false);
+
+		// Clicking second comment jump button moves highlight cleanly from p1 to p2
+		jumpButtons[1]?.click();
+		expect(scrollSpy2).toHaveBeenCalledTimes(1);
+		expect(p1.classList.contains("ne-word-comment-anchor-highlight")).toBe(false);
+		expect(p2.classList.contains("ne-word-comment-anchor-highlight")).toBe(true);
+		expect(contentEl.querySelectorAll(".ne-word-comment-anchor-highlight")).toHaveLength(1);
+
+		// Unknown or unanchored comment IDs return false cleanly
+		expect(session.jumpToComment("2")).toBe(false);
+		expect(session.jumpToComment("missing")).toBe(false);
+
+		session.destroy();
+		expect(p2.classList.contains("ne-word-comment-anchor-highlight")).toBe(false);
+	});
+
+	it("shows tracked changes toggle only when <ins>/<del> exist and toggles .ne-word-final-view and aria-pressed", () => {
+		const createSessionWithMarkup = (withTrackedChanges: boolean) => {
+			const rootEl = document.createElement("div");
+			rootEl.className = "ne-word-root";
+			const stageEl = document.createElement("div");
+			stageEl.className = "ne-word-stage";
+			const contentEl = document.createElement("div");
+			contentEl.className = "ne-word-content";
+
+			const p = document.createElement("p");
+			p.textContent = "Status: ";
+			if (withTrackedChanges) {
+				const delEl = document.createElement("del");
+				delEl.textContent = "Draft";
+				const insEl = document.createElement("ins");
+				insEl.textContent = "Approved";
+				p.append(delEl, insEl);
+			} else {
+				p.append("Approved");
+			}
+			contentEl.appendChild(p);
+			stageEl.appendChild(contentEl);
+			rootEl.appendChild(stageEl);
+			hostEl.appendChild(rootEl);
+
+			const session = new WordRenderSession({
+				rootEl,
+				stageEl,
+				contentEl,
+				fileName: "changes.docx",
+				outline: [],
+				comments: [],
+				markdown: "",
+				sanitizationReport: createEmptySanitizationReport(),
+				layoutMode: "page",
+				themeMode: "original",
+				blobUrls: [],
+			});
+			return { rootEl, session };
+		};
+
+		// 1. With tracked changes (even with empty outline & comments), meta bar and toggle button appear
+		const withChanges = createSessionWithMarkup(true);
+		const metaBar = withChanges.rootEl.querySelector(".ne-word-meta-bar");
+		expect(metaBar).not.toBeNull();
+		const toggleBtn = withChanges.rootEl.querySelector<HTMLButtonElement>(".ne-word-changes-toggle");
+		expect(toggleBtn).not.toBeNull();
+		expect(toggleBtn?.textContent).toBe("Tracked changes");
+		expect(toggleBtn?.getAttribute("aria-label")).toBe("Toggle tracked changes markup");
+		expect(toggleBtn?.getAttribute("aria-pressed")).toBe("true");
+		expect(withChanges.session.isShowingTrackedChanges()).toBe(true);
+		expect(withChanges.rootEl.classList.contains("ne-word-final-view")).toBe(false);
+
+		// Clicking toggles to Final View (hides markup via .ne-word-final-view)
+		toggleBtn?.click();
+		expect(withChanges.session.isShowingTrackedChanges()).toBe(false);
+		expect(withChanges.rootEl.classList.contains("ne-word-final-view")).toBe(true);
+		expect(toggleBtn?.getAttribute("aria-pressed")).toBe("false");
+
+		// Clicking again restores tracked changes markup
+		toggleBtn?.click();
+		expect(withChanges.session.isShowingTrackedChanges()).toBe(true);
+		expect(withChanges.rootEl.classList.contains("ne-word-final-view")).toBe(false);
+		expect(toggleBtn?.getAttribute("aria-pressed")).toBe("true");
+
+		// Programmatic API updates state and button attribute
+		withChanges.session.setShowTrackedChanges(false);
+		expect(withChanges.session.isShowingTrackedChanges()).toBe(false);
+		expect(withChanges.rootEl.classList.contains("ne-word-final-view")).toBe(true);
+		expect(toggleBtn?.getAttribute("aria-pressed")).toBe("false");
+		withChanges.session.destroy();
+
+		// 2. Without tracked changes (and empty outline/comments), button and meta bar stay hidden
+		const withoutChanges = createSessionWithMarkup(false);
+		expect(withoutChanges.rootEl.querySelector(".ne-word-changes-toggle")).toBeNull();
+		expect(withoutChanges.rootEl.querySelector(".ne-word-meta-bar")).toBeNull();
+		withoutChanges.session.destroy();
 	});
 });

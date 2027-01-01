@@ -29,6 +29,7 @@ const MAX_QUOTE_LENGTH = 600;
 const DOCUMENT_POSITION_FOLLOWING = 4;
 const ISO_DATE_PREFIX_RE = /^(\d{4}-\d{2}-\d{2})(?:$|[T\s])/;
 const normalizeHeadingText = (text: string): string => text.replace(/\s+/g, " ").trim().toLowerCase();
+const normalizeAnchorSearchText = (text: string): string => text.replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
 
 function formatCommentDate(rawDate: string): string {
 	const trimmed = rawDate.trim();
@@ -55,7 +56,7 @@ function truncateExcerpt(text: string, maxLength = MAX_QUOTE_LENGTH): string {
 	return `${cut.trimEnd()}…`;
 }
 
-function extractNodeCleanText(node: Node, out: string[]): void {
+function extractNodeCleanText(node: Node, out: string[], skipDel = false): void {
 	if (node.nodeType === 3) {
 		if (node.nodeValue) out.push(node.nodeValue);
 		return;
@@ -68,6 +69,7 @@ function extractNodeCleanText(node: Node, out: string[]): void {
 		return;
 	}
 	if (tag === "STYLE" || tag === "SCRIPT" || tag === "SVG") return;
+	if (skipDel && tag === "DEL") return;
 	if (el.classList.contains("ne-math-copy-badge")) return;
 	if (el.classList.contains("ne-math-widget")) {
 		const latex = el.getAttribute("data-latex")?.trim();
@@ -78,13 +80,13 @@ function extractNodeCleanText(node: Node, out: string[]): void {
 		}
 	}
 	for (let child = el.firstChild; child; child = child.nextSibling) {
-		extractNodeCleanText(child, out);
+		extractNodeCleanText(child, out, skipDel);
 	}
 }
 
-function extractElementText(el: HTMLElement): string {
+function extractElementText(el: HTMLElement, skipDel = false): string {
 	const parts: string[] = [];
-	extractNodeCleanText(el, parts);
+	extractNodeCleanText(el, parts, skipDel);
 	return parts.join("").replace(/\u00a0/g, " ").replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, " ").trim();
 }
 
@@ -124,14 +126,18 @@ export class WordRenderSession implements FormatRenderSession {
 	private readonly tocToggleBtnEl: HTMLButtonElement | null;
 	private readonly commentsPanelEl: HTMLElement | null;
 	private readonly commentsToggleBtnEl: HTMLButtonElement | null;
+	private readonly hasTrackedChanges: boolean;
+	private readonly changesToggleBtnEl: HTMLButtonElement | null;
 	private readonly registeredFonts: FontFace[] = [];
 	private onRelease: (() => void) | null;
 	private scrollTargetEl: HTMLElement | null = null;
 	private scrollListener: (() => void) | null = null;
 	private scrollLockUntil = 0;
 	private activeHeadingId: string | null = null;
+	private activeCommentAnchorEl: HTMLElement | null = null;
 	private tocOpen = false;
 	private commentsOpen = false;
+	private showTrackedChanges = true;
 	private searchHighlights: HTMLElement[] = [];
 	private destroyed = false;
 
@@ -149,12 +155,14 @@ export class WordRenderSession implements FormatRenderSession {
 
 		this.registerEmbeddedFonts(init.embeddedFontFaces);
 		this.bindHeadingElements(init.headings ?? []);
-		const { metaBar, tocPanel, tocToggle, commentsPanel, commentsToggle } = this.buildMetaBar();
+		this.hasTrackedChanges = this.contentEl.querySelector("ins, del") !== null;
+		const { metaBar, tocPanel, tocToggle, commentsPanel, commentsToggle, changesToggle } = this.buildMetaBar();
 		this.metaBarEl = metaBar;
 		this.tocPanelEl = tocPanel;
 		this.tocToggleBtnEl = tocToggle;
 		this.commentsPanelEl = commentsPanel;
 		this.commentsToggleBtnEl = commentsToggle;
+		this.changesToggleBtnEl = changesToggle;
 		this.setLayoutMode(init.layoutMode);
 		this.setThemeMode(init.themeMode);
 		this.attachScrollTracking();
@@ -219,9 +227,17 @@ export class WordRenderSession implements FormatRenderSession {
 		tocToggle: HTMLButtonElement | null;
 		commentsPanel: HTMLElement | null;
 		commentsToggle: HTMLButtonElement | null;
+		changesToggle: HTMLButtonElement | null;
 	} {
-		if (this.outline.length === 0 && this.comments.length === 0) {
-			return { metaBar: null, tocPanel: null, tocToggle: null, commentsPanel: null, commentsToggle: null };
+		if (this.outline.length === 0 && this.comments.length === 0 && !this.hasTrackedChanges) {
+			return {
+				metaBar: null,
+				tocPanel: null,
+				tocToggle: null,
+				commentsPanel: null,
+				commentsToggle: null,
+				changesToggle: null,
+			};
 		}
 		const doc = this.rootEl.ownerDocument;
 		const metaBar = makeEl(doc, "div", "ne-word-meta-bar");
@@ -229,6 +245,7 @@ export class WordRenderSession implements FormatRenderSession {
 		let tocToggle: HTMLButtonElement | null = null;
 		let commentsPanel: HTMLElement | null = null;
 		let commentsToggle: HTMLButtonElement | null = null;
+		let changesToggle: HTMLButtonElement | null = null;
 
 		if (this.outline.length > 0) {
 			const bar = makeEl(doc, "div", "ne-word-inline-toc-bar");
@@ -275,6 +292,23 @@ export class WordRenderSession implements FormatRenderSession {
 					headerEl.appendChild(makeEl(doc, "span", "ne-word-comment-date", formattedDate));
 				}
 				itemEl.append(headerEl, makeEl(doc, "p", "ne-word-comment-text", comment.text));
+				const anchorSnippet = comment.anchorText?.trim();
+				if (anchorSnippet) {
+					const jumpBtn = makeBtn(
+						doc,
+						"ne-word-comment-jump",
+						`↗ ${truncateExcerpt(anchorSnippet, 72)}`,
+						() => {
+							this.jumpToComment(comment.id);
+						},
+						{
+							"aria-label": t("word.commentJumpAria"),
+							title: t("word.commentJumpAria"),
+							"data-comment-id": comment.id,
+						}
+					);
+					itemEl.appendChild(jumpBtn);
+				}
 				list.appendChild(itemEl);
 			}
 			panel.appendChild(list);
@@ -284,8 +318,25 @@ export class WordRenderSession implements FormatRenderSession {
 			commentsToggle = toggle;
 		}
 
+		if (this.hasTrackedChanges) {
+			const toggle = makeBtn(
+				doc,
+				"ne-word-changes-toggle is-active",
+				t("word.trackedChanges"),
+				() => {
+					this.setShowTrackedChanges(!this.showTrackedChanges);
+				},
+				{
+					"aria-label": t("word.trackedChangesAria"),
+					"aria-pressed": "true",
+				}
+			);
+			metaBar.appendChild(toggle);
+			changesToggle = toggle;
+		}
+
 		this.rootEl.insertBefore(metaBar, this.rootEl.firstChild);
-		return { metaBar, tocPanel, tocToggle, commentsPanel, commentsToggle };
+		return { metaBar, tocPanel, tocToggle, commentsPanel, commentsToggle, changesToggle };
 	}
 
 	private attachScrollTracking(): void {
@@ -320,6 +371,58 @@ export class WordRenderSession implements FormatRenderSession {
 	isScrollLocked(): boolean { return Date.now() < this.scrollLockUntil; }
 	getOutline(): DocumentOutlineItem[] { return this.outline.map((item) => ({ ...item })); }
 	getComments(): WordCommentItem[] { return this.comments.map((item) => ({ ...item })); }
+	isShowingTrackedChanges(): boolean { return this.showTrackedChanges; }
+
+	setShowTrackedChanges(show: boolean): void {
+		this.showTrackedChanges = Boolean(show);
+		this.rootEl.classList.toggle("ne-word-final-view", !this.showTrackedChanges);
+		if (this.changesToggleBtnEl) {
+			this.changesToggleBtnEl.setAttribute("aria-pressed", String(this.showTrackedChanges));
+			this.changesToggleBtnEl.classList.toggle("is-active", this.showTrackedChanges);
+		}
+	}
+
+	private clearCommentAnchorHighlight(): void {
+		if (this.activeCommentAnchorEl) {
+			this.activeCommentAnchorEl.classList.remove("ne-word-comment-anchor-highlight");
+			this.activeCommentAnchorEl = null;
+		}
+	}
+
+	jumpToComment(commentId: string): boolean {
+		if (this.destroyed) return false;
+		const comment = this.comments.find((item) => item.id === commentId);
+		const needle = comment?.anchorText ? normalizeAnchorSearchText(comment.anchorText) : "";
+		if (!needle) return false;
+
+		const candidates = Array.from(
+			this.contentEl.querySelectorAll<HTMLElement>("p, li, td, th, h1, h2, h3, h4, h5, h6")
+		);
+		let exactMatch: HTMLElement | null = null;
+		let partialMatch: HTMLElement | null = null;
+		for (const el of candidates) {
+			if (el.closest("style, script, svg")) continue;
+			const textNoDel = normalizeAnchorSearchText(extractElementText(el, true));
+			const textFull = normalizeAnchorSearchText(extractElementText(el, false));
+			const isExact = textNoDel === needle || textFull === needle;
+			const isPartial = !isExact && (textNoDel.includes(needle) || textFull.includes(needle));
+			if (isExact) {
+				if (!exactMatch || exactMatch.contains(el)) exactMatch = el;
+			} else if (isPartial) {
+				if (!partialMatch || partialMatch.contains(el)) partialMatch = el;
+			}
+		}
+
+		const targetEl = exactMatch ?? partialMatch;
+		if (!targetEl) return false;
+
+		this.clearCommentAnchorHighlight();
+		targetEl.classList.add("ne-word-comment-anchor-highlight");
+		this.activeCommentAnchorEl = targetEl;
+		this.scrollLockUntil = Date.now() + SCROLL_LOCK_MS;
+		scrollIntoViewSafe(targetEl, { behavior: "auto", block: "center" });
+		return true;
+	}
 
 	getCurrentLocation(): SessionLocationInfo | null {
 		if (this.destroyed) return null;
@@ -501,6 +604,7 @@ export class WordRenderSession implements FormatRenderSession {
 		this.destroyed = true;
 		try {
 			this.clearSearch();
+			this.clearCommentAnchorHighlight();
 			if (this.scrollTargetEl && this.scrollListener) this.scrollTargetEl.removeEventListener("scroll", this.scrollListener);
 			this.scrollListener = this.scrollTargetEl = null;
 			const fontSet = this.rootEl.ownerDocument?.fonts;
@@ -520,6 +624,7 @@ export class WordRenderSession implements FormatRenderSession {
 			this.tocToggleBtnEl?.remove();
 			this.commentsPanelEl?.remove();
 			this.commentsToggleBtnEl?.remove();
+			this.changesToggleBtnEl?.remove();
 			this.metaBarEl?.remove();
 			this.rootEl.remove();
 		} finally {

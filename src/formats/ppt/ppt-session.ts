@@ -31,6 +31,9 @@ const PROGRAMMATIC_LOCK_MS = 450;
 const THUMB_SLOT_H = 104;
 const THUMB_OVERSCAN = 4;
 const THUMB_HYDRATE_BATCH_SIZE = 2;
+const OVERVIEW_HYDRATE_BATCH_SIZE = 3;
+const OVERVIEW_PREVIEW_MAX_W = 196;
+const OVERVIEW_PREVIEW_MAX_H = 132;
 const MAX_QUOTE_LENGTH = 600;
 const MAX_PNG_EXPORT_WIDTH = 1920;
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -306,6 +309,13 @@ interface RenderedThumbEntry {
 	dispose: (() => void) | null;
 }
 
+interface OverviewCardEntry {
+	slideIndex: number;
+	cardEl: HTMLButtonElement;
+	previewBox: HTMLElement;
+	hydrated: boolean;
+}
+
 interface InternalPptSearchHit {
 	match: DocumentSearchMatch;
 	slideIndex: number;
@@ -380,6 +390,7 @@ export class PptRenderSession implements FormatRenderSession {
 	private readonly slideInputEl: HTMLInputElement | null = null;
 	private readonly counterTotalEl: HTMLElement | null = null;
 	private readonly railToggleBtnEl: HTMLButtonElement | null = null;
+	private readonly gridToggleBtnEl: HTMLButtonElement | null = null;
 	private readonly equationsToggleBtnEl: HTMLButtonElement | null = null;
 	private readonly notesToggleBtnEl: HTMLButtonElement | null = null;
 	private readonly copyPngBtnEl: HTMLButtonElement | null = null;
@@ -394,10 +405,19 @@ export class PptRenderSession implements FormatRenderSession {
 	private readonly renderedThumbs = new Map<number, RenderedThumbEntry>();
 	private readonly pendingThumbQueue: number[] = [];
 	private readonly pendingThumbSet = new Set<number>();
+	private readonly overviewCards = new Map<number, OverviewCardEntry>();
+	private readonly overviewDisposers: Array<() => void> = [];
+	private readonly pendingOverviewQueue: number[] = [];
+	private readonly pendingOverviewSet = new Set<number>();
 
 	private currentSlideIndex: number;
 	private activeSlideDispose: (() => void) | null = null;
 	private thumbDrainRafId: number | null = null;
+	private overviewOverlayEl: HTMLElement | null = null;
+	private overviewGridEl: HTMLElement | null = null;
+	private overviewCountEl: HTMLElement | null = null;
+	private overviewDrainRafId: number | null = null;
+	private overviewGridOpen = false;
 	private railVisible = true;
 	private equationsBarVisible = true;
 	private speakerNotesVisible = false;
@@ -512,6 +532,13 @@ export class PptRenderSession implements FormatRenderSession {
 					() => this.toggleThumbnailsRail(),
 					{ "aria-pressed": String(this.railVisible), "aria-label": t("ppt.thumbnailsAria") }
 				);
+				this.gridToggleBtnEl = makeBtn(
+					doc,
+					"ne-ppt-btn ne-ppt-grid-toggle-btn",
+					t("ppt.overviewGrid"),
+					() => this.toggleOverviewGrid(),
+					{ "aria-pressed": "false", "aria-label": t("ppt.overviewGridAria") }
+				);
 				this.equationsToggleBtnEl = makeBtn(
 					doc,
 					this.equationsBarVisible ? "ne-ppt-btn ne-ppt-equations-toggle-btn is-active" : "ne-ppt-btn ne-ppt-equations-toggle-btn",
@@ -544,6 +571,7 @@ export class PptRenderSession implements FormatRenderSession {
 				);
 				actions.append(
 					this.railToggleBtnEl,
+					this.gridToggleBtnEl,
 					this.equationsToggleBtnEl,
 					this.notesToggleBtnEl,
 					copyLinkBtn,
@@ -648,10 +676,16 @@ export class PptRenderSession implements FormatRenderSession {
 				else if (evt.key === "ArrowLeft" || evt.key === "PageUp") { evt.preventDefault(); this.stepSlide(-1); }
 				else if (evt.key === "Home") { evt.preventDefault(); this.goToSlide(this.minSlideIndex, true); }
 				else if (evt.key === "End") { evt.preventDefault(); this.goToSlide(this.maxSlideIndex, true); }
-				else if (evt.key === "Escape" && this.focusMode) { evt.preventDefault(); this.toggleFocusMode(false); }
+				else if (evt.key === "Escape") {
+					if (this.overviewGridOpen) { evt.preventDefault(); this.toggleOverviewGrid(false); }
+					else if (this.focusMode) { evt.preventDefault(); this.toggleFocusMode(false); }
+				}
 				else if (!evt.ctrlKey && !evt.metaKey && !evt.altKey) {
 					const k = evt.key.toLowerCase();
-					if (k === "g" && !evt.shiftKey && this.slideInputEl && !this.focusMode) { evt.preventDefault(); this.slideInputEl.focus(); this.slideInputEl.select(); }
+					if (k === "g") {
+						if (evt.shiftKey && !this.isEmbedRange) { evt.preventDefault(); this.toggleOverviewGrid(); }
+						else if (!evt.shiftKey && this.slideInputEl && !this.focusMode && !this.overviewGridOpen) { evt.preventDefault(); this.slideInputEl.focus(); this.slideInputEl.select(); }
+					}
 					else if (k === "t" && !evt.shiftKey && !this.isEmbedRange) { evt.preventDefault(); this.toggleThumbnailsRail(); }
 					else if (k === "f" && !this.isEmbedRange) {
 						evt.preventDefault();
@@ -961,6 +995,7 @@ export class PptRenderSession implements FormatRenderSession {
 		this.updateEquationsBar(slideModel);
 		this.updateSpeakerNotesDrawer(slideModel);
 		if (this.railEl && this.railVisible) { this.ensureActiveThumbnailVisible(); this.renderVisibleThumbnails(); }
+		this.syncOverviewActiveCard();
 		return true;
 	}
 
@@ -994,6 +1029,7 @@ export class PptRenderSession implements FormatRenderSession {
 		if (this.focusPrevBtnEl) this.focusPrevBtnEl.disabled = atStart;
 		if (this.focusNextBtnEl) this.focusNextBtnEl.disabled = atEnd;
 		if (this.copyPngBtnEl) this.copyPngBtnEl.disabled = total === 0;
+		if (this.gridToggleBtnEl) this.gridToggleBtnEl.disabled = total === 0;
 	}
 
 	private updateEquationsBar(slide: PptSlideModel | null): void {
@@ -1222,6 +1258,253 @@ export class PptRenderSession implements FormatRenderSession {
 	isEquationsBarVisible(): boolean { return this.equationsBarVisible; }
 	isFocusMode(): boolean { return this.focusMode; }
 	isFullscreen(): boolean { return this.fullscreenActive; }
+	isOverviewGridOpen(): boolean { return this.overviewGridOpen; }
+
+	toggleOverviewGrid(open?: boolean): void {
+		if (this.destroyed || this.isEmbedSingle || this.isEmbedRange) return;
+		const next = open ?? !this.overviewGridOpen;
+		if (next === this.overviewGridOpen) {
+			syncToggleBtn(this.gridToggleBtnEl, this.overviewGridOpen);
+			return;
+		}
+		if (next) {
+			if (this.deck.slides.length === 0) return;
+			this.openOverviewGrid();
+		} else {
+			this.closeOverviewGrid();
+		}
+	}
+
+	private enqueueOverviewCard(idx: number): void {
+		if (this.pendingOverviewSet.has(idx)) return;
+		this.pendingOverviewSet.add(idx);
+		this.pendingOverviewQueue.push(idx);
+	}
+
+	private hydrateOverviewCard(idx: number): boolean {
+		if (this.destroyed || !this.overviewGridOpen) return false;
+		const entry = this.overviewCards.get(idx);
+		if (!entry || entry.hydrated) {
+			this.pendingOverviewSet.delete(idx);
+			return false;
+		}
+		const slide = this.deck.slides[idx];
+		if (!slide) {
+			this.pendingOverviewSet.delete(idx);
+			return false;
+		}
+		this.pendingOverviewSet.delete(idx);
+		const doc = entry.previewBox.ownerDocument;
+		const rendered = this.deck.renderSlideElement(idx, doc);
+		hydrateFallbackMathMarkers(rendered.element, slide.mathPlaceholders, false);
+		const scaledInner = makeEl(doc, "div", "ne-ppt-overview-canvas");
+		scaledInner.appendChild(rendered.element);
+		entry.previewBox.appendChild(scaledInner);
+		this.overviewDisposers.push(rendered.dispose);
+		entry.hydrated = true;
+		return true;
+	}
+
+	private drainOverviewBatch(): void {
+		if (this.destroyed || !this.overviewGridOpen) return;
+		let hydratedCount = 0;
+		while (hydratedCount < OVERVIEW_HYDRATE_BATCH_SIZE && this.pendingOverviewQueue.length > 0) {
+			const idx = this.pendingOverviewQueue.shift();
+			if (idx === undefined) break;
+			if (!this.pendingOverviewSet.delete(idx)) continue;
+			if (this.hydrateOverviewCard(idx)) hydratedCount += 1;
+		}
+		if (this.pendingOverviewQueue.length > 0 && !this.destroyed && this.overviewGridOpen) {
+			this.scheduleOverviewDrain();
+		}
+	}
+
+	private scheduleOverviewDrain(): void {
+		if (this.destroyed || !this.overviewGridOpen || this.overviewDrainRafId !== null || this.pendingOverviewQueue.length === 0) {
+			return;
+		}
+		const win = this.getOwnerWindow();
+		if (win && typeof win.requestAnimationFrame === "function") {
+			this.overviewDrainRafId = win.requestAnimationFrame(() => {
+				this.overviewDrainRafId = null;
+				this.drainOverviewBatch();
+			});
+		} else {
+			this.flushOverviewGrid();
+		}
+	}
+
+	private cancelOverviewDrain(): void {
+		if (this.overviewDrainRafId === null) return;
+		const id = this.overviewDrainRafId;
+		this.overviewDrainRafId = null;
+		const win = this.getOwnerWindow();
+		if (win && typeof win.cancelAnimationFrame === "function") {
+			win.cancelAnimationFrame(id);
+		}
+	}
+
+	flushOverviewGrid(): void {
+		this.cancelOverviewDrain();
+		if (this.destroyed || !this.overviewGridOpen) return;
+		while (this.pendingOverviewQueue.length > 0) {
+			const idx = this.pendingOverviewQueue.shift();
+			if (idx === undefined) break;
+			if (!this.pendingOverviewSet.delete(idx)) continue;
+			this.hydrateOverviewCard(idx);
+		}
+	}
+
+	private syncOverviewActiveCard(): void {
+		if (!this.overviewGridOpen) return;
+		for (const [idx, entry] of this.overviewCards.entries()) {
+			const isActive = idx === this.currentSlideIndex;
+			entry.cardEl.classList.toggle("is-active", isActive);
+			if (isActive) entry.cardEl.setAttribute("aria-current", "true");
+			else entry.cardEl.removeAttribute("aria-current");
+		}
+		if (this.overviewCountEl) {
+			const slideCount = Math.max(0, this.maxSlideIndex - this.minSlideIndex + 1);
+			this.overviewCountEl.textContent = `${this.currentSlideIndex + 1} / ${slideCount}`;
+		}
+	}
+
+	private disposeOverviewContent(): void {
+		this.cancelOverviewDrain();
+		this.pendingOverviewQueue.length = 0;
+		this.pendingOverviewSet.clear();
+		for (const dispose of this.overviewDisposers) {
+			try {
+				dispose();
+			} catch {
+				// Ignore individual overview slide disposer failures during teardown.
+			}
+		}
+		this.overviewDisposers.length = 0;
+		this.overviewCards.clear();
+		if (this.overviewGridEl) {
+			clearElement(this.overviewGridEl);
+		}
+		if (this.overviewOverlayEl) {
+			clearElement(this.overviewOverlayEl);
+			this.overviewOverlayEl.remove();
+			this.overviewOverlayEl = null;
+		}
+		this.overviewGridEl = null;
+		this.overviewCountEl = null;
+	}
+
+	private openOverviewGrid(): void {
+		this.disposeOverviewContent();
+		this.overviewGridOpen = true;
+		syncToggleBtn(this.gridToggleBtnEl, true);
+
+		const doc = this.rootEl.ownerDocument;
+		const slideCount = Math.max(0, this.maxSlideIndex - this.minSlideIndex + 1);
+		const overlay = makeEl(doc, "div", "ne-ppt-overview-overlay", undefined, {
+			role: "dialog",
+			"aria-label": t("ppt.overviewGrid"),
+			"aria-modal": "true",
+		});
+		const header = makeEl(doc, "div", "ne-ppt-overview-header");
+		const heading = makeEl(doc, "div", "ne-ppt-overview-heading");
+		const titleEl = makeEl(doc, "span", "ne-ppt-overview-title", t("ppt.overviewGrid"));
+		const countEl = makeEl(doc, "span", "ne-ppt-overview-count", `${this.currentSlideIndex + 1} / ${slideCount}`);
+		heading.append(titleEl, countEl);
+		const closeBtn = makeBtn(
+			doc,
+			"ne-ppt-btn ne-ppt-overview-close-btn",
+			t("ppt.closeGrid"),
+			() => this.toggleOverviewGrid(false),
+			{ "aria-label": t("ppt.closeGrid") }
+		);
+		header.append(heading, closeBtn);
+
+		const grid = makeEl(doc, "div", "ne-ppt-overview-grid");
+		overlay.append(header, grid);
+		this.overviewOverlayEl = overlay;
+		this.overviewGridEl = grid;
+		this.overviewCountEl = countEl;
+
+		const overviewScale = Math.min(
+			OVERVIEW_PREVIEW_MAX_W / Math.max(1, this.deck.width),
+			OVERVIEW_PREVIEW_MAX_H / Math.max(1, this.deck.height)
+		);
+
+		for (let idx = this.minSlideIndex; idx <= this.maxSlideIndex; idx += 1) {
+			const slide = this.deck.slides[idx];
+			if (!slide) continue;
+			const isActive = idx === this.currentSlideIndex;
+			const attrs: Record<string, string> = {
+				"data-slide-index": String(idx),
+				"aria-label": `${t("ppt.slideLabel")} ${slide.slideNumber}: ${slide.title}`,
+			};
+			if (isActive) attrs["aria-current"] = "true";
+			const cardEl = makeBtn(
+				doc,
+				isActive ? "ne-ppt-overview-card is-active" : "ne-ppt-overview-card",
+				"",
+				() => {
+					this.goToSlide(idx, true);
+					this.toggleOverviewGrid(false);
+				},
+				attrs
+			);
+			const previewStage = makeEl(doc, "div", "ne-ppt-overview-preview-stage");
+			const previewBox = makeEl(doc, "div", "ne-ppt-overview-preview ne-office-paper");
+			setCssVars(previewBox, {
+				"--ne-overview-scale": String(overviewScale),
+				"--ne-ppt-width": `${this.deck.width}px`,
+				"--ne-ppt-height": `${this.deck.height}px`,
+			});
+			previewStage.appendChild(previewBox);
+
+			const metaEl = makeEl(doc, "div", "ne-ppt-overview-meta");
+			metaEl.append(
+				makeEl(doc, "span", "ne-ppt-overview-badge", String(slide.slideNumber)),
+				makeEl(doc, "span", "ne-ppt-overview-card-title", slide.title)
+			);
+			cardEl.append(previewStage, metaEl);
+			grid.appendChild(cardEl);
+
+			this.overviewCards.set(idx, { slideIndex: idx, cardEl, previewBox, hydrated: false });
+			if (isActive) {
+				this.hydrateOverviewCard(idx);
+			} else {
+				this.enqueueOverviewCard(idx);
+			}
+		}
+
+		this.rootEl.appendChild(overlay);
+		if (this.pendingOverviewQueue.length > 0) {
+			this.scheduleOverviewDrain();
+		}
+
+		const focusTarget = this.overviewCards.get(this.currentSlideIndex)?.cardEl ?? closeBtn;
+		try {
+			focusTarget.focus({ preventScroll: true });
+		} catch {
+			focusTarget.focus();
+		}
+	}
+
+	private closeOverviewGrid(): void {
+		const doc = this.rootEl.ownerDocument;
+		const hadFocusInside = Boolean(
+			this.overviewOverlayEl && doc.activeElement && this.overviewOverlayEl.contains(doc.activeElement)
+		);
+		this.overviewGridOpen = false;
+		this.disposeOverviewContent();
+		syncToggleBtn(this.gridToggleBtnEl, false);
+		if (hadFocusInside && !this.destroyed) {
+			const focusTarget = this.focusMode ? this.rootEl : (this.gridToggleBtnEl ?? this.rootEl);
+			try {
+				focusTarget.focus({ preventScroll: true });
+			} catch {
+				focusTarget.focus();
+			}
+		}
+	}
 
 	private syncFullscreenState(): void {
 		if (this.destroyed) return;
@@ -1405,6 +1688,8 @@ export class PptRenderSession implements FormatRenderSession {
 	destroy(): void {
 		if (this.destroyed) return;
 		this.destroyed = true;
+		this.overviewGridOpen = false;
+		this.disposeOverviewContent();
 		this.cancelThumbDrain();
 		this.pendingThumbQueue.length = 0;
 		this.pendingThumbSet.clear();

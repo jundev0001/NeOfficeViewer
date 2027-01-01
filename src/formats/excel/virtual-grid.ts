@@ -1,4 +1,5 @@
-import { clamp, clearElement, makeEl, setCssVars } from "../../utils/dom";
+import { t } from "../../i18n";
+import { clamp, clearElement, makeBtn, makeEl, setCssVars } from "../../utils/dom";
 import {
 	buildCumulativeOffsets,
 	buildProjectedRowIndices,
@@ -26,6 +27,7 @@ export interface VirtualGridCallbacks {
 	onSelectionChange: (anchor: CellCoord, range: CellRange) => void;
 	onNavigateHyperlink?: (target: string) => void;
 	onViewChange?: () => void;
+	onOpenColumnFilter?: (colIndex: number, anchorEl: HTMLElement) => void;
 }
 
 function formatBorderCss(edge: CellBorderEdge): string {
@@ -84,6 +86,7 @@ export class VirtualExcelGrid {
 	private sortDir: ExcelSortDirection | null = null;
 	private filterQuery = "";
 	private filterNeedle = "";
+	private readonly columnFilters = new Map<number, Set<string>>();
 	private anchor: CellCoord = { r: 0, c: 0 };
 	private focus: CellCoord = { r: 0, c: 0 };
 	private selection: CellRange = { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
@@ -186,7 +189,13 @@ export class VirtualExcelGrid {
 	}
 
 	private rebuildRowProjection(): void {
-		const projected = buildProjectedRowIndices(this.sheet, this.sortCol, this.sortDir, this.filterNeedle);
+		const projected = buildProjectedRowIndices(
+			this.sheet,
+			this.sortCol,
+			this.sortDir,
+			this.filterNeedle,
+			this.columnFilters.size > 0 ? this.columnFilters : null
+		);
 		this.visibleRows = projected;
 		if (!projected) {
 			this.projectedRowHeights = null;
@@ -270,6 +279,41 @@ export class VirtualExcelGrid {
 		this.applyProjectionChange();
 	}
 
+	setColumnFilter(colIndex: number, allowedValues: ReadonlySet<string> | null): void {
+		if (this.destroyed || colIndex < 0 || colIndex >= this.sheet.colCount) return;
+		if (allowedValues === null) {
+			if (!this.columnFilters.has(colIndex)) return;
+			this.columnFilters.delete(colIndex);
+		} else {
+			const normalized = new Set<string>();
+			for (const v of allowedValues) normalized.add(v.trim());
+			const existing = this.columnFilters.get(colIndex);
+			if (existing && existing.size === normalized.size) {
+				let identical = true;
+				for (const v of normalized) {
+					if (!existing.has(v)) {
+						identical = false;
+						break;
+					}
+				}
+				if (identical) return;
+			}
+			this.columnFilters.set(colIndex, normalized);
+		}
+		this.applyProjectionChange();
+	}
+
+	getColumnFilter(colIndex: number): ReadonlySet<string> | null {
+		const set = this.columnFilters.get(colIndex);
+		return set ? new Set(set) : null;
+	}
+
+	clearAllColumnFilters(): void {
+		if (this.destroyed || this.columnFilters.size === 0) return;
+		this.columnFilters.clear();
+		this.applyProjectionChange();
+	}
+
 	getSortState(): ExcelSortState {
 		return { col: this.sortCol, dir: this.sortDir };
 	}
@@ -290,7 +334,7 @@ export class VirtualExcelGrid {
 		const headerRows = getSheetHeaderRowCount(this.sheet);
 		const total = Math.max(0, this.sheet.rowCount - headerRows);
 		const matched = Math.max(0, this.getVisibleRowCount() - headerRows);
-		return { matched, total, active: this.filterNeedle.length > 0 };
+		return { matched, total, active: this.filterNeedle.length > 0 || this.columnFilters.size > 0 };
 	}
 
 	mapVisualRowToSheetRow(visualRow: number): number {
@@ -313,6 +357,7 @@ export class VirtualExcelGrid {
 		this.sortDir = null;
 		this.filterQuery = "";
 		this.filterNeedle = "";
+		this.columnFilters.clear();
 		this.anchor = { r: 0, c: 0 };
 		this.focus = { r: 0, c: 0 };
 		this.selection = { s: { r: 0, c: 0 }, e: { r: 0, c: 0 } };
@@ -640,6 +685,8 @@ export class VirtualExcelGrid {
 				if (idx >= (isCol ? this.selection.s.c : this.selection.s.r) && idx <= (isCol ? this.selection.e.c : this.selection.e.r)) hdr.classList.add("is-selected");
 				setCssVars(hdr, { [isCol ? "--ne-x" : "--ne-y"]: `${pos}px`, [isCol ? "--ne-w" : "--ne-h"]: `${size}px` });
 				if (isCol) {
+					const isFiltered = this.columnFilters.has(idx);
+					if (isFiltered) hdr.classList.add("is-filtered");
 					hdr.appendChild(createSpan({ cls: "ne-excel-col-label", text: colLetter }));
 					if (sortDir) {
 						hdr.appendChild(
@@ -650,10 +697,36 @@ export class VirtualExcelGrid {
 							})
 						);
 					}
+					const filterBtn = makeBtn(
+						doc,
+						isFiltered ? "ne-excel-col-filter-btn is-filtered" : "ne-excel-col-filter-btn",
+						"▾",
+						(evt: MouseEvent) => {
+							evt.stopPropagation();
+							if (this.destroyed) return;
+							this.callbacks.onOpenColumnFilter?.(idx, filterBtn);
+						},
+						{
+							"aria-label": t("excel.columnFilterAria"),
+							"aria-haspopup": "dialog",
+							"aria-pressed": String(isFiltered),
+							"data-col": String(idx),
+							title: t("excel.columnFilterAria"),
+						}
+					);
+					filterBtn.addEventListener("mousedown", (evt: MouseEvent) => {
+						evt.stopPropagation();
+					});
+					hdr.appendChild(filterBtn);
 					hdr.addEventListener("click", (evt: MouseEvent) => {
 						if (this.destroyed || this.activeColResize !== null) return;
 						const target = evt.target as Partial<Element> | null;
-						if (typeof target?.closest === "function" && target.closest(".ne-excel-col-resizer")) return;
+						if (
+							typeof target?.closest === "function" &&
+							(target.closest(".ne-excel-col-resizer") || target.closest(".ne-excel-col-filter-btn"))
+						) {
+							return;
+						}
 						this.cycleColumnSort(idx);
 					});
 					const resizer = makeEl(doc, "div", "ne-excel-col-resizer", undefined, {

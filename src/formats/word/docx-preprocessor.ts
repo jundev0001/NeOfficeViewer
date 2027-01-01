@@ -46,7 +46,7 @@ export interface WordMathPlaceholder { id: number; marker: string; latex: string
 export interface WordChartPlaceholder { id: number; marker: string; chartXml: string; title: string; theme: OfficeThemeColors }
 export interface WordSmartArtPlaceholder { id: number; marker: string; drawingXml: string | null; dataXml: string | null; theme: OfficeThemeColors }
 export interface WordHeadingMeta { id: string; title: string; level: number; paragraphIndex: number }
-export interface WordCommentItem { id: string; author: string; date: string; text: string }
+export interface WordCommentItem { id: string; author: string; date: string; text: string; anchorText?: string }
 export interface PreparedDocxPackage {
 	zipBytes: Uint8Array;
 	arrayBuffer: ArrayBuffer;
@@ -340,6 +340,7 @@ function extractDocumentStructure(
 
 const EMPTY_WORD_MATH_MAP: ReadonlyMap<string, WordMathPlaceholder> = new Map();
 const EMPTY_WORD_CHART_MAP: ReadonlyMap<string, WordChartPlaceholder> = new Map();
+const MAX_COMMENT_ANCHOR_LENGTH = 240;
 
 function normalizeCommentParagraphText(raw: string): string {
 	return raw
@@ -348,6 +349,116 @@ function normalizeCommentParagraphText(raw: string): string {
 		.map((line) => line.replace(/[ \t]+/g, " ").trim())
 		.filter(Boolean)
 		.join("\n");
+}
+
+function normalizeCommentAnchorText(raw: string): string {
+	const collapsed = raw.replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
+	if (collapsed.length <= MAX_COMMENT_ANCHOR_LENGTH) return collapsed;
+	return collapsed.slice(0, MAX_COMMENT_ANCHOR_LENGTH).trim();
+}
+
+export function extractDocxCommentAnchorsFromXml(documentXml: string): Map<string, string> {
+	const anchors = new Map<string, string>();
+	if (!documentXml || (!documentXml.includes("commentRangeStart") && !documentXml.includes("commentReference"))) {
+		return anchors;
+	}
+	const doc = parseXmlDoc(documentXml);
+	if (!doc) return anchors;
+
+	const root = findFirstDescendant(doc.documentElement, "body") ?? doc.documentElement;
+	const openIds = new Set<string>();
+
+	const walkParagraph = (pEl: Element): void => {
+		const associatedIds = new Set<string>(openIds);
+		const nestedParagraphs: Element[] = [];
+		const textParts: string[] = [];
+
+		const scan = (el: Element, skipText: boolean): void => {
+			for (const child of getDirectChildren(el)) {
+				const local = getLocalName(child);
+				if (local === "p") {
+					nestedParagraphs.push(child);
+					continue;
+				}
+				if (local === "commentRangeStart") {
+					const id = (getAttrByLocalName(child, "id") ?? "").trim();
+					if (id) {
+						openIds.add(id);
+						associatedIds.add(id);
+					}
+					continue;
+				}
+				if (local === "commentRangeEnd") {
+					const id = (getAttrByLocalName(child, "id") ?? "").trim();
+					if (id) {
+						associatedIds.add(id);
+						openIds.delete(id);
+					}
+					continue;
+				}
+				if (local === "commentReference") {
+					const id = (getAttrByLocalName(child, "id") ?? "").trim();
+					if (id) associatedIds.add(id);
+					continue;
+				}
+				if (
+					local === "pPr" ||
+					local === "rPr" ||
+					local === "tblPr" ||
+					local === "tcPr" ||
+					local === "instrText" ||
+					local === "fldData" ||
+					local === "oMath" ||
+					local === "oMathPara"
+				) {
+					continue;
+				}
+				const childSkipText = skipText || local === "del" || local === "moveFrom" || local === "delText";
+				if (!childSkipText) {
+					if (local === "t") {
+						textParts.push(child.textContent ?? "");
+						continue;
+					}
+					if (local === "tab" || local === "br" || local === "cr") {
+						textParts.push(" ");
+						continue;
+					}
+				}
+				scan(child, childSkipText);
+			}
+		};
+
+		scan(pEl, false);
+		const text = normalizeCommentAnchorText(textParts.join(""));
+		if (text) {
+			for (const id of associatedIds) {
+				if (!anchors.has(id)) anchors.set(id, text);
+			}
+		}
+		for (const nestedP of nestedParagraphs) {
+			walkParagraph(nestedP);
+		}
+	};
+
+	const walkContainer = (el: Element): void => {
+		for (const child of getDirectChildren(el)) {
+			const local = getLocalName(child);
+			if (local === "p") {
+				walkParagraph(child);
+			} else if (local === "commentRangeStart") {
+				const id = (getAttrByLocalName(child, "id") ?? "").trim();
+				if (id) openIds.add(id);
+			} else if (local === "commentRangeEnd") {
+				const id = (getAttrByLocalName(child, "id") ?? "").trim();
+				if (id) openIds.delete(id);
+			} else if (local !== "pPr" && local !== "rPr" && local !== "tblPr" && local !== "tcPr" && local !== "sectPr") {
+				walkContainer(child);
+			}
+		}
+	};
+
+	walkContainer(root);
+	return anchors;
 }
 
 export function extractDocxCommentsFromXml(xml: string): WordCommentItem[] {
@@ -425,6 +536,7 @@ export async function prepareDocxPackage(
 	let chartCounter = 0;
 	let smartArtCounter = 0;
 	let parsedDocumentDoc: Document | null = null;
+	let mainDocumentXml: string | null = null;
 
 	const targetPaths = Array.from(files.keys())
 		.filter((p) => TARGET_WORD_XML_RE.test(p))
@@ -435,6 +547,7 @@ export async function prepareDocxPackage(
 		if (!rawBytes) continue;
 		const isMainDoc = partPath.toLowerCase() === "word/document.xml";
 		const xmlText = utf8Decoder.decode(rawBytes);
+		if (isMainDoc) mainDocumentXml = xmlText;
 		const hasMath = xmlText.includes("oMath");
 		const hasDiagramOrChart = xmlText.includes("drawing") && (xmlText.includes("chart") || xmlText.includes("relIds"));
 		if (!isMainDoc && !hasMath && !hasDiagramOrChart) continue;
@@ -515,7 +628,15 @@ export async function prepareDocxPackage(
 		? extractDocumentStructure(parsedDocumentDoc, styleHeadingLevels, mathByMarker, chartByMarker, fallbackTitle)
 		: { headings: [], outline: [], markdown: "", sections: [], title: fallbackTitle };
 	const commentsXml = getZipText(files, lowerToPath, "word/comments.xml");
-	const comments = commentsXml ? extractDocxCommentsFromXml(commentsXml) : [];
+	const rawComments = commentsXml ? extractDocxCommentsFromXml(commentsXml) : [];
+	const commentAnchors =
+		rawComments.length > 0 && mainDocumentXml
+			? extractDocxCommentAnchorsFromXml(mainDocumentXml)
+			: new Map<string, string>();
+	const comments = rawComments.map((comment) => {
+		const anchorText = commentAnchors.get(comment.id);
+		return anchorText ? { ...comment, anchorText } : comment;
+	});
 
 	const zippable: Zippable = {};
 	for (const [p, b] of files) zippable[p] = b;
