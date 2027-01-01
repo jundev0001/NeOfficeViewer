@@ -42,6 +42,7 @@ export interface ParsedOdtResult {
 
 const MAX_STYLE_INHERITANCE_DEPTH = 16;
 const MAX_TABLE_COL_REPEAT = 64;
+const MAX_TABLE_SPAN = 64;
 const MAX_ODF_SPACES = 256;
 
 interface OdtTextProps {
@@ -803,16 +804,98 @@ function collectCellParagraphs(container: Element, ctx: OdtParseContext, out: Le
 	}
 }
 
-function parseTableRow(rowEl: Element, isHeader: boolean, ctx: OdtParseContext): LegacyDocTableRow | null {
+function parseTableRow(
+	rowEl: Element,
+	isHeader: boolean,
+	ctx: OdtParseContext,
+	remainingRowSpans: number[]
+): LegacyDocTableRow | null {
 	interface RawCellSpec {
 		cell: LegacyDocTableCell;
 		repeat: number;
 		hasContent: boolean;
+		hasSpan: boolean;
+		colStart: number;
 	}
 
 	const rawSpecs: RawCellSpec[] = [];
+	let col = 0;
+	let pendingColCover = 0;
+	let hasValidCoveredCell = false;
+
 	for (const child of getDirectChildren(rowEl)) {
-		if (getLocalName(child) !== "table-cell") continue;
+		const local = getLocalName(child);
+		if (local === "covered-table-cell") {
+			const repeatRaw = getAttrByLocalName(child, "number-columns-repeated");
+			const repeatParsed = repeatRaw ? Number.parseInt(repeatRaw, 10) : 1;
+			let rem = Number.isFinite(repeatParsed) && repeatParsed > 0 ? repeatParsed : 1;
+
+			while (rem > 0) {
+				if (pendingColCover > 0) {
+					const take = Math.min(rem, pendingColCover);
+					pendingColCover -= take;
+					col += take;
+					rem -= take;
+					hasValidCoveredCell = true;
+				} else if (col < remainingRowSpans.length) {
+					if ((remainingRowSpans[col] ?? 0) > 0) {
+						col += 1;
+						rem -= 1;
+						hasValidCoveredCell = true;
+					} else {
+						let orphanRun = 0;
+						while (
+							orphanRun < rem &&
+							col + orphanRun < remainingRowSpans.length &&
+							(remainingRowSpans[col + orphanRun] ?? 0) === 0
+						) {
+							orphanRun += 1;
+						}
+						const reachedEnd = col + orphanRun >= remainingRowSpans.length;
+						if (reachedEnd) {
+							orphanRun = rem;
+						}
+						rawSpecs.push({
+							cell: {
+								paragraphs: [{ kind: "paragraph", runs: [{ text: "", style: {} }] }],
+								...(isHeader ? { isHeader: true } : {}),
+							},
+							repeat: orphanRun,
+							hasContent: false,
+							hasSpan: false,
+							colStart: col,
+						});
+						col += reachedEnd ? Math.min(orphanRun, MAX_TABLE_COL_REPEAT) : orphanRun;
+						rem -= orphanRun;
+					}
+				} else {
+					rawSpecs.push({
+						cell: {
+							paragraphs: [{ kind: "paragraph", runs: [{ text: "", style: {} }] }],
+							...(isHeader ? { isHeader: true } : {}),
+						},
+						repeat: rem,
+						hasContent: false,
+						hasSpan: false,
+						colStart: col,
+					});
+					col += Math.min(rem, MAX_TABLE_COL_REPEAT);
+					rem = 0;
+				}
+			}
+			continue;
+		}
+
+		if (local !== "table-cell") continue;
+
+		if (pendingColCover > 0) {
+			col += pendingColCover;
+			pendingColCover = 0;
+		}
+		while ((remainingRowSpans[col] ?? 0) > 0) {
+			col += 1;
+		}
+
 		const paragraphs: LegacyDocParagraphBlock[] = [];
 		collectCellParagraphs(child, ctx, paragraphs);
 		const hasContent = paragraphs.length > 0;
@@ -822,38 +905,67 @@ function parseTableRow(rowEl: Element, isHeader: boolean, ctx: OdtParseContext):
 		const repeatRaw = getAttrByLocalName(child, "number-columns-repeated");
 		const repeatParsed = repeatRaw ? Number.parseInt(repeatRaw, 10) : 1;
 		const repeat = Number.isFinite(repeatParsed) && repeatParsed > 0 ? repeatParsed : 1;
+
+		const colSpanRaw = getAttrByLocalName(child, "number-columns-spanned");
+		const colSpanParsed = colSpanRaw ? Number.parseInt(colSpanRaw, 10) : 1;
+		const colSpan =
+			Number.isFinite(colSpanParsed) && colSpanParsed > 1
+				? Math.min(colSpanParsed, MAX_TABLE_SPAN)
+				: 1;
+
+		const rowSpanRaw = getAttrByLocalName(child, "number-rows-spanned");
+		const rowSpanParsed = rowSpanRaw ? Number.parseInt(rowSpanRaw, 10) : 1;
+		const rowSpan =
+			Number.isFinite(rowSpanParsed) && rowSpanParsed > 1
+				? Math.min(rowSpanParsed, MAX_TABLE_SPAN)
+				: 1;
+
+		const hasSpan = colSpan > 1 || rowSpan > 1;
+		const colStart = col;
+		const effectiveRepeat = Math.min(repeat, MAX_TABLE_COL_REPEAT);
+		col += (effectiveRepeat - 1) * colSpan + 1;
+		pendingColCover = colSpan - 1;
+
 		rawSpecs.push({
 			cell: {
 				paragraphs: normalizedParas,
 				...(isHeader ? { isHeader: true } : {}),
+				...(colSpan > 1 ? { colSpan } : {}),
+				...(rowSpan > 1 ? { rowSpan } : {}),
 			},
 			repeat,
 			hasContent,
+			hasSpan,
+			colStart,
 		});
 	}
 
-	if (rawSpecs.length === 0) return null;
+	if (rawSpecs.length === 0 && !hasValidCoveredCell) return null;
 
-	let lastNonEmptyIdx = -1;
+	let lastSignificantIdx = -1;
 	for (let i = rawSpecs.length - 1; i >= 0; i -= 1) {
-		if (rawSpecs[i]?.hasContent) {
-			lastNonEmptyIdx = i;
+		if (rawSpecs[i]?.hasContent || rawSpecs[i]?.hasSpan) {
+			lastSignificantIdx = i;
 			break;
 		}
 	}
 
 	const cells: LegacyDocTableCell[] = [];
+	const rowSpanUpdates: Array<{ colStart: number; colSpan: number; rowSpan: number }> = [];
+
 	for (let i = 0; i < rawSpecs.length; i += 1) {
 		const spec = rawSpecs[i];
 		if (!spec) continue;
 		let count: number;
-		if (spec.hasContent || i < lastNonEmptyIdx) {
+		if (spec.hasContent || spec.hasSpan || i < lastSignificantIdx) {
 			count = Math.min(spec.repeat, MAX_TABLE_COL_REPEAT);
 		} else if (spec.repeat === 1) {
 			count = 1;
 		} else {
 			count = 0;
 		}
+		const cellColSpan = spec.cell.colSpan ?? 1;
+		const cellRowSpan = spec.cell.rowSpan ?? 1;
 		for (let r = 0; r < count; r += 1) {
 			cells.push({
 				paragraphs: spec.cell.paragraphs.map((p) => ({
@@ -861,27 +973,50 @@ function parseTableRow(rowEl: Element, isHeader: boolean, ctx: OdtParseContext):
 					runs: p.runs.map((run) => ({ ...run, style: { ...run.style } })),
 				})),
 				...(spec.cell.isHeader ? { isHeader: true } : {}),
+				...(cellColSpan > 1 ? { colSpan: cellColSpan } : {}),
+				...(cellRowSpan > 1 ? { rowSpan: cellRowSpan } : {}),
 			});
+			if (cellRowSpan > 1) {
+				rowSpanUpdates.push({
+					colStart: spec.colStart + r * cellColSpan,
+					colSpan: cellColSpan,
+					rowSpan: cellRowSpan,
+				});
+			}
 		}
 	}
 
-	return cells.length > 0 ? { cells, ...(isHeader ? { isHeader: true } : {}) } : null;
+	if (cells.length === 0 && !hasValidCoveredCell) return null;
+
+	for (let c = 0; c < remainingRowSpans.length; c += 1) {
+		const prev = remainingRowSpans[c] ?? 0;
+		remainingRowSpans[c] = prev > 0 ? prev - 1 : 0;
+	}
+	for (const upd of rowSpanUpdates) {
+		for (let dc = 0; dc < upd.colSpan; dc += 1) {
+			const targetCol = upd.colStart + dc;
+			remainingRowSpans[targetCol] = Math.max(remainingRowSpans[targetCol] ?? 0, upd.rowSpan - 1);
+		}
+	}
+
+	return { cells, ...(isHeader ? { isHeader: true } : {}) };
 }
 
 function collectTableRows(
 	container: Element,
 	isHeader: boolean,
 	ctx: OdtParseContext,
-	rows: LegacyDocTableRow[]
+	rows: LegacyDocTableRow[],
+	remainingRowSpans: number[] = []
 ): void {
 	for (const child of getDirectChildren(container)) {
 		const local = getLocalName(child);
 		if (local === "table-header-rows") {
-			collectTableRows(child, true, ctx, rows);
+			collectTableRows(child, true, ctx, rows, remainingRowSpans);
 		} else if (local === "table-rows" || local === "table-row-group") {
-			collectTableRows(child, isHeader, ctx, rows);
+			collectTableRows(child, isHeader, ctx, rows, remainingRowSpans);
 		} else if (local === "table-row") {
-			const row = parseTableRow(child, isHeader, ctx);
+			const row = parseTableRow(child, isHeader, ctx, remainingRowSpans);
 			if (row) rows.push(row);
 		}
 	}

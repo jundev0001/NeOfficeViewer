@@ -30,6 +30,43 @@ export interface OpenedOdfPackage {
 
 const EXTERNAL_URI_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
 
+function safeDecodeUriPath(raw: string): string {
+	try {
+		return decodeURIComponent(raw);
+	} catch {
+		return raw
+			.split("/")
+			.map((segment) => {
+				try {
+					return decodeURIComponent(segment);
+				} catch {
+					return segment.replace(/(?:%[0-9a-fA-F]{2})+/g, (seq) => {
+						try {
+							return decodeURIComponent(seq);
+						} catch {
+							return seq;
+						}
+					});
+				}
+			})
+			.join("/");
+	}
+}
+
+function escapesZipRoot(rawPath: string): boolean {
+	let depth = 0;
+	for (const seg of rawPath.replace(/\\/g, "/").replace(/^\/+/, "").split("/")) {
+		if (!seg || seg === ".") continue;
+		if (seg === "..") {
+			depth -= 1;
+			if (depth < 0) return true;
+		} else {
+			depth += 1;
+		}
+	}
+	return false;
+}
+
 const ODF_MIME_BY_EXT: Readonly<Record<string, string>> = {
 	png: "image/png",
 	jpg: "image/jpeg",
@@ -242,8 +279,30 @@ export function openOdfPackage(input: ArrayBuffer | Uint8Array, extension: Offic
 			sanitizationReport.externalTrackingBlocked += 1;
 			return null;
 		}
-		const clean = normalizeZipPath(trimmed.replace(/^\.\/+/, "").replace(/^\/+/, ""));
-		return clean || null;
+		const base = trimmed.split(/[?#]/, 1)[0]?.trim() ?? "";
+		if (!base) return null;
+		if (escapesZipRoot(base)) {
+			return null;
+		}
+		const rawNorm = normalizeZipPath(base.replace(/^\.\/+/, "").replace(/^\/+/, ""));
+		const decoded = safeDecodeUriPath(base);
+		if (EXTERNAL_URI_RE.test(decoded.trim())) {
+			sanitizationReport.externalTrackingBlocked += 1;
+			return null;
+		}
+		if (escapesZipRoot(decoded)) {
+			return null;
+		}
+		const decodedNorm = normalizeZipPath(decoded.replace(/^\.\/+/, "").replace(/^\/+/, ""));
+		if (decodedNorm) {
+			const matchedDecoded = lowerToPath.get(decodedNorm.toLowerCase());
+			if (matchedDecoded) return matchedDecoded;
+		}
+		if (rawNorm) {
+			const matchedRaw = lowerToPath.get(rawNorm.toLowerCase());
+			if (matchedRaw) return matchedRaw;
+		}
+		return decodedNorm || rawNorm || null;
 	};
 
 	return {

@@ -28,7 +28,12 @@ export interface LegacyDocHeadingBlock {
 
 export interface LegacyDocListItem { level: number; ordered: boolean; marker?: string; runs: LegacyDocRun[]; }
 export interface LegacyDocListBlock { kind: "list"; ordered: boolean; items: LegacyDocListItem[]; }
-export interface LegacyDocTableCell { paragraphs: LegacyDocParagraphBlock[]; isHeader?: boolean; }
+export interface LegacyDocTableCell {
+	paragraphs: LegacyDocParagraphBlock[];
+	isHeader?: boolean;
+	colSpan?: number;
+	rowSpan?: number;
+}
 export interface LegacyDocTableRow { cells: LegacyDocTableCell[]; isHeader?: boolean; }
 export interface LegacyDocTableBlock { kind: "table"; rows: LegacyDocTableRow[]; }
 export interface LegacyDocPageBreakBlock { kind: "page-break"; }

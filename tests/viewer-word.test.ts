@@ -2585,4 +2585,220 @@ describe("Word Viewer Suite (.odt)", () => {
 			expect(indexed).toBeNull();
 		}
 	});
+
+	it("decodes URI-escaped internal ODF image hrefs, tolerates malformed escapes, and blocks encoded external/traversal hrefs", () => {
+		const buildOdtFromBody = (
+			bodyXml: string,
+			extraEntries: Record<string, Uint8Array> = {}
+		): Uint8Array => {
+			const contentXml = `<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content
+  xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+  xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+  xmlns:xlink="http://www.w3.org/1999/xlink"
+  xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0">
+  <office:body>
+    <office:text>
+      ${bodyXml}
+    </office:text>
+  </office:body>
+</office:document-content>`;
+			return zipSync(
+				{
+					mimetype: utf8Encoder.encode("application/vnd.oasis.opendocument.text"),
+					"content.xml": utf8Encoder.encode(contentXml),
+					...extraEntries,
+				},
+				{ level: 6 }
+			);
+		};
+
+		const pngBytes = decodeBase64Bytes(VALID_1X1_PNG_BASE64);
+		const escapedOdt = buildOdtFromBody(
+			`<text:p>
+        <draw:frame draw:name="ChartImage" svg:width="2in" svg:height="1in">
+          <draw:image xlink:href="Pictures/my%20chart%20%281%29.png" xlink:type="simple"/>
+          <svg:title>Escaped Chart</svg:title>
+        </draw:frame>
+      </text:p>
+      <text:p>
+        <draw:frame draw:name="BadEscape" svg:width="1in" svg:height="1in">
+          <draw:image xlink:href="Pictures/broken%ZZ.png" xlink:type="simple"/>
+        </draw:frame>
+      </text:p>
+      <text:p>
+        <draw:frame draw:name="EncodedExternal" svg:width="1in" svg:height="1in">
+          <draw:image xlink:href="http%3A%2F%2Fevil.example%2Ftracker.png" xlink:type="simple"/>
+        </draw:frame>
+      </text:p>
+      <text:p>
+        <draw:frame draw:name="Traversal" svg:width="1in" svg:height="1in">
+          <draw:image xlink:href="../outside.png" xlink:type="simple"/>
+        </draw:frame>
+      </text:p>`,
+			{
+				"Pictures/my chart (1).png": pngBytes,
+				"outside.png": pngBytes,
+			}
+		);
+
+		const parsed = parseOdtDocument(escapedOdt);
+		expect(parsed.document.images).toHaveLength(1);
+		expect(parsed.document.images[0]?.mimeType).toBe("image/png");
+		expect(parsed.sanitizationReport.externalTrackingBlocked).toBeGreaterThanOrEqual(1);
+
+		parsed.document.renderToDom(hostEl);
+		const imgs = hostEl.querySelectorAll<HTMLImageElement>("img");
+		expect(imgs).toHaveLength(1);
+		expect(imgs[0]?.getAttribute("alt")).toBe("Escaped Chart");
+		expect(imgs[0]?.getAttribute("src")).toMatch(/^data:image\/png;base64,/);
+
+		// Also verify relative ./ + query/fragment stripping and literal %20 ZIP entry fallback
+		const fallbackOdt = buildOdtFromBody(
+			`<text:p>
+        <draw:frame draw:name="DotSlash">
+          <draw:image xlink:href="./Pictures/my%20chart%20%281%29.png?v=2#frag"/>
+        </draw:frame>
+      </text:p>
+      <text:p>
+        <draw:frame draw:name="LiteralPercent">
+          <draw:image xlink:href="Pictures/literal%20entry.png"/>
+        </draw:frame>
+      </text:p>`,
+			{
+				"Pictures/my chart (1).png": pngBytes,
+				"Pictures/literal%20entry.png": pngBytes,
+			}
+		);
+		const fallbackParsed = parseOdtDocument(fallbackOdt);
+		expect(fallbackParsed.document.images).toHaveLength(2);
+	});
+
+	it("preserves merged-cell colSpan and rowSpan in ODT tables across DOM and Markdown rendering", () => {
+		const contentXml = `<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content
+  xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0">
+  <office:body>
+    <office:text>
+      <table:table table:name="MergedTable">
+        <table:table-header-rows>
+          <table:table-row>
+            <table:table-cell><text:p>Col A</text:p></table:table-cell>
+            <table:table-cell><text:p>Col B</text:p></table:table-cell>
+            <table:table-cell><text:p>Col C</text:p></table:table-cell>
+          </table:table-row>
+        </table:table-header-rows>
+        <table:table-row>
+          <table:table-cell table:number-columns-spanned="2"><text:p>Merged AB</text:p></table:table-cell>
+          <table:covered-table-cell/>
+          <table:table-cell><text:p>Val C</text:p></table:table-cell>
+        </table:table-row>
+        <table:table-row>
+          <table:table-cell table:number-rows-spanned="2"><text:p>Tall A</text:p></table:table-cell>
+          <table:table-cell><text:p>B3</text:p></table:table-cell>
+          <table:table-cell><text:p>C3</text:p></table:table-cell>
+        </table:table-row>
+        <table:table-row>
+          <table:covered-table-cell/>
+          <table:table-cell><text:p>B4</text:p></table:table-cell>
+          <table:table-cell><text:p>C4</text:p></table:table-cell>
+        </table:table-row>
+      </table:table>
+      <table:table table:name="FullyCoveredRowTable">
+        <table:table-row>
+          <table:table-cell table:number-rows-spanned="2"><text:p>Span L</text:p></table:table-cell>
+          <table:table-cell table:number-rows-spanned="2"><text:p>Span R</text:p></table:table-cell>
+        </table:table-row>
+        <table:table-row>
+          <table:covered-table-cell table:number-columns-repeated="2"/>
+        </table:table-row>
+        <table:table-row>
+          <table:table-cell><text:p>After L</text:p></table:table-cell>
+          <table:table-cell><text:p>After R</text:p></table:table-cell>
+        </table:table-row>
+      </table:table>
+    </office:text>
+  </office:body>
+</office:document-content>`;
+
+		const odtBytes = zipSync(
+			{
+				mimetype: utf8Encoder.encode("application/vnd.oasis.opendocument.text"),
+				"content.xml": utf8Encoder.encode(contentXml),
+			},
+			{ level: 6 }
+		);
+
+		const parsed = parseOdtDocument(odtBytes);
+		parsed.document.renderToDom(hostEl);
+
+		const tables = hostEl.querySelectorAll<HTMLTableElement>("table.ne-legacy-table");
+		expect(tables).toHaveLength(2);
+
+		const rows = Array.from(tables[0]?.querySelectorAll("tr") ?? []);
+		expect(rows).toHaveLength(4);
+
+		// Header row: Col A | Col B | Col C
+		const headerCells = Array.from(rows[0]?.querySelectorAll("th") ?? []);
+		expect(headerCells.map((el) => el.textContent)).toEqual(["Col A", "Col B", "Col C"]);
+
+		// Row 2: Merged AB (colSpan=2) | Val C
+		const row2Cells = Array.from(rows[1]?.querySelectorAll("td") ?? []);
+		expect(row2Cells).toHaveLength(2);
+		expect(row2Cells[0]?.textContent).toBe("Merged AB");
+		expect(row2Cells[0]?.colSpan).toBe(2);
+		expect(row2Cells[1]?.textContent).toBe("Val C");
+		expect(row2Cells[1]?.colSpan).toBe(1);
+
+		// Row 3: Tall A (rowSpan=2) | B3 | C3
+		const row3Cells = Array.from(rows[2]?.querySelectorAll("td") ?? []);
+		expect(row3Cells).toHaveLength(3);
+		expect(row3Cells[0]?.textContent).toBe("Tall A");
+		expect(row3Cells[0]?.rowSpan).toBe(2);
+		expect(row3Cells[1]?.textContent).toBe("B3");
+		expect(row3Cells[2]?.textContent).toBe("C3");
+
+		// Row 4: B4 | C4 (under Col B & Col C, skipping covered Col A)
+		const row4Cells = Array.from(rows[3]?.querySelectorAll("td") ?? []);
+		expect(row4Cells).toHaveLength(2);
+		expect(row4Cells.map((el) => el.textContent)).toEqual(["B4", "C4"]);
+
+		// Markdown preserves exact column alignment for colSpan and rowSpan
+		const markdown = parsed.document.toMarkdown();
+		expect(markdown).toContain(
+			[
+				"| Col A | Col B | Col C |",
+				"| --- | --- | --- |",
+				"| Merged AB |  | Val C |",
+				"| Tall A | B3 | C3 |",
+				"|  | B4 | C4 |",
+			].join("\n")
+		);
+
+		// Plain text also keeps column alignment
+		const plainText = parsed.document.toPlainText();
+		expect(plainText).toContain("Merged AB\t\tVal C");
+		expect(plainText).toContain("\tB4\tC4");
+
+		// Second table preserves an empty <tr> for the all-covered row so rowSpan=2 doesn't shift Row 3
+		const coveredRows = Array.from(tables[1]?.querySelectorAll("tr") ?? []);
+		expect(coveredRows).toHaveLength(3);
+		expect(coveredRows[1]?.querySelectorAll("td, th")).toHaveLength(0);
+		expect(Array.from(coveredRows[2]?.querySelectorAll("td") ?? []).map((el) => el.textContent)).toEqual([
+			"After L",
+			"After R",
+		]);
+		expect(markdown).toContain(
+			[
+				"| Span L | Span R |",
+				"| --- | --- |",
+				"|  |  |",
+				"| After L | After R |",
+			].join("\n")
+		);
+	});
 });

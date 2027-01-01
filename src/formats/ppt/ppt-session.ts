@@ -19,12 +19,24 @@ import {
 	highlightContainerMatches,
 	makeBtn,
 	makeEl,
-	resolveSafeMediaBlobDataUrl,
 	setCssVars,
 	showNotice,
 	unwrapMarks,
 } from "../../utils/dom";
+import {
+	bindPptTouchGestures,
+	buildSlideForeignObjectSvg,
+	buildSlidePngSvg,
+	buildSlideQuoteExcerpt,
+	classifyPptTouchSwipe,
+	copySlideElementAsPng,
+	exportPptSlidesToMarkdown,
+	isPngClipboardSupported,
+	type PptTouchGestureHandle,
+} from "./ppt-export-gestures";
 import { PPT_MATH_MARKER_PREFIX, type LoadedPptDeck, type PptMathPlaceholder, type PptSlideModel } from "./pptx-loader";
+
+export { buildSlideForeignObjectSvg, buildSlidePngSvg, classifyPptTouchSwipe };
 
 const PPT_MARKER_RE = /\u27E6NEOFFICE_PPT_MATH_(\d+)\u27E7/g;
 const PROGRAMMATIC_LOCK_MS = 450;
@@ -34,257 +46,6 @@ const THUMB_HYDRATE_BATCH_SIZE = 2;
 const OVERVIEW_HYDRATE_BATCH_SIZE = 3;
 const OVERVIEW_PREVIEW_MAX_W = 196;
 const OVERVIEW_PREVIEW_MAX_H = 132;
-const MAX_QUOTE_LENGTH = 600;
-const MAX_PNG_EXPORT_WIDTH = 1920;
-const SVG_NS = "http://www.w3.org/2000/svg";
-const XHTML_NS = "http://www.w3.org/1999/xhtml";
-const UNSAFE_URI_ATTRS = new Set(["href", "xlink:href", "src", "action", "formaction"]);
-const DANGEROUS_URI_RE = /^(?:javascript|vbscript):/i;
-
-function isDangerousUri(value: string): boolean {
-	let cleaned = "";
-	for (let i = 0; i < value.length; i += 1) {
-		const code = value.charCodeAt(i);
-		if (code > 32 && code !== 127) cleaned += value[i];
-	}
-	return DANGEROUS_URI_RE.test(cleaned);
-}
-
-function stripUnsafeNodesAndAttributes(root: Element): void {
-	for (const el of Array.from(root.querySelectorAll("*"))) {
-		if (el.localName.toLowerCase() === "script") {
-			el.remove();
-		}
-	}
-	const elements: Element[] = [root, ...Array.from(root.querySelectorAll("*"))];
-	for (const el of elements) {
-		for (const attr of Array.from(el.attributes)) {
-			const lowerName = attr.name.toLowerCase();
-			if (lowerName.startsWith("on") || (UNSAFE_URI_ATTRS.has(lowerName) && isDangerousUri(attr.value))) {
-				el.removeAttribute(attr.name);
-			}
-		}
-	}
-}
-
-function stripIllegalXmlControlChars(xml: string): string {
-	let out = "";
-	let last = 0;
-	for (let i = 0; i < xml.length; i += 1) {
-		const code = xml.charCodeAt(i);
-		const illegal = code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d;
-		if (illegal) {
-			if (i > last) out += xml.slice(last, i);
-			last = i + 1;
-		}
-	}
-	return last === 0 ? xml : out + xml.slice(last);
-}
-
-function serializeElementXml(el: Element): string {
-	if (typeof XMLSerializer !== "undefined") {
-		return new XMLSerializer().serializeToString(el);
-	}
-	return el.outerHTML;
-}
-
-function ensureSvgRootNamespace(svgMarkup: string): string {
-	const openTagEnd = svgMarkup.indexOf(">");
-	if (openTagEnd < 0) return svgMarkup;
-	const openTag = svgMarkup.slice(0, openTagEnd + 1);
-	const rest = svgMarkup.slice(openTagEnd + 1);
-	if (/\bxmlns\s*=\s*["']http:\/\/www\.w3\.org\/2000\/svg["']/i.test(openTag)) {
-		return svgMarkup;
-	}
-	if (/\bxmlns\s*=\s*["'][^"']*["']/i.test(openTag)) {
-		return `${openTag.replace(/\bxmlns\s*=\s*["'][^"']*["']/i, `xmlns="${SVG_NS}"`)}${rest}`;
-	}
-	return `${openTag.replace(/^<svg\b/i, `<svg xmlns="${SVG_NS}"`)}${rest}`;
-}
-
-export function classifyPptTouchSwipe(
-	dx: number,
-	dy: number,
-	elapsedMs: number,
-	currentZoom: number
-): -1 | 0 | 1 {
-	if (
-		!Number.isFinite(dx) ||
-		!Number.isFinite(dy) ||
-		!Number.isFinite(elapsedMs) ||
-		!Number.isFinite(currentZoom)
-	) {
-		return 0;
-	}
-	if (currentZoom > 1.05 || elapsedMs > 600 || elapsedMs < 0) return 0;
-	const absDx = Math.abs(dx);
-	if (absDx < 48 || absDx <= Math.abs(dy) * 1.5) return 0;
-	return dx < 0 ? 1 : -1;
-}
-
-const BLOB_CSS_URL_RE = /url\(\s*(["']?)(blob:[^\s"')]+)\1\s*\)/gi;
-
-function imageElementToPngDataUrl(img: HTMLImageElement): string | null {
-	const w = img.naturalWidth;
-	const h = img.naturalHeight;
-	if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return null;
-	try {
-		const canvas = createEl("canvas");
-		canvas.width = w;
-		canvas.height = h;
-		const ctx = canvas.getContext("2d");
-		if (!ctx) return null;
-		ctx.drawImage(img, 0, 0, w, h);
-		const url = canvas.toDataURL("image/png");
-		return url.startsWith("data:") ? url : null;
-	} catch {
-		return null;
-	}
-}
-
-async function resolveBlobUrlOffline(
-	url: string,
-	liveImages: ReadonlyMap<string, HTMLImageElement>
-): Promise<string | null> {
-	const registered = resolveSafeMediaBlobDataUrl(url);
-	if (registered) return registered;
-
-	const live = liveImages.get(url);
-	if (live && live.complete && live.naturalWidth > 0 && live.naturalHeight > 0) {
-		const encoded = imageElementToPngDataUrl(live);
-		if (encoded) return encoded;
-	}
-
-	if (typeof Image === "undefined") return null;
-	return await new Promise<string | null>((resolve) => {
-		const img = new Image();
-		img.onload = () => resolve(imageElementToPngDataUrl(img));
-		img.onerror = () => resolve(null);
-		img.src = url;
-	});
-}
-
-/**
- * Clones `slideEl`, inlines any `blob:` image or CSS `url(blob:...)` references into `data:` URLs
- * completely offline (without `fetch()` or `XMLHttpRequest`), and serializes to a self-contained SVG
- * safe for rendering through `<img>` -> `<canvas>` PNG export.
- */
-export async function buildSlidePngSvg(
-	slideEl: HTMLElement,
-	width: number,
-	height: number,
-	blobResolver?: (url: string) => Promise<string | null>
-): Promise<string> {
-	const snapshot = slideEl.cloneNode(true) as HTMLElement;
-	stripUnsafeNodesAndAttributes(snapshot);
-
-	const liveImages = new Map<string, HTMLImageElement>();
-	if (!blobResolver) {
-		for (const img of Array.from(slideEl.querySelectorAll<HTMLImageElement>("img[src]"))) {
-			const src = img.getAttribute("src") ?? "";
-			if (src.startsWith("blob:") && !liveImages.has(src)) {
-				liveImages.set(src, img);
-			}
-		}
-	}
-
-	const cache = new Map<string, Promise<string | null>>();
-	const resolveBlob = (url: string): Promise<string | null> => {
-		const cached = cache.get(url);
-		if (cached) return cached;
-		const promise = Promise.resolve(
-			blobResolver ? blobResolver(url) : resolveBlobUrlOffline(url, liveImages)
-		).catch(() => null);
-		cache.set(url, promise);
-		return promise;
-	};
-
-	const pending: Promise<void>[] = [];
-	const elements: Element[] = [snapshot, ...Array.from(snapshot.querySelectorAll("*"))];
-	for (const el of elements) {
-		const tag = el.localName.toLowerCase();
-		for (const attr of Array.from(el.attributes)) {
-			const value = attr.value;
-			if (!value.includes("blob:")) continue;
-			const attrName = attr.name.toLowerCase();
-			const attrLocal = attr.localName.toLowerCase();
-			if ((tag === "img" && attrName === "src") || (tag === "image" && attrLocal === "href")) {
-				if (value.startsWith("blob:")) {
-					pending.push(
-						resolveBlob(value).then((dataUrl) => {
-							if (dataUrl) attr.value = dataUrl;
-						})
-					);
-				}
-			} else if (attrName === "style" || attrName === "fill" || attrName === "stroke") {
-				const urls = Array.from(value.matchAll(BLOB_CSS_URL_RE), (match) => match[2] ?? "").filter(Boolean);
-				if (urls.length === 0) continue;
-				pending.push(
-					Promise.all(urls.map(resolveBlob)).then((resolved) => {
-						let idx = 0;
-						attr.value = value.replace(BLOB_CSS_URL_RE, (full) => {
-							const dataUrl = resolved[idx++];
-							return dataUrl ? `url("${dataUrl}")` : full;
-						});
-					})
-				);
-			}
-		}
-	}
-
-	if (pending.length > 0) {
-		await Promise.all(pending);
-	}
-	return buildSlideForeignObjectSvg(snapshot, width, height);
-}
-
-export function buildSlideForeignObjectSvg(slideEl: HTMLElement, width: number, height: number): string {
-	const safeWidth = Number.isFinite(width) && width > 0 ? Math.round(width) : 960;
-	const safeHeight = Number.isFinite(height) && height > 0 ? Math.round(height) : 540;
-
-	const legacySvgs = slideEl.querySelectorAll(".ne-ppt-legacy-svg");
-	if (legacySvgs.length === 1 && legacySvgs[0] && legacySvgs[0].localName.toLowerCase() === "svg") {
-		const svgClone = legacySvgs[0].cloneNode(true) as Element;
-		stripUnsafeNodesAndAttributes(svgClone);
-		svgClone.setAttribute("width", String(safeWidth));
-		svgClone.setAttribute("height", String(safeHeight));
-		if (!svgClone.hasAttribute("viewBox")) {
-			svgClone.setAttribute("viewBox", `0 0 ${safeWidth} ${safeHeight}`);
-		}
-		return stripIllegalXmlControlChars(ensureSvgRootNamespace(serializeElementXml(svgClone)));
-	}
-
-	const clone = slideEl.cloneNode(true) as HTMLElement;
-	stripUnsafeNodesAndAttributes(clone);
-	const serialized = serializeElementXml(clone);
-	const svg =
-		`<svg xmlns="${SVG_NS}" width="${safeWidth}" height="${safeHeight}" viewBox="0 0 ${safeWidth} ${safeHeight}">` +
-		`<foreignObject width="${safeWidth}" height="${safeHeight}">` +
-		`<div xmlns="${XHTML_NS}" style="width:${safeWidth}px;height:${safeHeight}px;margin:0;padding:0;overflow:hidden;position:relative;background-color:#ffffff;">` +
-		`${serialized}` +
-		`</div>` +
-		`</foreignObject>` +
-		`</svg>`;
-	return stripIllegalXmlControlChars(svg);
-}
-
-function getSelectedTextWithin(rootEl: HTMLElement): string {
-	const win = rootEl.ownerDocument.defaultView ?? (typeof window !== "undefined" ? window : null);
-	if (!win || typeof win.getSelection !== "function") return "";
-	const sel = win.getSelection();
-	if (!sel || sel.isCollapsed || !sel.anchorNode || !rootEl.contains(sel.anchorNode)) return "";
-	return sel.toString().replace(/\r\n?/g, "\n").trim();
-}
-
-function truncateExcerpt(text: string, maxLength = MAX_QUOTE_LENGTH): string {
-	const cleaned = text.replace(/\r\n?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
-	if (cleaned.length <= maxLength) return cleaned;
-	const limit = Math.max(1, maxLength - 1);
-	const slice = cleaned.slice(0, limit);
-	const lastBreak = Math.max(slice.lastIndexOf("\n"), slice.lastIndexOf(" "));
-	const cut = lastBreak > limit * 0.6 ? slice.slice(0, lastBreak) : slice;
-	return `${cut.trimEnd()}…`;
-}
 
 export interface PptSessionInit {
 	containerEl: HTMLElement;
@@ -432,16 +193,7 @@ export class PptRenderSession implements FormatRenderSession {
 	private activeSearchMarks: HTMLElement[] = [];
 	private keydownListener: ((evt: KeyboardEvent) => void) | null = null;
 	private wheelListener: ((evt: WheelEvent) => void) | null = null;
-	private touchStartListener: ((evt: TouchEvent) => void) | null = null;
-	private touchMoveListener: ((evt: TouchEvent) => void) | null = null;
-	private touchEndListener: ((evt: TouchEvent) => void) | null = null;
-	private touchCancelListener: ((evt: TouchEvent) => void) | null = null;
-	private touchStartX: number | null = null;
-	private touchStartY: number | null = null;
-	private touchStartTime: number | null = null;
-	private touchMulti = false;
-	private pinchStartDist: number | null = null;
-	private pinchStartZoom = 1;
+	private touchGestures: PptTouchGestureHandle | null = null;
 	private railScrollListener: (() => void) | null = null;
 	private fullscreenDoc: Document | null = null;
 	private fullscreenChangeListener: (() => void) | null = null;
@@ -658,14 +410,6 @@ export class PptRenderSession implements FormatRenderSession {
 		return Date.now() < this.programmaticLockUntil;
 	}
 
-	private resetTouchState(): void {
-		this.touchStartX = null;
-		this.touchStartY = null;
-		this.touchStartTime = null;
-		this.touchMulti = false;
-		this.pinchStartDist = null;
-	}
-
 	private bindEvents(): void {
 		if (!this.isEmbedSingle) {
 			this.keydownListener = (evt: KeyboardEvent) => {
@@ -703,87 +447,13 @@ export class PptRenderSession implements FormatRenderSession {
 			};
 			this.slideViewportEl.addEventListener("wheel", this.wheelListener, { passive: false });
 
-			this.touchStartListener = (evt: TouchEvent) => {
-				if (this.destroyed) return;
-				if (evt.touches.length === 1) {
-					const t0 = evt.touches[0];
-					if (!t0) return;
-					this.touchStartX = t0.clientX;
-					this.touchStartY = t0.clientY;
-					this.touchStartTime = Date.now();
-					this.touchMulti = false;
-					this.pinchStartDist = null;
-				} else if (evt.touches.length === 2) {
-					this.touchMulti = true;
-					const t0 = evt.touches[0];
-					const t1 = evt.touches[1];
-					if (t0 && t1) {
-						const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
-						if (this.pinchStartDist === null && dist >= 10) {
-							this.pinchStartDist = dist;
-							this.pinchStartZoom = this.zoom;
-						}
-					}
-				} else if (evt.touches.length > 2) {
-					this.touchMulti = true;
-					this.pinchStartDist = null;
-				}
-			};
-			this.touchMoveListener = (evt: TouchEvent) => {
-				if (this.destroyed) return;
-				if (evt.touches.length === 2) {
-					this.touchMulti = true;
-					const t0 = evt.touches[0];
-					const t1 = evt.touches[1];
-					if (!t0 || !t1) return;
-					const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
-					if (this.pinchStartDist === null && dist >= 10) {
-						this.pinchStartDist = dist;
-						this.pinchStartZoom = this.zoom;
-					}
-					if (this.pinchStartDist !== null && Number.isFinite(dist)) {
-						evt.preventDefault();
-						this.setZoom(this.pinchStartZoom * (dist / this.pinchStartDist));
-					}
-				} else if (evt.touches.length > 2) {
-					this.touchMulti = true;
-					this.pinchStartDist = null;
-				}
-			};
-			this.touchEndListener = (evt: TouchEvent) => {
-				if (this.destroyed) return;
-				if (evt.touches.length < 2) {
-					this.pinchStartDist = null;
-				}
-				if (evt.touches.length === 0) {
-					if (
-						!this.touchMulti &&
-						this.touchStartX !== null &&
-						this.touchStartY !== null &&
-						this.touchStartTime !== null
-					) {
-						const changed = evt.changedTouches[0];
-						if (changed) {
-							const dx = changed.clientX - this.touchStartX;
-							const dy = changed.clientY - this.touchStartY;
-							const elapsedMs = Date.now() - this.touchStartTime;
-							const dir = classifyPptTouchSwipe(dx, dy, elapsedMs, this.zoom);
-							if (dir !== 0) {
-								this.stepSlide(dir);
-							}
-						}
-					}
-					this.resetTouchState();
-				}
-			};
-			this.touchCancelListener = () => {
-				if (this.destroyed) return;
-				this.resetTouchState();
-			};
-			this.slideViewportEl.addEventListener("touchstart", this.touchStartListener, { passive: true });
-			this.slideViewportEl.addEventListener("touchmove", this.touchMoveListener, { passive: false });
-			this.slideViewportEl.addEventListener("touchend", this.touchEndListener, { passive: true });
-			this.slideViewportEl.addEventListener("touchcancel", this.touchCancelListener, { passive: true });
+			this.touchGestures = bindPptTouchGestures({
+				viewportEl: this.slideViewportEl,
+				isDestroyed: () => this.destroyed,
+				getZoom: () => this.zoom,
+				setZoom: (scale) => this.setZoom(scale),
+				stepSlide: (delta) => this.stepSlide(delta),
+			});
 		}
 		if (!this.isEmbedSingle && !this.isEmbedRange) {
 			const doc = this.rootEl.ownerDocument;
@@ -1074,46 +744,7 @@ export class PptRenderSession implements FormatRenderSession {
 		const loc = this.getCurrentLocation();
 		const slide = this.getCurrentSlideModel();
 		if (!loc || !slide) return null;
-
-		const selected = getSelectedTextWithin(this.rootEl);
-		if (selected) {
-			return { text: selected, target: loc.target, label: loc.label };
-		}
-
-		const title = slide.title.trim();
-		const body = slide.bodyText.trim();
-		const eqLine = slide.equations
-			.map((eq) => eq.latex.trim())
-			.filter(Boolean)
-			.map((latex) => `$${latex}$`)
-			.join(" ");
-
-		const textParts: string[] = [];
-		if (title && (!body || !body.toLowerCase().startsWith(title.toLowerCase()))) {
-			textParts.push(body || eqLine ? `**${title}**` : title);
-		}
-		if (body) textParts.push(body);
-
-		let combined = textParts.join("\n\n").trim();
-		if (eqLine) {
-			if (!combined) {
-				combined = eqLine;
-			} else if (combined.length + 2 + eqLine.length <= MAX_QUOTE_LENGTH) {
-				combined = `${combined}\n\n${eqLine}`;
-			} else if (eqLine.length <= MAX_QUOTE_LENGTH - 80) {
-				combined = `${truncateExcerpt(combined, MAX_QUOTE_LENGTH - eqLine.length - 2)}\n\n${eqLine}`;
-			} else {
-				combined = truncateExcerpt(`${combined}\n\n${eqLine}`, MAX_QUOTE_LENGTH);
-			}
-		}
-
-		if (!combined && slide.speakerNotes.trim()) {
-			combined = slide.speakerNotes.trim();
-		}
-
-		const excerpt = truncateExcerpt(combined, MAX_QUOTE_LENGTH);
-		if (!excerpt) return null;
-		return { text: excerpt, target: loc.target, label: loc.label };
+		return buildSlideQuoteExcerpt(slide, loc, this.rootEl);
 	}
 
 	navigateTo(target: EmbedSubpathTarget): boolean {
@@ -1555,109 +1186,22 @@ export class PptRenderSession implements FormatRenderSession {
 		}
 	}
 
-	private async loadSvgAsImage(svgMarkup: string): Promise<HTMLImageElement> {
-		let objectUrl: string | null = null;
-		let src: string;
-		if (typeof Blob !== "undefined" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
-			try {
-				objectUrl = URL.createObjectURL(new Blob([svgMarkup], { type: "image/svg+xml;charset=utf-8" }));
-				src = objectUrl;
-			} catch {
-				src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
-			}
-		} else {
-			src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
-		}
-
-		try {
-			return await new Promise<HTMLImageElement>((resolve, reject) => {
-				const img = new Image();
-				img.onload = () => resolve(img);
-				img.onerror = () => reject(new Error("Failed to decode slide SVG image."));
-				img.src = src;
-			});
-		} finally {
-			if (objectUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
-				try {
-					URL.revokeObjectURL(objectUrl);
-				} catch {
-					// Ignore revoke failures.
-				}
-			}
-		}
-	}
-
 	async copyActiveSlideAsPng(): Promise<boolean> {
 		if (this.destroyed || this.deck.slides.length === 0) return false;
-		if (
-			typeof navigator === "undefined" ||
-			!navigator.clipboard ||
-			typeof navigator.clipboard.write !== "function" ||
-			typeof ClipboardItem === "undefined"
-		) {
+		if (!isPngClipboardSupported()) {
 			showNotice(t("ppt.copyPngUnsupported"));
 			return false;
 		}
-
-		const baseWidth = Math.max(1, this.deck.width);
-		const baseHeight = Math.max(1, this.deck.height);
-		const win = this.getOwnerWindow();
-		const rawDpr = win?.devicePixelRatio;
-		const dpr = Math.min(2, typeof rawDpr === "number" && Number.isFinite(rawDpr) && rawDpr > 0 ? rawDpr : 1);
-		const scale = baseWidth * dpr > MAX_PNG_EXPORT_WIDTH ? MAX_PNG_EXPORT_WIDTH / baseWidth : dpr;
-		const targetWidth = Math.max(1, Math.round(baseWidth * scale));
-		const targetHeight = Math.max(1, Math.round(baseHeight * scale));
-
 		const copyBtn = this.copyPngBtnEl;
 		if (copyBtn) copyBtn.disabled = true;
-
 		try {
-			const svgMarkup = await buildSlidePngSvg(this.slideCanvasEl, baseWidth, baseHeight);
-			if (this.destroyed) return false;
-			const canvas = createEl("canvas");
-			canvas.width = targetWidth;
-			canvas.height = targetHeight;
-
-			let ctx: CanvasRenderingContext2D | null = null;
-			try {
-				ctx = canvas.getContext("2d");
-			} catch {
-				ctx = null;
-			}
-			if (!ctx) {
-				showNotice(t("ppt.copyPngExportFailed"));
-				return false;
-			}
-
-			const img = await this.loadSvgAsImage(svgMarkup);
-			if (this.destroyed) return false;
-
-			ctx.fillStyle = "#ffffff";
-			ctx.fillRect(0, 0, targetWidth, targetHeight);
-			ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
-
-			const blob = await new Promise<Blob | null>((resolve) => {
-				if (typeof canvas.toBlob !== "function") {
-					resolve(null);
-					return;
-				}
-				try {
-					canvas.toBlob((result) => resolve(result), "image/png");
-				} catch {
-					resolve(null);
-				}
+			return await copySlideElementAsPng({
+				slideEl: this.slideCanvasEl,
+				width: this.deck.width,
+				height: this.deck.height,
+				devicePixelRatio: this.getOwnerWindow()?.devicePixelRatio,
+				isAborted: () => this.destroyed,
 			});
-			if (!blob || this.destroyed) {
-				if (!this.destroyed) showNotice(t("ppt.copyPngExportFailed"));
-				return false;
-			}
-
-			await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-			if (!this.destroyed) showNotice(t("ppt.copiedPng"));
-			return true;
-		} catch {
-			if (!this.destroyed) showNotice(t("ppt.copyPngCopyFailed"));
-			return false;
 		} finally {
 			if (copyBtn && !this.destroyed) {
 				copyBtn.disabled = this.deck.slides.length === 0;
@@ -1673,16 +1217,7 @@ export class PptRenderSession implements FormatRenderSession {
 	}
 
 	toMarkdown(): string {
-		const sections: string[] = [];
-		for (const slide of this.deck.slides) {
-			if (slide.index < this.minSlideIndex || slide.index > this.maxSlideIndex) continue;
-			const lines: string[] = [`## Slide ${slide.slideNumber}: ${slide.title}`];
-			if (slide.bodyText) lines.push("", slide.bodyText);
-			if (slide.equations.length > 0) lines.push("", ...slide.equations.map((eq) => `$$\n${eq.latex}\n$$`));
-			if (slide.speakerNotes) lines.push("", "> **Speaker notes:**", slide.speakerNotes.split("\n").map((l) => `> ${l}`).join("\n"));
-			sections.push(lines.join("\n"));
-		}
-		return sections.join("\n\n---\n\n");
+		return exportPptSlidesToMarkdown(this.deck.slides, this.minSlideIndex, this.maxSlideIndex);
 	}
 
 	destroy(): void {
@@ -1715,14 +1250,10 @@ export class PptRenderSession implements FormatRenderSession {
 		this.clearSearch();
 		if (this.keydownListener) this.rootEl.removeEventListener("keydown", this.keydownListener);
 		if (this.wheelListener) this.slideViewportEl.removeEventListener("wheel", this.wheelListener);
-		if (this.touchStartListener) this.slideViewportEl.removeEventListener("touchstart", this.touchStartListener);
-		if (this.touchMoveListener) this.slideViewportEl.removeEventListener("touchmove", this.touchMoveListener);
-		if (this.touchEndListener) this.slideViewportEl.removeEventListener("touchend", this.touchEndListener);
-		if (this.touchCancelListener) this.slideViewportEl.removeEventListener("touchcancel", this.touchCancelListener);
+		this.touchGestures?.dispose();
+		this.touchGestures = null;
 		if (this.railEl && this.railScrollListener) this.railEl.removeEventListener("scroll", this.railScrollListener);
 		this.keydownListener = this.wheelListener = this.railScrollListener = null;
-		this.touchStartListener = this.touchMoveListener = this.touchEndListener = this.touchCancelListener = null;
-		this.resetTouchState();
 		this.resizeObserver?.disconnect();
 		this.resizeObserver = null;
 		this.activeSlideDispose?.();
